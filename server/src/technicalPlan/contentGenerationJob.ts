@@ -11,10 +11,14 @@
 //   全文重新生成时先丢弃正文的会话（桌面版 deletePersistentTask）。正文阶段被清空的各入口都把运行进度置空，相当于桌面版删除正文会话；
 // - 可续跑：每条提示词之后保存检查点（工作区快照与 checkpoint：签名、本次编排目标、本轮目标，写作阶段另有 writing），暂停或 worker
 //   失联后续接会话，只发“继续之前的任务”；续跑时输入已变化即失败。编排已保存后续跑直接进入写作阶段，正文已保存后续跑不再打开沙箱；
-// - 失败后重试（8.10b2，桌面版 retryFailedSections）：新任务接着失败任务的正文会话（retainStages：阶段与已发出的阶段保留），按失败时的
-//   阶段续接。现在只有基础编排一种情形（与桌面版 continuingPlanning 相同）：沿用失败任务的编排目标，重新放入材料、保留
-//   正文编排结果.json 的草稿，只发“继续之前的任务”；regenerate 沿用失败任务的，不再丢弃会话。能否重试见 store.ts 的
-//   contentGenerationRetrySourceIn，执行时再核对一次（写作阶段失败后的重试随 8.10c3c2）；
+// - 失败后重试（8.10b2，桌面版 retryFailedSections）：新任务接着失败任务的正文会话（retainStages：阶段、已发出的阶段与受保护文件的
+//   登记保留），按失败时的阶段续接；regenerate 沿用失败任务的，不再丢弃会话。能否重试见 store.ts 的 contentGenerationRetrySourceIn，
+//   执行时再核对一次。两种情形：
+//   - 基础编排中失败（与桌面版 continuingPlanning 相同）：沿用失败任务的编排目标，重新放入材料、保留 正文编排结果.json 的草稿，只发
+//     “继续之前的任务”；
+//   - 正文写作中失败（8.10c3c2，与桌面版 continuingBody 相同）：编排不再重做，沿用失败任务的本轮目标与写作状态（交接方式、
+//     generate-sections 的计数、图片保护），保留已写出的正文（generate-sections 跳过非空白的小节）、不清空任务文件，写作要求已发出时
+//     只发“继续之前的任务”；日志“已有正文 N 节保留……”按工作区中非空白的目标小节计数；
 // - 日志只写阶段与条数，不写编排内容（AI 生成的写作重点等）。
 import type { AgentPromptTool } from '../agent/entry.ts';
 import { AGENT_TASK_LIMITS } from '../agent/budget.ts';
@@ -49,7 +53,7 @@ import {
   type LeafContext,
 } from './contentPlanning.ts';
 import { CONTENT_TEMPLATE_REQUIRED_CODE, CONTENT_TEMPLATE_REQUIRED_MESSAGE } from './contentWriting.ts';
-import { CONTINUE_PROMPT, parseContentWritingState, runContentWritingStage, type ContentWritingState } from './contentWritingStage.ts';
+import { CONTINUE_PROMPT, countWrittenSections, parseContentWritingState, runContentWritingStage, type ContentWritingState } from './contentWritingStage.ts';
 import { resolveJobConcurrencyLimit } from '../jobs/chat.ts';
 import {
   CONTENT_GENERATION_JOB_TYPE,
@@ -166,20 +170,28 @@ function readContentTaskState(raw: unknown): ContentTaskState | null {
 }
 
 /**
- * 开始时的日志（与桌面版 runContentGenerationTask 的 logs 相同；文本模型并发上限取组织设置，8.10c3c1）。retrying 为失败后重试的
- * 小节数（基础编排阶段的重试，桌面版 retryFailedSections && !continuingStageRun），否则为 null。
+ * 失败后重试时开始日志的第二行：基础编排中失败为重试的小节数（桌面版 retryFailedSections && !continuingStageRun），正文写作中失败为
+ * 已有正文与本次补齐的节数（8.10c3c2，桌面版 retryFailedSections && continuingGeneration）。
  */
+type StartRetry = { readonly stage: 'planning'; readonly sections: number } | { readonly stage: 'writing'; readonly written: number; readonly total: number };
+
+/** 开始时的日志（与桌面版 runContentGenerationTask 的 logs 相同；文本模型并发上限取组织设置，8.10c3c1）。不是重试时 retry 为 null。 */
 async function logStart(
   context: JobContext<ContentGenerationParams>,
   state: TechnicalPlanState,
   leaves: readonly LeafContext[],
   tables: { maxTables: number | null; maxTablesForRun: number | null },
-  retrying: number | null,
+  retry: StartRetry | null,
 ): Promise<void> {
   const tableRequirement = normalizeTableRequirement(state.contentGenerationOptions.tableRequirement);
   const wordControl = normalizeContentWordControl(state.outlineWordControlSnapshot);
-  await context.log(`准备生成正文，共 ${leaves.length} 个小节。`);
-  if (retrying !== null) await context.log(`开始重试 ${retrying} 个失败或未完成正文小节。`);
+  if (retry?.stage === 'writing') {
+    await context.log(`继续正文任务，共 ${leaves.length} 个小节。`);
+    await context.log(`已有正文 ${retry.written} 节保留，不重新生成；本次补齐 ${retry.total - retry.written} 节。`);
+  } else {
+    await context.log(`准备生成正文，共 ${leaves.length} 个小节。`);
+    if (retry) await context.log(`开始重试 ${retry.sections} 个失败或未完成正文小节。`);
+  }
   await context.log(`文本模型并发上限：${await resolveJobConcurrencyLimit(context.db, context.tenant)}。`);
   await context.log(
     tableRequirement === 'heavy'
@@ -228,7 +240,7 @@ export function createContentGenerationJob(): JobTypeDefinition<ContentGeneratio
       const current = await contentGenerationInputSignature(db, tenant, projectId);
       const state = await loadTechnicalPlan(db, tenant, projectId);
       const own = readContentTaskState(context.checkpoint?.task);
-      // 失败后重试的首次执行：接着失败任务的会话与它的状态（编排目标）；之后的续跑用本任务自己的 checkpoint。
+      // 失败后重试的首次执行：接着失败任务的会话与它的状态（编排目标；写作中失败时另有本轮目标与写作状态）；之后的续跑用本任务自己的 checkpoint。
       let retryFrom: AgentRunState | undefined;
       let inherited: ContentTaskState | null = null;
       if (params.retryOf !== undefined && !own && !context.agent?.resuming) {
@@ -238,7 +250,10 @@ export function createContentGenerationJob(): JobTypeDefinition<ContentGeneratio
           throw new JobError(CONTENT_RETRY_UNAVAILABLE_CODE, CONTENT_RETRY_UNAVAILABLE_MESSAGE);
         }
         inherited = readContentTaskState(source.task);
-        if (!inherited?.planningTargetIds || inherited.planned) throw new JobError(CONTENT_RETRY_UNAVAILABLE_CODE, CONTENT_RETRY_UNAVAILABLE_MESSAGE);
+        // 可以续接：基础编排中失败（有编排目标），或正文写作中失败（编排已保存、有本轮目标、正文还没有入库）。
+        if (!inherited?.planningTargetIds || (inherited.planned && (!inherited.targetIds?.length || inherited.writing?.saved))) {
+          throw new JobError(CONTENT_RETRY_UNAVAILABLE_CODE, CONTENT_RETRY_UNAVAILABLE_MESSAGE);
+        }
         retryFrom = source.state;
       }
       const saved = own ?? inherited;
@@ -249,6 +264,8 @@ export function createContentGenerationJob(): JobTypeDefinition<ContentGeneratio
       // 正文已保存：之后的阶段接入之前到此为止，不再打开沙箱。
       if (saved?.writing?.saved) throw new JobError(CONTENT_STAGE_UNAVAILABLE_CODE, CONTENT_STAGE_UNAVAILABLE_MESSAGE);
       const retrying = params.retryOf !== undefined;
+      // 正文写作中失败后的重试（首次执行）：开始日志在打开沙箱、数过已有正文之后写。
+      const retryingWriting = inherited?.planned === true;
 
       const outline = state.outlineData!.outline;
       const leaves = collectAiLeaves(outline);
@@ -276,8 +293,8 @@ export function createContentGenerationJob(): JobTypeDefinition<ContentGeneratio
         : planningTargets;
       const planningIds = planning.map(({ item }) => item.id);
 
-      if (!context.checkpoint) {
-        await logStart(context, state, leaves, tables, retrying ? targets.length : null);
+      if (!context.checkpoint && !retryingWriting) {
+        await logStart(context, state, leaves, tables, retrying ? { stage: 'planning', sections: targets.length } : null);
         await context.log(
           !state.referenceKnowledgeDocumentIds.length
             ? '本次正文编排未选择参考知识库。'
@@ -291,7 +308,7 @@ export function createContentGenerationJob(): JobTypeDefinition<ContentGeneratio
         await context.log('本次没有待生成的 AI 小节。');
         throw new JobError(CONTENT_STAGE_UNAVAILABLE_CODE, CONTENT_NO_TARGETS_MESSAGE);
       }
-      if (!context.checkpoint) {
+      if (!context.checkpoint && !retryingWriting) {
         await context.log(
           planningTargets.length === targets.length
             ? `开始整体编排决策，共 ${targets.length} 个小节。`
@@ -411,6 +428,11 @@ export function createContentGenerationJob(): JobTypeDefinition<ContentGeneratio
       await withAgentRun(
         context.agent,
         async (run) => {
+          if (retryingWriting) {
+            // 与桌面版相同：已有正文按工作区中非空白的目标小节计数（generate-sections 跳过它们）。
+            const written = await countWrittenSections(run, writingTargetIds);
+            await logStart(context, state, leaves, tables, { stage: 'writing', written, total: writingTargetIds.length });
+          }
           const plannedInThisRun = saved?.planned ? false : await runPlanning(run);
           // 写作阶段用编排保存之后的状态（输入在此期间变化时以签名不符失败）。
           const writingState = plannedInThisRun || !saved?.planned ? await loadWritingState(context, projectId, signature) : state;
