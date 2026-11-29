@@ -1046,6 +1046,20 @@ Agent 在写作阶段写完全部正文与配图后调用 `check-word-count` 统
 - **日志**：与桌面版相同，第一行为“继续正文任务，共 N 个小节。”，第二行为“已有正文 X 节保留，不重新生成；本次补齐 Y 节。”；X 是工作区中非空白的目标小节数（`countWrittenSections`，与 `generate-sections` 的跳过规则相同），因此开始日志在打开沙箱之后写。没有编排相关的日志。
 - **输入签名**：正文生成的输入签名另含选用的正文模板（id、是否系统模板、名称、配置、创建与修改时间，即写作材料 `所选模板配置.json` 中的各项）；模板内容在任务进行中被修改（`export_templates_touch` 触发器更新 `updated_at`）时签名不符，编排与正文的写入被拒绝，失败的任务也不再能重试。改选或删除模板原本就在生成配置中。
 
+### 7.52 实现（路线图 8.10d1）：正文配图的纯逻辑
+
+模块 `server/src/technicalPlan/contentSectionImages.ts`，取代桌面版 `contentGenerationImageTools.cjs` 中不读写文件、不调用模型与渲染的部分，与桌面版逐项相同（测试按 cheerio 预先生成的对照数据逐条核对）。只处理文字：工作区中的文件由调用方经 `run.readFiles` 读出后传入（正文路径 → 内容；确认是文件的图片路径集合，按 `contentImageWorkspacePath` 规范化，调用方用 `sectionImageReferencePaths` / `imageReferenceItemPaths` 得到要确认的路径），要写回的小节由调用方经 `run.writeFiles` 写入。
+
+- **小节中的配图**（`readSectionImages`）：每个 figure 的 `image_id`（小节 id 与 figure id 分别 `encodeURIComponent` 后以 `/` 连接）、生成方式、画框比例、提示词、图注、当前引用与文件是否存在、是否原方案图片（`原图/` 开头或在本节的原图引用中，后者随 8.11）、布局；figure id 为空或重复、不是“一个 img 与一个非空提示词”、嵌套 figure、生成方式或比例无效、引用不是工作区内的相对路径、figure 之外有 img 时整节报错，说明与桌面版相同。用 parse5 的默认树按 cheerio 的遍历规则（进入 `<template>` 的内容）解析，与 `htmlStructure.ts` 共用遍历函数。
+- **`list-section-images`**（`listSectionImages`）：不传 `section_ids` 时读取全部目标、给出程序清单 `程序清单/正文图片清单.json` 的内容（与桌面版 `writeListFile` 逐字相同），模型只接收数量统计与读取失败的小节；传 `section_ids` 时直接返回明细、不改写清单。
+- **回填**（`applySectionImageReferences`、`applySectionImagesTask`）：按小节合并，只改 img 的 `data-app-asset-ref`（按解析器给出的原文位置替换或插入，值按属性转义，其余字符与换行方式不变）；回填须为工作区中存在的图片文件（不能是 HTML / Mermaid 源码），当前引用与 `previous_asset_ref` 不同时要求刷新清单，与当前引用相同的项不重复修改；同一小节任何一项不合格时整节不写。
+- **生成与转图的一批**（`planSectionImageBatch`、`sectionImageBatchOutput`）：同一任务文件中 `image_id` 不能重复；按最新正文确认图片位置（找不到的图片不请求模型）；已有有效图片的项跳过（`regenerate` 明确要求替换；原方案图片始终复用，文件缺失时要求修复原图引用）；交给模型的结果只列未成功或未回填的项，有这样的项时为错误结果。
+- **请求**：HTML / Mermaid 源码的系统提示词（`buildImageSourcePrompt`，HTML 按画框给出固定设计尺寸）与日志标题；AI 生图的提示词（`contentAiImageRequest`：去掉首尾空白，经 `aiImageStyles.ts` 的 `buildImageStylePrompt` 追加风格说明与“避免品牌标识、水印……”的统一限制，空白提示词报“生图提示词为空”），`size` 原样交给 AI 网关（按服务商规则检查，8.9）。
+- **任务文件**（`readContentImageTask`）：配图生成、HTML转图、Mermaid转图、图片回填四个文件的读取与 Schema 校验（与 `readTaskFile` 相同，Schema 即 8.10c1 的 `CONTENT_TASK_FILE_SCHEMAS`）；转图的项带上工具给出的 `kind`。
+- **工具说明**（`sectionImageToolDescriptions`、`SECTION_IMAGE_TOOL_LABELS`）：五个工具的名称、标签与说明（含“HTML 配图版式优化”开启时的附加句），供 8.10d2 起的桩使用。
+
+与桌面版的差异只有一处：正文文件不存在时，桌面版为读取文件的系统错误（含本机路径），Web 版为“正文文件不存在：路径”，不给出工作区以外的路径。进度报告（桌面版 `onActivity`）不移植，页面的分步进度随第 9 步。
+
 ## 8. 部署架构
 
 ### 8.0 部署位置（已决定，第 9 节第 13、14 项）

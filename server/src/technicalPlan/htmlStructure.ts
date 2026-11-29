@@ -26,16 +26,16 @@ const INVALID_END_TAG = /<!--[\s\S]*?(?:-->|$)|<\/(?![A-Za-z])[^>]*>?/g;
 const stripInvalidEndTags = (html: string): string => html.replace(INVALID_END_TAG, (match) => (match.startsWith('</') ? '' : match));
 const invalidEndTags = (html: string): RegExpExecArray[] => [...html.matchAll(INVALID_END_TAG)].filter((match) => match[0].startsWith('</'));
 
-const isElement = (node: ChildNode | ParentNode): node is Element => 'tagName' in node;
+export const isElement = (node: ChildNode | ParentNode): node is Element => 'tagName' in node;
 
 /** 子节点：template 的子节点是它的内容（与 htmlparser2 树相同），其余元素与片段为 childNodes。 */
-function childrenOf(node: ParentNode): readonly ChildNode[] {
+export function childrenOf(node: ParentNode): readonly ChildNode[] {
   if (isElement(node) && node.tagName === 'template') return (node as Template).content.childNodes;
   return 'childNodes' in node ? node.childNodes : [];
 }
 
 /** 先序遍历全部元素（cheerio 的 `*`、find 会进入 template 的内容）。 */
-function descendants(node: ParentNode): Element[] {
+export function descendants(node: ParentNode): Element[] {
   const result: Element[] = [];
   const visit = (parent: ParentNode) => {
     for (const child of childrenOf(parent)) {
@@ -49,19 +49,19 @@ function descendants(node: ParentNode): Element[] {
 }
 
 /** 元素的上级元素：父节点不是元素（片段根、template 内容的根）时为 null（与 cheerio 的 closest / parents 相同）。 */
-function parentElement(node: Element): Element | null {
+export function parentElement(node: Element): Element | null {
   const parent = node.parentNode;
   return parent && isElement(parent) ? parent : null;
 }
 
-function closest(node: Element, tagName: string): Element | null {
+export function closest(node: Element, tagName: string): Element | null {
   for (let current: Element | null = node; current; current = parentElement(current)) {
     if (current.tagName === tagName) return current;
   }
   return null;
 }
 
-function attribute(node: Element, name: string): string | undefined {
+export function attribute(node: Element, name: string): string | undefined {
   return node.attrs.find((attr) => attr.name === name)?.value;
 }
 
