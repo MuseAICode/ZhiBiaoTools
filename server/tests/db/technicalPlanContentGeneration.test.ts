@@ -6,7 +6,8 @@
 //   contentGenerationTask；全部可以复用时不打开沙箱；全文重新生成；
 // - 接口：POST .../content-generation 的前置检查（文案与桌面版相同）、202、正文生成的 Agent 任务上限、请求体字段、互斥；清空时取消；
 // - 失败后重试（8.10b2）：contentGenerationRetryable 与 POST .../content-generation/retry（接着失败任务的会话、保留阶段与草稿；不能重试的
-//   各种情形 409；其他组织 404）。
+//   各种情形 409；其他组织 404）；写作阶段失败后的重试（8.10c3c2：不再编排，保留已写出的正文，入库后不再可以重试）；
+// - 输入签名含选用的正文模板（8.10c3c2：改选模板、修改模板的内容时改变）。
 // 与桌面版逐项对照见 tests/technicalPlan/contentGenerationJob.test.ts。
 import { createHash, randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
@@ -27,6 +28,7 @@ import type { ObjectStore } from '../../src/files/objectStore.ts';
 import { JobError, type JobContext } from '../../src/jobs/definitions.ts';
 import { claimJob, finishRun, renewRun, type RunRef } from '../../src/jobs/store.ts';
 import { CONTENT_GENERATION_JOB_TYPE, createTechnicalPlanJobs } from '../../src/technicalPlan/jobs.ts';
+import { duplicateTemplate, updateTemplate } from '../../src/templates/store.ts';
 import { syncSystemTemplates } from '../../src/templates/system.ts';
 import {
   contentGenerationInputSignature,
@@ -236,8 +238,11 @@ function planningOutput(ids: readonly string[]): string {
 const AGENT_STATE = { version: 1, session: '2026-11-24T08-00-00-000Z_00000000-0000-4000-8000-0000000000aa.jsonl', stage: 'content-planning', stageIndex: 0, promptedStage: 'content-planning', compactionPending: null, baseline: { version: 1, groups: {} }, snapshot: null };
 
 interface AgentOptions {
-  fail?: boolean;
+  /** true：每个阶段都在保存检查点后失败；阶段名：只有该阶段失败（8.10c3c2 写作阶段失败）。 */
+  fail?: boolean | string;
   snapshot?: string | (() => Promise<string>);
+  /** 工作区（失败后重试时传入失败任务的工作区，相当于放入它的快照）。 */
+  workspace?: Map<string, string>;
 }
 
 /** 写作阶段写出的一节正文（第 n 节）。 */
@@ -249,9 +254,9 @@ const sectionHtml = (n: number) => `<!-- app:block -->\n<p id="s_p001" style="co
  * 按工作区中的 正文编排决策.json 为每个目标写出 sectionHtml 与结果清单后提交。
  */
 function scriptedAgent(output: string, save: (checkpoint: Record<string, unknown>) => Promise<void>, options: AgentOptions = {}) {
-  const record = { files: new Map<string, string>(), opened: 0, openOptions: [] as unknown[], prompts: [] as string[] };
   // 工作区：Agent 写出的结果与程序放入的材料。
-  const workspace = new Map<string, string>([['正文编排结果.json', output]]);
+  const workspace = options.workspace ?? new Map<string, string>([['正文编排结果.json', output]]);
+  const record = { files: new Map<string, string>(), opened: 0, openOptions: [] as unknown[], prompts: [] as string[], workspace };
   let agentState = { ...AGENT_STATE, snapshot: null as string | null };
   const run = {
     sandbox: { id: 'sandbox-1' },
@@ -298,7 +303,7 @@ function scriptedAgent(output: string, save: (checkpoint: Record<string, unknown
         workspace.set('正文生成结果.json', JSON.stringify({ sections: targets.map((target) => ({ section_id: target.id, file: target.file, words: 10 })) }));
       }
       if (stage.checkpointAfterPrompt) await save({ agent: agentState, task: stage.checkpointAfterPrompt() });
-      if (options.fail) throw new JobError('AGENT_SUBMISSION_FAILED', '提交校验未通过');
+      if (options.fail === true || options.fail === stage.stage) throw new JobError('AGENT_SUBMISSION_FAILED', '提交校验未通过');
       const report = await stage.validate({ attempt: 1, restored: [] });
       expect(report.issues).toEqual([]);
       return { value: report.value, acceptedIssues: [], repairs: 0, executionRetries: 0 };
@@ -455,6 +460,13 @@ describe('Store', () => {
     await changed('引用的知识库文档');
     await setOriginalPlan(appDb, member.context, projectId, await newFile(member, '原方案.docx'));
     await changed('原方案');
+    // 8.10c3c2：选用的正文模板（默认系统模板）改选、修改内容时改变。
+    const systemTemplate = (await loadTechnicalPlan(appDb, member.context, projectId)).exportTemplateId!;
+    const own = await duplicateTemplate(appDb, member.context, systemTemplate);
+    await saveGenerationConfig(appDb, member.context, projectId, { exportTemplateId: own.id });
+    await changed('改选模板');
+    await updateTemplate(appDb, member.context, own.id, { ...own.config, body: { fontSize: 99 } });
+    await changed('模板内容');
   });
 
   it('saveContentPlanningResult：签名不符时不写入；相符时整体写入编排（不在目录中的跳过）与运行进度', async () => {
@@ -735,6 +747,55 @@ describe('失败后重试（8.10b2）', () => {
     const again = await call(owner, 'POST', planUrl(projectId, '/content-generation/retry'));
     expect(again.statusCode).toBe(409);
     expect(again.json().error).toMatchObject({ code: 'TECHNICAL_PLAN_CONTENT_RETRY_UNAVAILABLE' });
+  });
+
+  it('写作阶段失败后可以重试（8.10c3c2）：不再编排，接着失败任务的会话与写作状态、保留已写出的正文，入库后不再可以重试；模板内容变化后不能重试', async () => {
+    const owner = await newOrg();
+    const projectId = await fixture(owner);
+    const snapshot = await insertSnapshot(owner, projectId);
+    const started = await call(owner, 'POST', planUrl(projectId, '/content-generation'));
+    const failedId = started.json().job.id as string;
+    const failed = await execute(owner, projectId, failedId, planningOutput(LEAVES), { fail: 'generating', snapshot });
+    expect(failed.status).toBe('failed');
+    expect(failed.record.prompts).toHaveLength(2);
+    const failedTask = (await jobRow(failedId)).checkpoint.task;
+    expect(failedTask).toMatchObject({ planned: true, targetIds: LEAVES, writing: { targetIds: LEAVES, planningHandoff: true } });
+    expect(failedTask.writing.saved).toBeUndefined();
+    expect((await loadTechnicalPlan(appDb, owner.context, projectId)).contentGenerationRetryable).toBe(true);
+    const plans = (await loadTechnicalPlan(appDb, owner.context, projectId)).contentGenerationPlans;
+
+    const retried = await call(owner, 'POST', planUrl(projectId, '/content-generation/retry'));
+    expect(retried.statusCode, retried.body).toBe(202);
+    const retryId = retried.json().job.id as string;
+    const { error, record, logs } = await execute(owner, projectId, retryId, planningOutput(LEAVES), { snapshot, workspace: failed.record.workspace });
+    expect(error).toMatchObject({ code: 'TECHNICAL_PLAN_CONTENT_STAGE_UNAVAILABLE' });
+    const source = (await jobRow(failedId)).checkpoint as { agent: Record<string, unknown> };
+    expect(record.openOptions).toEqual([{ continueFrom: source.agent, retainStages: true }]);
+    // 不再编排：只有写作阶段一条提示词（按失败任务记下的交接方式），材料不重新放入，编排不变。
+    expect(record.prompts).toHaveLength(1);
+    expect(record.prompts[0]).toContain('基础编排已由程序处理并保存');
+    expect(record.files.size).toBe(0);
+    expect(logs.slice(0, 2)).toEqual([`继续正文任务，共 ${LEAVES.length} 个小节。`, `已有正文 ${LEAVES.length} 节保留，不重新生成；本次补齐 0 节。`]);
+    expect(logs.some((line) => line.startsWith('正文 Agent 开始'))).toBe(false);
+    const state = await loadTechnicalPlan(appDb, owner.context, projectId);
+    expect(state.contentGenerationPlans).toEqual(plans);
+    for (const [index, id] of LEAVES.entries()) {
+      expect((await getSectionBody(appDb, owner.context, projectId, id))!.html).toBe(`<!-- app:block -->\n<p id="s_p001">第 ${index + 1} 节说明施工组织安排。</p>`);
+    }
+    // 正文已入库：不再可以重试（之后的阶段随 8.10e 起接入）。
+    expect(state.contentGenerationRetryable).toBe(false);
+    expect((await jobRow(retryId)).checkpoint.task).toMatchObject({ writing: { saved: true } });
+
+    // 写作阶段失败后模板内容被修改：输入已变化，不能重试。
+    const changed = await fixture(owner);
+    const own = await duplicateTemplate(appDb, owner.context, (await loadTechnicalPlan(appDb, owner.context, changed)).exportTemplateId!);
+    await saveGenerationConfig(appDb, owner.context, changed, { exportTemplateId: own.id });
+    const changedSnapshot = await insertSnapshot(owner, changed);
+    const changedJob = (await call(owner, 'POST', planUrl(changed, '/content-generation'))).json().job.id as string;
+    await execute(owner, changed, changedJob, planningOutput(LEAVES), { fail: 'generating', snapshot: changedSnapshot });
+    expect((await loadTechnicalPlan(appDb, owner.context, changed)).contentGenerationRetryable).toBe(true);
+    await updateTemplate(appDb, owner.context, own.id, { ...own.config, body: { fontSize: 99 } });
+    expect((await loadTechnicalPlan(appDb, owner.context, changed)).contentGenerationRetryable).toBe(false);
   });
 
   it('不能重试：没有失败的任务、会话不能续用（快照被替换或没有检查点）、输入已变化、前置条件不满足；全文重新生成的重试沿用 regenerate', async () => {

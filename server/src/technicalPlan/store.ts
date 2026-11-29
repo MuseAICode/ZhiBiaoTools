@@ -178,9 +178,10 @@ export interface ContentGenerationRetrySource {
 }
 
 /**
- * 正文生成失败后能否重试（8.10b2，桌面版 retryFailedSections；在调用方的事务中）：本项目最近一次正文生成任务失败，它的 Agent 会话仍可
- * 续用（与当前快照同一对，src/agent/continuation.ts），它在基础编排中失败（checkpoint 中有签名与编排目标、编排还没有保存），且输入签名
- * 与它相同（输入变化后的草稿不再续用，需重新开始）。不满足时返回 null。失败的小节与后续阶段的判断随已接入的阶段。
+ * 正文生成失败后能否重试（8.10b2 / 8.10c3c2，桌面版 retryFailedSections；在调用方的事务中）：本项目最近一次正文生成任务失败，它的
+ * Agent 会话仍可续用（与当前快照同一对，src/agent/continuation.ts），它在可以续接的阶段失败，且输入签名与它相同（输入变化后的草稿不再
+ * 续用，需重新开始）。可以续接的阶段：基础编排（checkpoint 中有签名与编排目标、编排还没有保存，桌面版 continuingPlanning）与正文写作
+ * （编排已保存、有本轮目标、正文还没有入库，桌面版 continuingBody）；正文入库之后的阶段随 8.10e 起接入。不满足时返回 null。
  * excludeJobId：重试任务执行时再核对，最近一次不算它自己。
  */
 export async function contentGenerationRetrySourceIn(trx: Trx, projectId: string, excludeJobId?: string): Promise<ContentGenerationRetrySource | null> {
@@ -191,9 +192,16 @@ export async function contentGenerationRetrySourceIn(trx: Trx, projectId: string
   const source = await findContinuableAgentSessionIn(trx, contentGenerationSessionTarget(projectId));
   if (!source || source.jobId !== latest.id) return null;
   const task = source.task;
-  if (!task || typeof task.signature !== 'string' || task.signature === '' || task.planned === true) return null;
-  const ids = task.planningTargetIds;
-  if (!Array.isArray(ids) || ids.length === 0 || !ids.every((id) => typeof id === 'string')) return null;
+  if (!task || typeof task.signature !== 'string' || task.signature === '') return null;
+  const isIds = (value: unknown): value is string[] => Array.isArray(value) && value.every((id) => typeof id === 'string');
+  if (task.planned === true) {
+    // 写作阶段失败（8.10c3c2）：编排已保存、有本轮目标，正文还没有入库。
+    const writing = task.writing;
+    if (!isIds(task.planningTargetIds) || !isIds(task.targetIds) || task.targetIds.length === 0) return null;
+    if (writing !== undefined && writing !== null && (typeof writing !== 'object' || Array.isArray(writing) || (writing as Record<string, unknown>).saved !== undefined)) return null;
+  } else if (!isIds(task.planningTargetIds) || task.planningTargetIds.length === 0) {
+    return null;
+  }
   if (task.signature !== (await readContentGenerationSignature(trx, projectId))) return null;
   const params = latest.params as Record<string, unknown> | null;
   return { jobId: latest.id, regenerate: params?.regenerate === true, state: source.state, task };
@@ -2508,6 +2516,13 @@ async function readContentGenerationSignature(trx: Trx, projectId: string): Prom
     .orderBy('sort_order')
     .orderBy('group_id')
     .execute();
+  // 8.10c3c2：选用的正文模板（写作材料 所选模板配置.json 中的各项，与 readContentWritingSources 读取的相同；被删除时外键置空，已在生成配置中）。
+  const template = await trx
+    .selectFrom('technical_plan_generation_config as c')
+    .innerJoin('export_templates as t', 't.id', 'c.export_template_id')
+    .select(['t.id', 't.org_id', 't.name', 't.config', 't.created_at', 't.updated_at'])
+    .where('c.project_id', '=', projectId)
+    .executeTakeFirst();
   return sha256Hex(
     JSON.stringify([
       analysis,
@@ -2519,13 +2534,15 @@ async function readContentGenerationSignature(trx: Trx, projectId: string): Prom
       configValues,
       references.map((row) => row.document_id),
       facts.map((row) => [row.group_id, row.title, row.content]),
+      template ? [template.id, template.org_id === null, template.name, template.config, template.created_at, template.updated_at] : null,
     ]),
   );
 }
 
 /**
  * 正文生成的输入签名（8.10b1；任务首次执行开始时读取，写入时传回）：招标文件与投标范围（招标解析的签名）、原方案、招标解析项的结果、
- * 目录的结构、标题说明与处理方式、目录的项目概述与字数控制快照、生成配置（含正文的生成选项与导出模板）、引用的知识库文档与全局事实。
+ * 目录的结构、标题说明与处理方式、目录的项目概述与字数控制快照、生成配置（含正文的生成选项与导出模板）、引用的知识库文档与全局事实，
+ * 以及选用的正文模板（名称、配置与时间戳，8.10c3c2：任务进行中模板被修改时签名不符，写入被拒绝）。
  * 各节的正文、正文生成状态、编排与运行进度不在其中（由正文生成任务自己写入）；知识库条目的内容不在其中（与全局事实生成相同）。
  */
 export async function contentGenerationInputSignature(db: Kysely<Database>, context: TenantContext, projectId: string): Promise<string> {

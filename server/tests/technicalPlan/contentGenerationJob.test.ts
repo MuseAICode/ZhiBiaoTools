@@ -5,7 +5,7 @@
 // validateOutput / continueTask，在进入正文写作阶段（取模板）时停下。比较开始时的检查、日志、放入的材料、提示词、预置 Schema、工具、
 // 结果文件、提交校验的问题清单、保存的编排与运行进度（字数分配、表格与配图选择、复用、目录变更后的新增小节、全文重新生成）。另覆盖：
 // 续跑、输入已变化、编排已保存后的续跑、会话的续用与丢弃、后续阶段的固定错误、失败后重试（8.10b2，与桌面版 retryFailedSections 的
-// continuingPlanning 对照）。编排之后进入正文写作阶段（8.10c3c1）：本文件的编排用例让假 AgentRun 在写作阶段停下（WRITING_REACHED），
+// continuingPlanning 对照；8.10c3c2 写作阶段失败后的重试，与 continuingBody 对照）。编排之后进入正文写作阶段（8.10c3c1）：本文件的编排用例让假 AgentRun 在写作阶段停下（WRITING_REACHED），
 // 写作阶段本身见文末“正文写作阶段”一组。数据库与接口见 tests/db/technicalPlanContentGeneration.test.ts。
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -246,6 +246,8 @@ function storedPlanOf(state: Record<string, any>): Record<string, unknown> {
     contentGenerationSections: state.contentGenerationSections,
     contentGenerationPlans: state.contentGenerationPlans,
     contentGenerationRuntime: state.contentGenerationRuntime ?? undefined,
+    // 桌面版的任务记录（失败后重试读取其中上次扫描到的已有正文，8.10c3c2）；Web 版状态中没有。
+    contentGenerationTask: state.desktopContentGenerationTask,
   };
 }
 
@@ -1185,5 +1187,99 @@ describe('正文写作阶段（8.10c3c1）', () => {
     expect(
       writingStage.contentRuntimeAfterWriting({ section_words: { a: 1, b: 2 }, phase: 'planning' }, [{ section_id: 'b', title: '', file: '', words: 5 }], new Date(0)),
     ).toEqual({ section_words: { a: 1, b: 5 }, phase: 'generating', updated_at: '1970-01-01T00:00:00.000Z' });
+  });
+});
+
+describe('正文写作中失败后重试（8.10c3c2）', () => {
+  const { contentSectionFile } = writingModule;
+  const FAILED = '00000000-0000-4000-8000-0000000000f1';
+  const SOURCE = { version: 1, session: 's.jsonl', stage: 'generating', stageIndex: 1, promptedStage: 'generating', snapshot: 'snap-1' };
+  const sectionHtml = (n: number) => `<!-- app:block -->\n<p id="s_p001">第 ${n} 节说明施工组织安排与责任分工。</p>`;
+  const plan = { writing_focus: '重点', target_words: 1000, image_suitability_score: 1, knowledge: { item_ids: [] }, table: { needed: false, purpose: '' } };
+  const plans = Object.fromEntries(AI_LEAVES.map((id) => [id, { plan_version: 6, plan, table_requirement: 'light' }]));
+  const runtime = { generation_started: true, phase: 'generating', completed_stages: ['planning'], section_words: {}, pending_item_ids: [] };
+  const writing = {
+    targetIds: AI_LEAVES,
+    planningHandoff: true,
+    localRegeneration: false,
+    generate: { attempts: { [LEAF(1)]: 1, [LEAF(2)]: 1 }, warmups: 1 },
+    protection: { active: false },
+  };
+  const failedTask = (overrides: Record<string, unknown> = {}) => ({ signature: 'sig-1', planningTargetIds: AI_LEAVES, planned: true, targetIds: AI_LEAVES, writing, ...overrides });
+  const retrySource = (task: Record<string, unknown> = failedTask()) => ({ jobId: FAILED, regenerate: false, state: structuredClone(SOURCE), task });
+  // 失败任务写出的正文：第 1、2 节已写出，第 3 节为空白（与 generate-sections 的跳过规则相同，不算已有正文）。
+  const existing = { [contentSectionFile(LEAF(1))]: sectionHtml(1), [contentSectionFile(LEAF(2))]: sectionHtml(2), [contentSectionFile(LEAF(3))]: '  \n' };
+  const manifest = JSON.stringify({ sections: AI_LEAVES.map((id) => ({ section_id: id, file: contentSectionFile(id), words: 10 })) });
+  const completed = { ...Object.fromEntries(AI_LEAVES.map((id, index) => [contentSectionFile(id), sectionHtml(index + 1)])), '正文生成结果.json': manifest };
+
+  it('接着失败任务的会话（保留阶段）：不再编排，沿用本轮目标与写作状态，材料不重新放入、不清空任务文件，只发“继续之前的任务”；日志与桌面版 continuingBody 相同；通过后入库', async () => {
+    fake.state = baseState({ contentGenerationPlans: plans, contentGenerationRuntime: runtime });
+    // 桌面版：上次扫描到的非空正文为第 1、2 节。
+    const desktopRun = await runDesktop(
+      { ...fake.state, desktopContentGenerationTask: { status: 'error', stats: { content: { preview_ready_section_ids: [LEAF(1), LEAF(2)] } } } },
+      null,
+      { retryFailedSections: true },
+      { phase: 'generating', prompted_stage: 'generating' },
+    );
+    fake.retry = retrySource();
+    const { agent, record } = fakeAgent({ stage: 'generating', promptedStage: 'generating', files: { ...existing, '任务/正文生成.json': '{}' }, writing: 'validate', writingFiles: completed });
+    const server = await runServer(agent, { retryOf: FAILED });
+    expect(server.error).toMatchObject(STAGE_UNAVAILABLE);
+    expect(record.opened).toEqual([{ continueFrom: SOURCE, retainStages: true }]);
+    expect(record.stages.map((stage) => stage.stage)).toEqual(['generating']);
+    expect(record.stages[0]!.prompt).toBe('继续之前的任务');
+    expect(record.written).toEqual([]);
+    expect(record.released).toEqual([]);
+    expect(record.removed).toEqual([]);
+    expect(fake.saved).toEqual([]);
+    expect(fake.runtimes).toEqual([]);
+    expect(fake.discarded).toEqual([]);
+    expect(fake.continuationQueries).toBe(0);
+    // 开始日志与桌面版逐条相同（桌面版在此之后进入写作；Web 版没有“正文 Agent 开始写作”一条）。
+    expect(server.logs.slice(0, 2)).toEqual(['继续正文任务，共 6 个小节。', '已有正文 2 节保留，不重新生成；本次补齐 4 节。']);
+    const startLogs = server.logs.slice(0, server.logs.indexOf('全文一致性审计为必做阶段，正文扩写完成后将使用 Agent 检查并修复事实冲突。') + 1);
+    expect(startLogs.length).toBeGreaterThan(3);
+    expect(desktopRun.logs.slice(0, startLogs.length)).toEqual(startLogs);
+    expect(server.logs.some((line) => line.startsWith('正文 Agent 开始') || line.includes('编排'))).toBe(false);
+    // 写作状态沿用（generate-sections 的计数、交接方式），提交通过后入库。
+    expect((record.checkpoints.after as any).writing).toEqual(writing);
+    expect(fake.writingSaved).toHaveLength(1);
+    expect(fake.writingSaved[0]!.input.bodies.map((body: { nodeId: string }) => body.nodeId)).toEqual(AI_LEAVES);
+    expect(record.checkpoints.explicit.at(-1)).toMatchObject({ task: { planned: true, targetIds: AI_LEAVES, writing: { saved: true } }, progress: 85 });
+    expect(record.workspace.get('任务/正文生成.json')).toBe('{}');
+  });
+
+  it('写作要求还没有发出（失败在写作状态保存之前）：按编排交接进入写作，放入材料并登记保护', async () => {
+    fake.state = baseState({ contentGenerationPlans: plans, contentGenerationRuntime: runtime });
+    fake.retry = retrySource(failedTask({ writing: undefined }));
+    const { agent, record } = fakeAgent({ stage: 'content-planning', promptedStage: 'content-planning' });
+    const server = await runServer(agent, { retryOf: FAILED });
+    expect(server.error).toMatchObject(WRITING_REACHED);
+    expect(record.stages.map((stage) => stage.stage)).toEqual(['generating']);
+    expect(record.stages[0]!.prompt).toContain('基础编排已由程序处理并保存');
+    expect(record.written.map((item) => item.group)).toEqual(['content-writing-inputs', 'content-sections']);
+    expect(server.logs.slice(0, 2)).toEqual(['继续正文任务，共 6 个小节。', '已有正文 0 节保留，不重新生成；本次补齐 6 节。']);
+    expect((record.checkpoints.explicit[0]!.task as any).writing).toMatchObject({ targetIds: AI_LEAVES, planningHandoff: true, localRegeneration: false });
+  });
+
+  it('不能续接：正文已入库、没有本轮目标时失败，不打开沙箱', async () => {
+    for (const task of [failedTask({ writing: { ...writing, saved: true } }), failedTask({ targetIds: [] }), failedTask({ targetIds: undefined })]) {
+      fake.retry = retrySource(task);
+      const { agent, record } = fakeAgent();
+      const server = await runServer(agent, { retryOf: FAILED });
+      expect(server.error).toMatchObject({ code: 'TECHNICAL_PLAN_CONTENT_RETRY_UNAVAILABLE' });
+      expect(record.opened).toEqual([]);
+    }
+  });
+
+  it('已有正文的计数：非空白的目标小节（超过读取上限的按非空计）', async () => {
+    const files = new Map<string, { size: number; data: Buffer | null }>([
+      [contentSectionFile(LEAF(1)), { size: 3, data: Buffer.from('<p>') }],
+      [contentSectionFile(LEAF(2)), { size: 2, data: Buffer.from(' \n') }],
+      [contentSectionFile(LEAF(3)), { size: 10_000_000, data: null }],
+    ]);
+    const run = { readFiles: async (paths: readonly string[]) => new Map(paths.flatMap((path) => (files.has(path) ? [[path, files.get(path)!] as const] : []))) };
+    expect(await writingStage.countWrittenSections(run as never, AI_LEAVES)).toBe(2);
+    expect(await writingStage.countWrittenSections(run as never, [])).toBe(0);
   });
 });

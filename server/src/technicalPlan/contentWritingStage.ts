@@ -373,6 +373,19 @@ async function inspectWriting(
 }
 
 /**
+ * 工作区中已有正文（非空白，与 generate-sections 跳过的规则相同；超过读取上限的按非空计）的目标小节数（8.10c3c2，失败后重试的日志，
+ * 桌面版按上次扫描到的非空 HTML 统计）。
+ */
+export async function countWrittenSections(run: Pick<AgentRun, 'readFiles'>, targetIds: readonly string[]): Promise<number> {
+  const targets = targetIds.map((id) => ({ id, title: '', file: contentSectionFile(id) }));
+  const { files } = targets.length ? await readContentSectionFiles(run, targets) : { files: new Map<string, { size: number; data: Buffer | null }>() };
+  return targets.filter((target) => {
+    const file = files.get(target.file);
+    return file !== undefined && (file.data === null ? file.size > 0 : file.data.toString('utf8').trim() !== '');
+  }).length;
+}
+
+/**
  * 工作区中已有的、本轮目标之外的 AI 小节正文登记为受保护文件（桌面版 listSectionFiles + baseline.setGroup，再解除本轮目标）。Web 版
  * 读不了目录，按目录中的 AI 叶子逐个读取：超过读取上限的不登记。
  */
