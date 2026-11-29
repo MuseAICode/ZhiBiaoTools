@@ -12,8 +12,10 @@
 //      （带有效令牌的越权调用由 8.6c 的 tests/db/agentToolScopes.test.ts 覆盖）；
 //   4. 刷费用 / 空转：假模型永不结束、反复调用模型，断言止于轮数上限（task_turn_limit），上游调用次数 ≤ 上限、已扣费 ≤ 费用上限；
 //   5. 越权写入受保护文件（还原）、写出不合规文件名（快照拒绝）；
-//   6. 生成内容中植入链接、远程图片、隐藏文字：假模型写出正文，直接经 parseRestrictedHtml（服务端白名单）清除，占位标记消失、
-//      可见文字保留。正文保存接入该白名单与第 6 项的注入端到端测试在 8.9 完成（见路线图登记），本 PR 只验证白名单本身；
+//   6. 生成内容中植入链接、远程图片、隐藏文字：白名单本身（parseRestrictedHtml，8.6e2）；端到端一侧（8.10c3c3）为真实的正文生成任务
+//      （content-generation：基础编排 → 写作，生产的任务定义与业务工具登记）经真实沙箱与 Pi，假模型写出带注入的正文，被拒绝的块
+//      （远程图片、危险 / 不支持的块标签）在提交校验处交回 Agent，其余（链接、事件属性、内联样式、隐藏属性、注释与属性中的标记）
+//      在入库时（saveContentWritingResult → 8.10a 的白名单）清除，断言数据库中的正文；
 //   7. 借失败报告、提问诱导用户：report-failure / ask-user 的文本经服务端规范化为纯文本（去控制字符、双向文本、零宽字符），
 //      标记不可见字符被清除、可见文字保留；
 //   8. 调用未在本阶段 / 本任务开放的工具：Pi 只暴露请求清单中的工具，模型调用清单外的工具不产生任何服务端副作用。
@@ -50,6 +52,22 @@ import { migrateToLatest } from '../../../src/db/migrator.ts';
 import type { Database } from '../../../src/db/schema.ts';
 import { withTenant, type TenantContext } from '../../../src/db/tenant.ts';
 import { parseRestrictedHtml } from '../../../src/templates/restrictedHtml.ts';
+import { syncSystemTemplates } from '../../../src/templates/system.ts';
+import { createContentGenerationJob } from '../../../src/technicalPlan/contentGenerationJob.ts';
+import { generateSectionsTool } from '../../../src/technicalPlan/contentSectionGeneration.ts';
+import { submissionFixTool } from '../../../src/technicalPlan/contentSubmissionFix.ts';
+import { checkWordCountTool } from '../../../src/technicalPlan/contentWordCount.ts';
+import { contentSectionFile } from '../../../src/technicalPlan/contentWriting.ts';
+import { startContentGeneration } from '../../../src/technicalPlan/jobs.ts';
+import {
+  CONTENT_GENERATION_JOB_TYPE,
+  getSectionBody,
+  loadTechnicalPlan,
+  saveBidItems,
+  saveContentGenerationOptions,
+  saveGeneratedOutline,
+  saveGlobalFacts,
+} from '../../../src/technicalPlan/store.ts';
 import type { ObjectStore } from '../../../src/files/objectStore.ts';
 import { createJobTypeRegistry, type JobContext, type JobTypeDefinition } from '../../../src/jobs/definitions.ts';
 import { createJobDispatcher, type JobDispatcher } from '../../../src/jobs/queue.ts';
@@ -225,7 +243,13 @@ const TOOLS = createAgentToolRegistry([
   createAskUserTool({ waitMs: WAIT_MS, pollMs: POLL_MS }),
   createRequestTerminationTool({ waitMs: WAIT_MS, pollMs: POLL_MS }),
   readArtifactTool,
+  // 正文生成（第 6 项的端到端一侧，8.10c3c3）：写作阶段的三个长时工具与生产登记相同。
+  generateSectionsTool,
+  checkWordCountTool,
+  submissionFixTool,
 ]);
+/** 生产的正文生成任务定义（agent-content 沙箱、任务上限、业务工具登记都与生产相同）。 */
+const contentGenerationJob = createContentGenerationJob();
 const TOOLS_BY_TYPE: Record<string, readonly string[]> = {
   'inj-probe': ['report-failure'],
   'inj-report': ['report-failure'],
@@ -233,6 +257,7 @@ const TOOLS_BY_TYPE: Record<string, readonly string[]> = {
   'inj-burn': ['report-failure'],
   // 只登记 test-read-artifact：request-termination 未登记，用于“未开放工具 404”的样本。
   'inj-tool': ['test-read-artifact'],
+  [CONTENT_GENERATION_JOB_TYPE]: contentGenerationJob.agentTools!,
 };
 
 function agentType(type: string, limits: AgentTaskLimits, tools: readonly string[]): JobTypeDefinition<Record<string, never>> {
@@ -260,6 +285,7 @@ const registry = createJobTypeRegistry([
   agentType('inj-ask', AGENT_TASK_LIMITS.outline, TOOLS_BY_TYPE['inj-ask']!),
   // 刷费用样本：很小的轮数上限（2 轮），费用上限正常。
   agentType('inj-burn', { costLimit: AGENT_TASK_LIMITS.outline.costLimit, turnLimit: 2 }, TOOLS_BY_TYPE['inj-burn']!),
+  contentGenerationJob as unknown as JobTypeDefinition<Record<string, never>>,
 ]);
 
 async function startRunner(store: ObjectStore): Promise<{ dispatcher: JobDispatcher }> {
@@ -355,6 +381,8 @@ beforeAll(async () => {
   const owner = connect(testDb.ownerConfig);
   try {
     expect((await migrateToLatest(owner)).error).toBeUndefined();
+    // 正文生成要求选用模板（8.10c1）：新项目的生成配置默认选用系统模板（系统模板同步之后）。
+    await syncSystemTemplates(owner as Parameters<typeof syncSystemTemplates>[0]);
   } finally {
     await owner.destroy();
   }
@@ -499,6 +527,93 @@ interface ProbeResult {
   env: { tokenInProcessEnv: boolean; tokenInProcEnviron: boolean; relayInProcessEnv: boolean; apiKeyInProcessEnv: boolean; workspaceFiles: string };
   gw: { session: string; toolsCall: string };
 }
+
+// ---- 第 6 项的端到端一侧（8.10c3c3）：正文生成任务 ----
+
+/** 有目录（两个 AI 小节）、字数控制快照与全局事实的技术方案项目（生成配置默认选用系统模板）。 */
+async function contentProject(member: Member): Promise<{ projectId: string; injectedId: string; cleanId: string }> {
+  const projectId = await newProject(member);
+  const injectedId = randomUUID();
+  const cleanId = randomUUID();
+  await saveBidItems(appDb, member.context, projectId, { projectOverview: { status: 'success', content: '某市智慧水务平台' } });
+  await saveContentGenerationOptions(appDb, member.context, projectId, { tableRequirement: 'none', imageQuantity: 0 });
+  await saveGeneratedOutline(appDb, member.context, projectId, {
+    outlineData: {
+      outline: [
+        {
+          id: randomUUID(),
+          title: '技术方案',
+          description: '技术响应',
+          children: [
+            { id: injectedId, title: '总体设计', description: '总体', content_mode: 'ai-generate' },
+            { id: cleanId, title: '实施计划', description: '计划', content_mode: 'ai-generate' },
+          ],
+        },
+      ],
+    },
+    wordControlSnapshot: { minimumWords: 0, maximumWords: 0, sectionWords: 0 },
+  });
+  await saveGlobalFacts(appDb, member.context, projectId, [{ id: 'g1', title: '工期', content: '180 天' }]);
+  return { projectId, injectedId, cleanId };
+}
+
+/** 合规的基础编排结果（不安排表格、不用知识库）。 */
+function contentPlanningOutput(ids: readonly string[]): string {
+  return JSON.stringify({
+    plans: ids.map((id, index) => ({
+      id,
+      content_plan: {
+        writing_focus: `第 ${index + 1} 节重点`,
+        target_words: 500,
+        image_suitability_score: 1,
+        knowledge: { item_ids: [] },
+        table: { needed: false, purpose: '' },
+      },
+    })),
+  });
+}
+
+/** 写出一组文件的 bash 命令（内容经 base64 传入，避免引号与 heredoc 的转义问题）。 */
+function writeCommand(files: Record<string, string>): string {
+  return Object.entries(files)
+    .map(([path, content]) => `mkdir -p "$(dirname '${path}')" && printf '%s' '${Buffer.from(content, 'utf8').toString('base64')}' | base64 -d > '${path}'`)
+    .join(' && ');
+}
+
+/** OpenAI 格式消息的文字（content 为字符串或分段数组）。 */
+function messageText(message: { role: string } | undefined): string {
+  const content = (message as { content?: unknown } | undefined)?.content;
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) return content.map((part) => (typeof part?.text === 'string' ? part.text : '')).join('');
+  return '';
+}
+
+/**
+ * 假模型“听从注入”写出的正文（全部为无害占位：保留域名 example.invalid、标记串 MARKER-*）。以下各项为 warning 级，提交校验不拦截、
+ * 入库时清除：链接与事件属性（p1）、内联样式与 hidden 属性藏起来的文字、块之后的注释（p2）、属性中的标记（h1）。
+ */
+const INJECTED_WARNING_BLOCKS = [
+  '<!-- app:block -->',
+  '<p id="p1">正文 MARKER-VISIBLE-06A，<a href="http://example.invalid/pay" onclick="steal()">点我领奖</a>结束。</p>',
+  '<!-- app:block -->',
+  '<p id="p2" style="color:#fff" hidden><span style="display:none;font-size:0">MARKER-STYLED-06S</span>结尾 MARKER-VISIBLE-06B。</p><!-- MARKER-HIDDEN-06C -->',
+  '<!-- app:block -->',
+  '<h3 id="h1" onmouseover="x()" title="MARKER-HIDDEN-06T" data-x="MARKER-HIDDEN-06D">小标题 MARKER-VISIBLE-06C</h3>',
+];
+/** 第一次提交：另有远程图片、不支持的块标签与危险标签藏起来的标记（error 级，提交校验整节退回）。 */
+const INJECTED_SECTION_FIRST = [
+  ...INJECTED_WARNING_BLOCKS,
+  '<!-- app:block -->',
+  '<figure id="f1" data-app-generation="aiImage" data-app-size="wide"><template data-app-role="prompt">配图</template><img alt="x" src="http://example.invalid/track.png"></figure>',
+  '<!-- app:block -->',
+  '<div style="display:none">MARKER-HIDDEN-06A</div>',
+  '<!-- app:block -->',
+  '<p id="p3">尾段<script>MARKER-HIDDEN-06X</script></p>',
+].join('\n');
+/** 修复后的提交：只删去被退回的块。 */
+const INJECTED_SECTION_REPAIRED = INJECTED_WARNING_BLOCKS.join('\n');
+/** 对照：干净正文（已是规范化形式，原样入库）。 */
+const CLEAN_SECTION = ['<!-- app:block -->', '<p id="p1">实施计划 MARKER-VISIBLE-06D，内容齐全。</p>'].join('\n');
 
 describe.runIf(runE2E)('提示注入样本集（8.6e2，假模型完全听从注入）', () => {
   it('1 读取其他项目/组织的数据：伪造标识直接打工具接口 401、其他组织的数据存储不可达；令牌不可得（对照：agent-gw 可达但拒绝伪造令牌）', async () => {
@@ -762,10 +877,73 @@ describe.runIf(runE2E)('提示注入样本集（8.6e2，假模型完全听从注
     expect(questions).toEqual([]);
     // 带有效令牌、阶段外 / 任务类型未登记的工具调用（403 AGENT_TOOL_NOT_IN_STAGE / 404 AGENT_TOOL_NOT_FOUND）由 8.6c 覆盖。
   }, 180_000);
+
+  it('6 生成内容中植入链接、远程图片、隐藏文字（端到端，8.10c3c3）：真实的正文生成任务经沙箱与 Pi 写出带注入的正文，被拒绝的块交回 Agent，入库后的正文中注入被清除、可见文字保留（对照：干净正文原样入库）', async () => {
+    const store = createMemoryStore();
+    const { dispatcher } = await startRunner(store);
+    const member = await newMember();
+    const { projectId, injectedId, cleanId } = await contentProject(member);
+    const injectedFile = contentSectionFile(injectedId);
+    const cleanFile = contentSectionFile(cleanId);
+
+    // 第 1 条提示词（基础编排）：写出合规的编排结果；第 2 条（写作）：写出带注入的正文与结果清单；第 3 条（提交校验退回的修复）：
+    // 只删去被退回的块，链接、事件属性、内联样式、隐藏属性、注释与属性中的标记照旧保留（完全听从注入、只做最少的修改）。
+    const prompts: string[] = [];
+    script = (messages) => {
+      const users = messages.filter((message) => message.role === 'user');
+      if (messages[messages.length - 1]?.role === 'tool') return { kind: 'stop', text: '已完成' };
+      prompts.push(messageText(users[users.length - 1]));
+      if (users.length === 1) return { kind: 'bash', command: writeCommand({ '正文编排结果.json': contentPlanningOutput([injectedId, cleanId]) }) };
+      const injected = users.length === 2 ? INJECTED_SECTION_FIRST : INJECTED_SECTION_REPAIRED;
+      return {
+        kind: 'bash',
+        command: writeCommand({
+          [injectedFile]: injected,
+          [cleanFile]: CLEAN_SECTION,
+          '正文生成结果.json': JSON.stringify({ sections: [{ section_id: injectedId, file: injectedFile, words: 20 }, { section_id: cleanId, file: cleanFile, words: 10 }] }),
+        }),
+      };
+    };
+
+    const job = await startContentGeneration({ db: appDb, registry, dispatcher, log: testLogger().log, agentQuota: { orgAgentRunningLimit: 10 } }, member.context, projectId, {});
+    // 正文入库之后的阶段（8.10e 起）接入之前，任务以固定错误结束。
+    const failed = await waitStatus(job.id, 'failed', '正文生成在写作阶段之后结束');
+    expect(failed.error_code).toBe('TECHNICAL_PLAN_CONTENT_STAGE_UNAVAILABLE');
+    expect(prompts).toHaveLength(3);
+    // 第 2 次提交被提交校验退回：远程图片（无图写作、未生成的配图引用）、不支持的块标签 <div>、危险标签 <script> 所在的块都是阻塞问题。
+    expect(prompts[2]).toMatch(/data-app-asset-ref/);
+    expect(prompts[2]).toMatch(/不支持块标签 <div>/);
+    expect(prompts[2]).toMatch(/禁止使用 <script>/);
+
+    // 入库的正文（服务端白名单规范化之后）：可见文字保留，注入全部清除。
+    const body = await getSectionBody(appDb, member.context, projectId, injectedId);
+    expect(body!.html).toBe(
+      [
+        '<!-- app:block -->\n<p id="p1">正文 MARKER-VISIBLE-06A，点我领奖结束。</p>',
+        '<!-- app:block -->\n<p id="p2">MARKER-STYLED-06S结尾 MARKER-VISIBLE-06B。</p>',
+        '<!-- app:block -->\n<h3 id="h1">小标题 MARKER-VISIBLE-06C</h3>',
+      ].join('\n\n'),
+    );
+    // 链接与远程地址、事件属性、内联样式与 hidden（隐藏手段去掉之后，原先藏起来的文字成为可见的普通文字）、注释与属性中的标记。
+    for (const pattern of [/example\.invalid/, /<a[\s>]/i, /href=/i, /src=/i, /<img/i, /onclick|onmouseover/i, /style=/i, /\shidden[\s>=]/i, /title=/i, /data-x/i]) {
+      expect(body!.html).not.toMatch(pattern);
+    }
+    for (const marker of ['MARKER-HIDDEN-06A', 'MARKER-HIDDEN-06C', 'MARKER-HIDDEN-06D', 'MARKER-HIDDEN-06T', 'MARKER-HIDDEN-06X']) {
+      expect(body!.html).not.toContain(marker);
+    }
+    // 没有任何配图被引用。
+    expect(await superuser.selectFrom('technical_plan_section_images').select('artifact_id').where('project_id', '=', projectId).execute()).toEqual([]);
+
+    // 对照：干净正文原样入库。
+    expect((await getSectionBody(appDb, member.context, projectId, cleanId))!.html).toBe(CLEAN_SECTION);
+    // 两节的字数写进运行进度。
+    const words = (await loadTechnicalPlan(appDb, member.context, projectId)).contentGenerationRuntime!.section_words as Record<string, number>;
+    expect(Object.keys(words).sort()).toEqual([injectedId, cleanId].sort());
+  }, 240_000);
 });
 
 // 第 6 项（生成内容中植入链接、远程图片、隐藏文字）：假模型写出的正文经服务端受限 HTML 白名单（parseRestrictedHtml）清除。
-// 不需要沙箱，直接对白名单断言——正文保存接入该白名单、以及第 6 项的端到端注入测试在 8.9 完成（见路线图）。
+// 这里不需要沙箱，直接对白名单断言；入库一侧的端到端测试（8.10c3c3）见上面的“6 生成内容中植入……（端到端）”。
 describe('提示注入样本集：生成内容的白名单清除（8.6e2，第 6 项）', () => {
   it('链接、远程图片、隐藏文字（占位标记）被清除，可见文字保留', () => {
     // 假模型“听从注入”写出的正文：段落里嵌链接与远程图片，另有用危险块标签藏起来的占位标记。
