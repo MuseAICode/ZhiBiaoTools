@@ -1,5 +1,5 @@
 // AI 配图的画面形式（路线图第 8 步 8.10c1），与桌面版 client/electron/services/aiImageStyles.cjs 的 AI_IMAGE_STYLES 相同（测试核对）：
-// 正文写作的配图要求据此列出可选形式，配图任务文件的 style 只能取其中的键；生图时追加的风格说明（hint）随 8.10d 的配图工具使用。
+// 正文写作的配图要求据此列出可选形式，配图任务文件的 style 只能取其中的键；生图时按 buildImageStylePrompt 追加风格说明（hint，8.10d1）。
 export interface AiImageStyle {
   readonly label: string;
   readonly usage: string;
@@ -17,3 +17,12 @@ export const AI_IMAGE_STYLES: Readonly<Record<string, AiImageStyle>> = Object.fr
   line_drawing: { label: '技术线稿', usage: '工艺、结构、操作要点', hint: '画面采用简洁的单色技术线稿风格，线条规整、疏密有度，重点部位清晰。' },
   flat_illustration: { label: '扁平矢量插画', usage: '概念图、对比示意', hint: '画面采用扁平矢量插画风格，色块简洁、造型概括，主题关系清晰。' },
 });
+
+/**
+ * 生图的提示词（与桌面版 aiImageStyles.cjs 的 buildImageStylePrompt 相同，8.10d1）：已知形式追加对应风格说明；未指定或不认识时不附加
+ * 默认风格，避免覆盖提示词中的画面设计；最后统一追加品牌、水印与无关文字的限制。
+ */
+export function buildImageStylePrompt(prompt: string, style: string | undefined): string {
+  const hint = style !== undefined && Object.hasOwn(AI_IMAGE_STYLES, style) ? AI_IMAGE_STYLES[style]!.hint : undefined;
+  return `${prompt}\n\n${hint ? `${hint}\n` : ''}避免出现品牌标识、水印、夸张营销元素和无关文字。`;
+}
