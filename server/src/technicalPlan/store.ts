@@ -2565,6 +2565,30 @@ export async function saveContentPlanningResult(
 }
 
 /**
+ * 正文写作阶段的结果（8.10c3c1，桌面版 Agent 完成后写入的 正文/<id>.html 与 section_words）：各节正文经 8.10a 的白名单规范化后整体替换
+ * （全文重新生成时即替换旧正文），同时整体替换运行进度，在同一事务中完成。在项目锁内核对输入签名，不符时不写入、返回 false。
+ * 正文不能入库时抛 SectionBodyRejectedError（422），节点不在目录中 404、不是 ai-generate 叶子 409，超出存储配额 413（都不写入）；
+ * 节点 id 不是 uuid、运行进度不合法是调用方的程序错误，抛 TypeError。
+ */
+export async function saveContentWritingResult(
+  db: Kysely<Database>,
+  context: TenantContext,
+  projectId: string,
+  input: { bodies: readonly { nodeId: string; html: string }[]; runtime: ContentRuntime },
+  expectedSignature: string,
+): Promise<boolean> {
+  const bodies = input.bodies.map((body) => [uuid(body.nodeId, '节点 id'), prepareSectionBody(body.html)] as const);
+  const runtime = serializeRuntime(input.runtime);
+  return withTenant(db, context, async (trx) => {
+    await lockProject(trx, projectId);
+    if ((await readContentGenerationSignature(trx, projectId)) !== expectedSignature) return false;
+    for (const [id, body] of bodies) await writeSectionBody(trx, context.orgId, projectId, id, body);
+    await writeMeta(trx, context, projectId, { content_generation_runtime: runtime });
+    return true;
+  });
+}
+
+/**
  * 生成配置引用的知识库文档的 Markdown（桌面版 knowledgeBaseService.readReferences(ids, { includeMarkdown: true })），按引用顺序；文档已
  * 删除的不在其中，还没有解析出 Markdown 或对象已不在存储中的为空（与桌面版文件不存在时相同）。总大小受
  * TECHNICAL_PLAN_MARKDOWN_READ_MAX_BYTES 限制（超过时 422）。

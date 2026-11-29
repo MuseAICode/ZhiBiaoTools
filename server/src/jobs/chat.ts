@@ -7,6 +7,7 @@
 import type { Kysely } from 'kysely';
 import { buildJsonRepairMessages, jsonIssues, parseJsonContent } from '../ai/json.ts';
 import type { ChatMessage } from '../ai/providers.ts';
+import { DEFAULT_CONCURRENCY_LIMIT } from '../db/migrations/0009_settings.ts';
 import type { BillingProvider, Database } from '../db/schema.ts';
 import { withTenant, type TenantContext } from '../db/tenant.ts';
 import { JobError, JobInterruptedError, type JobAi } from './definitions.ts';
@@ -28,6 +29,17 @@ export async function resolveJobModel(db: Kysely<Database>, context: TenantConte
   );
   if (!row) throw new JobError('AI_MODEL_NOT_CONFIGURED', '尚未选择文本模型，请先在设置中选择模型');
   return { provider: row.provider, model: row.model };
+}
+
+/**
+ * 组织设置的文本模型并发上限（org_settings.concurrency_limit，没有设置时为默认值；桌面版 aiConfig.concurrency_limit）。只用于任务日志：
+ * 实际的并发另受平台上限（AI_CONCURRENCY_MAX）限制，由 AI 网关执行。
+ */
+export async function resolveJobConcurrencyLimit(db: Kysely<Database>, context: TenantContext): Promise<number> {
+  const row = await withTenant(db, context, (trx) =>
+    trx.selectFrom('org_settings').select('concurrency_limit').where('org_id', '=', context.orgId).executeTakeFirst(),
+  );
+  return row?.concurrency_limit ?? DEFAULT_CONCURRENCY_LIMIT;
 }
 
 export interface JsonRequestOptions {

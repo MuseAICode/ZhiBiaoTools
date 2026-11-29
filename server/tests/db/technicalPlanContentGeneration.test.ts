@@ -38,6 +38,8 @@ import {
   saveContentGenerationRuntime,
   saveContentPlanningResult,
   saveContentPlans,
+  saveContentWritingResult,
+  getSectionBody,
   saveContentSections,
   saveDocumentParse,
   saveGeneratedOutline,
@@ -238,12 +240,18 @@ interface AgentOptions {
   snapshot?: string | (() => Promise<string>);
 }
 
+/** 写作阶段写出的一节正文（第 n 节）。 */
+const sectionHtml = (n: number) => `<!-- app:block -->\n<p id="s_p001" style="color:red">第 ${n} 节说明<a href="https://example.com">施工组织</a>安排。</p>`;
+
 /**
  * 假 Agent：读结果文件时返回给定的 正文编排结果.json；检查点经 context.saveCheckpoint 写进任务（与执行者相同的 { agent, task } 形式）。
- * fail 时保存检查点后以提交校验失败结束（基础编排失败）；snapshot 为现场中的快照 id（失败后重试的查找按它核对）。
+ * fail 时保存检查点后以提交校验失败结束（基础编排失败）；snapshot 为现场中的快照 id（失败后重试的查找按它核对）。写作阶段（8.10c3c1）
+ * 按工作区中的 正文编排决策.json 为每个目标写出 sectionHtml 与结果清单后提交。
  */
 function scriptedAgent(output: string, save: (checkpoint: Record<string, unknown>) => Promise<void>, options: AgentOptions = {}) {
   const record = { files: new Map<string, string>(), opened: 0, openOptions: [] as unknown[], prompts: [] as string[] };
+  // 工作区：Agent 写出的结果与程序放入的材料。
+  const workspace = new Map<string, string>([['正文编排结果.json', output]]);
   let agentState = { ...AGENT_STATE, snapshot: null as string | null };
   const run = {
     sandbox: { id: 'sandbox-1' },
@@ -251,22 +259,44 @@ function scriptedAgent(output: string, save: (checkpoint: Record<string, unknown
     continued: false,
     unavailableProtectedFiles: [],
     taskCheckpoint: null,
+    stage: null as string | null,
+    session: null as string | null,
     // 与执行者相同：失败后重试（retainStages）保留接着的现场中已发出的阶段。
     promptedStage: null as string | null,
     wasPrompted(stage: string) {
       return this.promptedStage === stage;
     },
     baseline: {
-      async write(_sandbox: unknown, _group: string, files: { path: string; data: Buffer }[]) {
-        for (const file of files) record.files.set(file.path, file.data.toString('utf8'));
+      async write(_sandbox: unknown, group: string, files: { path: string; data: Buffer }[]) {
+        for (const file of files) {
+          record.files.set(file.path, file.data.toString('utf8'));
+          if (group !== 'content-planning-output') workspace.set(file.path, file.data.toString('utf8'));
+        }
       },
       release: (_group: string, paths: readonly string[]) => [...paths],
     },
-    async readFiles(paths: readonly string[]) {
-      return new Map([[paths[0]!, { size: output.length, data: Buffer.from(output, 'utf8') }]]);
+    async readFiles(paths: readonly string[], readOptions?: { maxFileBytes?: number }) {
+      const result = new Map<string, { size: number; data: Buffer | null }>();
+      for (const path of paths) {
+        const content = workspace.get(path);
+        if (content !== undefined) result.set(path, { size: Buffer.byteLength(content), data: readOptions?.maxFileBytes === 0 ? null : Buffer.from(content, 'utf8') });
+      }
+      return result;
+    },
+    async writeFiles(files: { path: string; data: Buffer }[]) {
+      for (const file of files) workspace.set(file.path, file.data.toString('utf8'));
+    },
+    async removeFiles(paths: readonly string[]) {
+      for (const path of paths) workspace.delete(path);
     },
     async runStage(stage: AgentStageOptions<unknown>) {
       record.prompts.push(stage.prompt);
+      run.stage = stage.stage;
+      if (stage.stage === 'generating') {
+        const targets = (JSON.parse(workspace.get('正文编排决策.json')!) as { targets: { id: string; file: string }[] }).targets;
+        targets.forEach((target, index) => workspace.set(target.file, sectionHtml(index + 1)));
+        workspace.set('正文生成结果.json', JSON.stringify({ sections: targets.map((target) => ({ section_id: target.id, file: target.file, words: 10 })) }));
+      }
       if (stage.checkpointAfterPrompt) await save({ agent: agentState, task: stage.checkpointAfterPrompt() });
       if (options.fail) throw new JobError('AGENT_SUBMISSION_FAILED', '提交校验未通过');
       const report = await stage.validate({ attempt: 1, restored: [] });
@@ -450,6 +480,31 @@ describe('Store', () => {
     expect(await saveContentPlanningResult(appDb, other.context, projectId, { plans, runtime }, signature)).toBe(false);
   });
 
+  it('saveContentWritingResult（8.10c3c1）：签名不符时不写入；相符时在同一事务中经白名单写入各节正文与运行进度；不能入库的正文整体不写；其他组织写不进', async () => {
+    const member = await newOrg();
+    const projectId = await fixture(member);
+    const signature = await contentGenerationInputSignature(appDb, member.context, projectId);
+    const bodies = LEAVES.slice(0, 2).map((id, index) => ({ nodeId: id, html: sectionHtml(index + 1) }));
+    const runtime = { generation_started: true, phase: 'generating', section_words: { [LEAVES[0]!]: 12 } };
+    expect(await saveContentWritingResult(appDb, member.context, projectId, { bodies, runtime }, 'other')).toBe(false);
+    expect(await getSectionBody(appDb, member.context, projectId, LEAVES[0]!)).toBeNull();
+    expect(await saveContentWritingResult(appDb, member.context, projectId, { bodies, runtime }, signature)).toBe(true);
+    expect((await getSectionBody(appDb, member.context, projectId, LEAVES[1]!))!.html).toBe('<!-- app:block -->\n<p id="s_p001">第 2 节说明施工组织安排。</p>');
+    expect((await loadTechnicalPlan(appDb, member.context, projectId)).contentGenerationRuntime).toEqual(runtime);
+    // 整体替换；一节不能入库时整次不写（含运行进度）。
+    const rejected = [{ nodeId: LEAVES[0]!, html: sectionHtml(9) }, { nodeId: LEAVES[1]!, html: '<!-- app:block -->\n<script>alert(1)</script>' }];
+    await expect(saveContentWritingResult(appDb, member.context, projectId, { bodies: rejected, runtime: { phase: 'x' } }, signature)).rejects.toMatchObject({ code: 'TECHNICAL_PLAN_SECTION_BODY_INVALID' });
+    expect((await getSectionBody(appDb, member.context, projectId, LEAVES[0]!))!.html).toContain('第 1 节');
+    expect((await loadTechnicalPlan(appDb, member.context, projectId)).contentGenerationRuntime).toEqual(runtime);
+    // 不是 AI 小节的节点 409，整次不写。
+    await expect(
+      saveContentWritingResult(appDb, member.context, projectId, { bodies: [{ nodeId: LEAVES[0]!, html: sectionHtml(7) }, { nodeId: MANUAL, html: sectionHtml(8) }], runtime }, signature),
+    ).rejects.toMatchObject({ code: 'TECHNICAL_PLAN_SECTION_NOT_AI_GENERATED' });
+    expect((await getSectionBody(appDb, member.context, projectId, LEAVES[0]!))!.html).toContain('第 1 节');
+    const other = await newOrg();
+    expect(await saveContentWritingResult(appDb, other.context, projectId, { bodies, runtime }, signature)).toBe(false);
+  });
+
   it('写作材料（8.10c1）：选用的模板（默认系统模板“标准投标”）与引用的知识库文档（引用顺序、完整 Markdown、全部条目）；其他组织读不到', async () => {
     const member = await newOrg();
     const projectId = await fixture(member);
@@ -504,7 +559,7 @@ describe('Store', () => {
 });
 
 describe('任务', () => {
-  it('基础编排写入编排与运行进度，之后以 TECHNICAL_PLAN_CONTENT_STAGE_UNAVAILABLE 失败；状态中返回任务；全部可以复用时不打开沙箱', async () => {
+  it('基础编排写入编排与运行进度，同一会话中进入写作阶段，正文经白名单逐节入库、运行进度写入字数，之后以 TECHNICAL_PLAN_CONTENT_STAGE_UNAVAILABLE 失败；状态中返回任务；编排全部可以复用时直接进入写作', async () => {
     const owner = await newOrg();
     const projectId = await fixture(owner);
     const started = await call(owner, 'POST', planUrl(projectId, '/content-generation'));
@@ -523,16 +578,30 @@ describe('任务', () => {
     expect(LEAVES.map((id) => state.contentGenerationPlans[id]!.plan.target_words)).toEqual([751, 1500, 2249]);
     expect(LEAVES.map((id) => state.contentGenerationPlans[id]!.plan.image_needed)).toEqual([true, false, false]);
     expect(LEAVES.map((id) => (state.contentGenerationPlans[id]!.plan.table as { needed: boolean }).needed)).toEqual([false, true, false]);
-    expect(state.contentGenerationRuntime).toMatchObject({ generation_started: true, phase: 'planning', completed_stages: ['planning'] });
+    // 写作阶段（8.10c3c1）：正文经白名单规范化后入库（链接与样式被清除、文字保留），字数写进运行进度。
+    expect(state.contentGenerationRuntime).toMatchObject({ generation_started: true, phase: 'generating', completed_stages: ['planning'] });
+    const words = state.contentGenerationRuntime!.section_words as Record<string, number>;
+    expect(Object.keys(words).sort()).toEqual([...LEAVES].sort());
+    for (const [index, id] of LEAVES.entries()) {
+      const body = await getSectionBody(appDb, owner.context, projectId, id);
+      expect(body!.html).toBe(`<!-- app:block -->\n<p id="s_p001">第 ${index + 1} 节说明施工组织安排。</p>`);
+      expect(words[id]).toBeGreaterThan(0);
+    }
+    // 配图开放之前按无图写作（编排中的配图标记保留）。
+    expect(JSON.parse(record.files.get('正文编排决策.json')!).image_layout_quota.total_groups).toBe(0);
+    expect(logs).toContain('配图功能尚未开放，本次正文按无图生成（编排中的配图标记保留）。');
+    expect(record.prompts).toHaveLength(2);
+    expect(record.prompts[1]).toContain('基础编排已由程序处理并保存');
     expect(state.contentGenerationTask).toMatchObject({ id: jobId, type: 'content-generation', status: 'failed', error: { code: 'TECHNICAL_PLAN_CONTENT_STAGE_UNAVAILABLE' } });
-    expect((await jobRow(jobId)).checkpoint.task).toEqual({ signature: expect.any(String), planningTargetIds: LEAVES, planned: true });
+    expect((await jobRow(jobId)).checkpoint.task).toMatchObject({ signature: expect.any(String), planningTargetIds: LEAVES, planned: true, targetIds: LEAVES, writing: { saved: true } });
 
-    // 再次开始：编排全部可以复用，不打开沙箱。
+    // 再次开始：编排全部可以复用，不交给 Agent 编排，直接进入写作。
     const again = await call(owner, 'POST', planUrl(projectId, '/content-generation'), { regenerate: false });
     expect(again.statusCode, again.body).toBe(202);
     const second = await execute(owner, projectId, again.json().job.id, planningOutput(LEAVES));
     expect(second.error).toMatchObject({ code: 'TECHNICAL_PLAN_CONTENT_STAGE_UNAVAILABLE' });
-    expect(second.record.opened).toBe(0);
+    expect(second.record.opened).toBe(1);
+    expect(second.record.prompts).toHaveLength(1);
     expect(second.logs).toContain('继续整体编排决策，共 3 个小节，复用 3 个历史编排。');
     const withoutTimes = (plans: Record<string, { updated_at: Date }>) => Object.fromEntries(Object.entries(plans).map(([id, { updated_at: _time, ...plan }]) => [id, plan]));
     expect(withoutTimes((await loadTechnicalPlan(appDb, owner.context, projectId)).contentGenerationPlans)).toEqual(withoutTimes(state.contentGenerationPlans));
@@ -658,7 +727,7 @@ describe('失败后重试（8.10b2）', () => {
     // 材料重新放入，结果文件不清空（保留草稿）。
     expect(JSON.parse(record.files.get('正文编排目标.json')!)).toEqual({ target_ids: LEAVES });
     expect(record.files.has('正文编排结果.json')).toBe(false);
-    expect(record.prompts).toEqual(['继续之前的任务']);
+    expect(record.prompts[0]).toBe('继续之前的任务');
     expect(logs).toContain(`开始重试 ${LEAVES.length} 个失败或未完成正文小节。`);
     expect(Object.keys((await loadTechnicalPlan(appDb, owner.context, projectId)).contentGenerationPlans).sort()).toEqual([...LEAVES].sort());
     // 编排已保存：不再可以重试。
