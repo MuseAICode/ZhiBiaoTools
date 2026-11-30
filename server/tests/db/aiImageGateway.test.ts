@@ -19,6 +19,7 @@ import { createAiGateway, createAiImageGateway } from '../../src/ai/gateway.ts';
 import { MAX_IMAGES_PER_CALL, type AiImageGateway, type ImageOptions, type ImageRequest, type ProviderImage } from '../../src/ai/images.ts';
 import { createFileKeyWrapper } from '../../src/ai/keyring.ts';
 import { listModels, registerImageModel, registerModel, setModelEnabled } from '../../src/ai/models.ts';
+import { writeArtifact } from '../../src/artifacts/store.ts';
 import { addImagePrice, addModelPrice, chargeUsage, creditOrganization } from '../../src/billing/ledger.ts';
 import { beginImageUsage, getAvailableBalance, settleUsage } from '../../src/billing/usage.ts';
 import { migrateToLatest } from '../../src/db/migrator.ts';
@@ -682,6 +683,41 @@ describe('入库：经 render-html 转 PNG、按上传图片的规则校验、�
     const id = (stored[1] as { artifactId: string }).artifactId;
     const row = await superuser.selectFrom('artifacts').select(['kind', 'mime', 'name', 'project_id']).where('id', '=', id).executeTakeFirstOrThrow();
     expect(row).toEqual({ kind: 'image', mime: 'image/png', name: 'content-image-002.png', project_id: context.projectId });
+  });
+
+  it('正文配图的读回（8.10d3b，services.load）：只读回本项目中可访问的 PNG 图片产物，其他一律为 null', async () => {
+    const sandbox = fakeRenderSandbox(() => ({ png: fakePng(64, 48), width: 64, height: 48 }));
+    const { ctx, context, objectStore } = await storeContext(sandbox.driver);
+    const services = createContentImageServices(context, { htmlImageOptimization: false });
+    const { stored } = await storeGeneratedImages(context, [{ index: 0, data: fakePng(10, 10), declaredType: null }], { createRetryDelaysMs: [] });
+    const id = stored[0]!.artifactId;
+    expect((await services.load(id))!.equals(fakePng(64, 48))).toBe(true);
+    // 不存在、不是 UUID。
+    expect(await services.load(randomUUID())).toBeNull();
+    expect(await services.load('../x')).toBeNull();
+    // 同组织另一个项目的图片产物。
+    const other = await withTenant(appDb, ctx, (trx) =>
+      trx.insertInto('projects').values({ org_id: ctx.orgId, kind: 'technical-plan', name: '另一个项目', created_by: ctx.userId }).returning('id').executeTakeFirstOrThrow(),
+    );
+    const { stored: elsewhere } = await storeGeneratedImages({ ...context, projectId: other.id }, [{ index: 0, data: fakePng(10, 10), declaredType: null }], { createRetryDelaysMs: [] });
+    expect(await services.load(elsewhere[0]!.artifactId)).toBeNull();
+    // 其他组织的（RLS 不可见）。
+    const foreign = await storeContext(sandbox.driver);
+    const { stored: foreignStored } = await storeGeneratedImages(foreign.context, [{ index: 0, data: fakePng(10, 10), declaredType: null }], { createRetryDelaysMs: [] });
+    expect(await services.load(foreignStored[0]!.artifactId)).toBeNull();
+    // 不是 PNG 的产物、已被替换的产物、对象已不在存储中、对象大小与记录不符。
+    const jpeg = await writeArtifact(appDb, ctx, objectStore, { kind: 'image', name: 'x.jpg', mime: 'image/jpeg', projectId: context.projectId }, Buffer.from([0xff, 0xd8, 0xff, 0xe0]));
+    expect(await services.load(jpeg.id)).toBeNull();
+    const row = await superuser.selectFrom('artifacts').select('storage_key').where('id', '=', id).executeTakeFirstOrThrow();
+    objectStore.objects.set(row.storage_key, Buffer.concat([fakePng(64, 48), Buffer.from('x')]));
+    expect(await services.load(id)).toBeNull();
+    objectStore.objects.delete(row.storage_key);
+    expect(await services.load(id)).toBeNull();
+    const { stored: superseded } = await storeGeneratedImages(context, [{ index: 0, data: fakePng(10, 10), declaredType: null }], { createRetryDelaysMs: [] });
+    await superuser.updateTable('artifacts').set({ superseded_at: new Date() }).where('id', '=', superseded[0]!.artifactId).execute();
+    expect(await services.load(superseded[0]!.artifactId)).toBeNull();
+    // 没有对象存储或项目时不读。
+    expect(await createContentImageServices({ ...context, objectStore: null }, { htmlImageOptimization: false }).load(id)).toBeNull();
   });
 
   it('sniffGeneratedImage 不采用声明的类型', () => {

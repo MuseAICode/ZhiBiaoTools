@@ -1081,6 +1081,20 @@ Agent 在写作阶段写完全部正文与配图后调用 `check-word-count` 统
 - **失败**：转图的单项失败为固定说明（超时、失败、图片过大；Mermaid 无法解析时带出沙箱给出、已按不可信纯文本校验的解析说明）；转图或入库沙箱整批的 `JobError`（繁忙、不可用、超时、输出被拒绝）使这一批各项按其说明失败、交回 Agent 重试；存储配额已满转成 `JobStorageQuotaError`（任务暂停为 `storage_quota`）；任务中断与其他错误照常抛出。HTML 配图在版式优化开启时有布局问题的为 `needs_repair`、不回填；回填失败给出 `previous_asset_ref` 与 `apply_error`（可用 `apply-section-images` 重试）。
 - **不计费**：两个工具只调用转图沙箱，不调用模型。次数与频率上限与其他长时工具相同（每个任务 2,000 次、每分钟 20 次）。结果超过长时工具的结果上限时精简 `unresolved`（与 7.53 相同）。任务文件、源码与正文都是 Agent 写出的不可信内容，结果中的文字只作为纯文本交回同一个 Agent，本模块不写日志。
 
+### 7.55 实现（路线图 8.10d3b）：generate-section-images
+
+模块 `server/src/technicalPlan/contentSectionImageGeneration.ts`：配图生成工具的长时工具登记与执行函数（写作阶段的提示词经 `AgentPromptInput.longTools` 给出，8.10d5 接入），复用 7.54 的一批执行与转图；沙箱内的桩的名称、标签与说明与桌面版相同（说明随“HTML 配图版式优化”变化），有未成功或未回填的项时为错误结果。
+
+- **流程**：图片保护期间交回 Agent → 读取 `任务/配图生成.json`（≤ 4 MiB，一次至多 200 项）→ 按最新正文确认各图位置、已有有效图片的跳过（7.52）→ 需要处理的各项同时提交（AI 网关按“组织 + 服务商”的并发排队）：
+  - **AI 项**：`JobAi.generateImages`（组织选用的生图模型，`count = 1`，提示词为 `contentAiImageRequest`，`size` 原样交给网关检查）；网关已把服务商的图片经 render-html 沙箱重新编码为 PNG、写成本任务项目的图片产物（10.12），执行函数经 `ContentImageServices.load` 读回（只接受本项目中可访问的 PNG 图片产物、≤ 10 MiB、大小与记录一致），交给一批的执行时带上该产物（`SectionImageOutput.stored`），不再入库；
+  - **HTML / Mermaid 项**：`JobAi.chat`（组织选用的文本模型，系统提示词 `buildImageSourcePrompt`，用户消息为 prompt），`extractAiSource` 取出源码后依次写入工作区 `图片/<UUID>.html` / `.mmd`，本批的模型调用结束后按转图沙箱的上限分批转图（7.54 的 `renderSectionImageSources`）；
+  - 成功的项写入工作区 `图片/<UUID>.png`、记下工作区路径与图片产物 id 的对应关系、逐张回填（7.54）。
+- **计费与步骤键**：生图按入库的张数、源码按 token 计费，都计入任务费用上限。步骤键 `content-image:<k>:<n>` / `content-image-source:<k>:<n>`（k 为 image_id 的 SHA-256 前 32 位十六进制，n 为本任务中这张图的第几次生成），计数随 checkpoint 保存；续跑时同一张图、同一请求取回已保存的结果，不再扣费；`regenerate` 与再次提交换用新的 n。
+- **`JobAi.generateImages` 的调用方 signal**：与 `chat`（7.45）相同，调用方另给的 signal 与任务的合并，只中止这一次调用（按调用方中止 `caller_aborted`、不收费），平台原因仍只看任务的 signal。
+- **失败**：本项失败、交回 Agent——服务商一侧的失败（计入连续失败守卫 `createAiBatchGuard`）、源码输出不合格、生图提示词为空、请求不合法、生图服务没有返回可用的图片、读回的产物不可用、**生图模型没有选择或不可用**（与桌面版相同，不暂停任务）、入库沙箱整批失败；连续 10 个请求本身失败时不再派发、中止进行中的调用，已完成的照常转图、写入并回填，之后按 `AI_UPSTREAM_UNAVAILABLE` 结束任务；致命错误（余额不足、任务上限、**文本模型**没有选择或不可用〔暂停为 `model_not_configured` / `model_unavailable`〕、存储配额已满、任务中断、写入失败、程序错误）中止剩余各项后抛出。
+- **生图模型的来源**：执行函数的 `imageModel` 由调用方给出；组织设置目前只有文本模型的选择，生图模型的来源在 8.10d5 接入之前决定（见路线图 8.10d3b 的登记）。
+- 任务文件、提示词与模型输出都是不可信内容：提示词只转给模型服务，源码只写入工作区并在断网、禁用页面脚本的转图沙箱中转图，结果中的文字只作为纯文本交回同一个 Agent；本模块不写日志。次数与频率上限与其他长时工具相同。
+
 ## 8. 部署架构
 
 ### 8.0 部署位置（已决定，第 9 节第 13、14 项）

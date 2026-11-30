@@ -266,7 +266,7 @@ export function createJobRunner(options: JobRunnerOptions): JobRunner {
           return gatewayFailure(error);
         }
       },
-      async generateImages(request) {
+      async generateImages(request, imageOptions = {}) {
         if (balanceExhausted) throw new JobBalanceExhaustedError();
         if (taskLimit) throw new JobTaskLimitError(taskLimit.reason);
         if (!imageGateway) throw new JobError('AI_UNAVAILABLE', '生图服务暂不可用，请稍后再试');
@@ -288,7 +288,8 @@ export function createJobRunner(options: JobRunnerOptions): JobRunner {
             {
               store: (images) => storeGeneratedImages(storeContext, images),
               discard: (artifactIds) => discardGeneratedImages(storeContext, artifactIds),
-              signal: controller.signal,
+              // 调用方另给的 signal（8.10d3b）与任务的合并；平台原因中止仍只看任务的 signal（platformAborted）。
+              signal: imageOptions.signal ? AbortSignal.any([controller.signal, imageOptions.signal]) : controller.signal,
               log,
               concurrencyWaitMs: Number.POSITIVE_INFINITY,
               platformAborted,
