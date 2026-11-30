@@ -12,6 +12,7 @@
 //   参数再次调用，不交给模型，每次等待经 onUpdate 给出进度提示；名称与说明沿用桌面版 contentGenerationAgent.cjs（说明中“知识库等”
 //   按工作区中是否有知识库索引给出，与桌面版按是否引用知识库相同；只影响说明文字）；check-word-count（8.10c3b1）相同，名称与说明沿用
 //   桌面版 contentGenerationWordTools.cjs；fix-submission-issues（8.10c3b3）相同，名称与说明沿用桌面版 contentGenerationEditTools.cjs；
+//   list-section-images、apply-section-images（8.10d2）相同，名称与说明沿用桌面版 contentGenerationImageTools.cjs；
 // - report-failure 报告成功、request-termination 收到 { terminated: true } 后立即结束 Pi 会话（不再调用任何工具），
 //   入口报告 REPORTED_FAILURE（8.4b 登记）；
 // - request-termination 收到 { terminated: false } 时把 instruction（放宽后的执行要求）作为工具结果交给模型；
@@ -330,6 +331,48 @@ function submissionFixStub({ Type, call }) {
   };
 }
 
+/** 与 src/technicalPlan/contentSectionImages.ts 的 CONTENT_IMAGES_LIST_FILE、contentWriting.ts 的 taskFilePath('applyImages') 相同。 */
+export const CONTENT_IMAGES_LIST_FILE = '程序清单/正文图片清单.json';
+const APPLY_IMAGES_TASK_FILE = '任务/图片回填.json';
+/** section_ids 的上限（与 src/technicalPlan/contentSectionImageTools.ts 的 SECTION_ID_MAX_LENGTH、TECHNICAL_PLAN_OUTLINE_NODES_MAX 相同）。 */
+const SECTION_ID_MAX_LENGTH = 64;
+const SECTION_IDS_MAX_ITEMS = 2000;
+
+/** list-section-images 的桩（桌面版 contentGenerationImageTools.cjs 的名称与说明）：worker 的执行者读取目标小节的图片并写入清单。 */
+function listSectionImagesStub({ Type, call }) {
+  return {
+    name: 'list-section-images',
+    label: '读取正文图片清单',
+    description: `读取本轮目标小节的最新 HTML，整理每张图片的 image_id、生成方式、比例、适配方式、提示词、图注、当前引用及文件存在状态；没有图片的小节不列出。不传 section_ids 时读取全部目标，完整清单写入 ${CONTENT_IMAGES_LIST_FILE}，返回 summary：本轮新增图片数、生成方式分布、各布局组数，以及缺少图注、data-app-fit 或有效引用的图片数量；具体 image_id 见清单文件中的 summary，布局核对和分布统计直接使用 summary。传 section_ids 时只读取这些小节，直接返回其图片明细，不改写清单文件。image_id 原样传给图片工具及回填工具，不自行拼接。reused_original 为原方案图片，只复用、不重新生成。`,
+    executionMode: 'sequential',
+    parameters: Type.Object(
+      { section_ids: Type.Optional(Type.Array(Type.String({ maxLength: SECTION_ID_MAX_LENGTH }), { maxItems: SECTION_IDS_MAX_ITEMS, uniqueItems: true })) },
+      { additionalProperties: false },
+    ),
+    execute: async (_toolCallId, params, signal, onUpdate) => {
+      const result = await callLongTool(call, 'list-section-images', params, signal, onUpdate, '正在整理正文图片清单，完成后自动返回结果');
+      // 与桌面版相同：结果按紧凑的 JSON 交给模型。
+      return { content: [{ type: 'text', text: JSON.stringify(result) }], details: result };
+    },
+  };
+}
+
+/** apply-section-images 的桩（桌面版 contentGenerationImageTools.cjs 的名称与说明）：worker 的执行者按任务文件回填图片引用。 */
+function applySectionImagesStub({ Type, call }) {
+  return {
+    name: 'apply-section-images',
+    label: '批量回填正文图片',
+    description: `图片工具已自动回填成功图片，本工具只用于重试 applied=false 的项或修复原图引用。读取 ${APPLY_IMAGES_TASK_FILE} 中的全部回填项并提交，格式为 {"images":[{"image_id":"清单标识","asset_ref":"图片工具返回的 asset_ref","previous_asset_ref":"图片工具返回的 previous_asset_ref 或清单中的原引用，未填写时为空字符串"}]}。${TASK_FILE_WRITING}按小节合并保存，只修改 img 的 data-app-asset-ref。引用已变化则先刷新清单；同一地址重复提交不会重复修改。未成功的项不要写入，原图直接复用。返回 total、success 和 unresolved（回填失败的项及原因），只在本次所需回填全部成功后标记任务完成。`,
+    executionMode: 'sequential',
+    parameters: Type.Object({}, { additionalProperties: false }),
+    execute: async (_toolCallId, params, signal, onUpdate) => {
+      const result = await callLongTool(call, 'apply-section-images', params, signal, onUpdate, '正在回填正文图片，完成后自动返回结果');
+      // 与桌面版相同：结果按紧凑的 JSON 交给模型。
+      return { content: [{ type: 'text', text: JSON.stringify(result) }], details: result };
+    },
+  };
+}
+
 /**
  * 子会话的 report-failure（8.10c3b2，桌面版 failure_handled_by_parent：失败交回父 Agent）：在沙箱内处理，不经 worker、不写失败报告；
  * 名称、说明与参数与主会话的 report-failure 相同。report(reason) 记下原因并结束子会话，入口把原因作为结果交给 worker。
@@ -353,6 +396,8 @@ const STUBS = Object.freeze({
   'generate-sections': generateSectionsStub,
   'check-word-count': checkWordCountStub,
   'fix-submission-issues': submissionFixStub,
+  'list-section-images': listSectionImagesStub,
+  'apply-section-images': applySectionImagesStub,
 });
 
 /** 业务工具（worker 一侧的名字）面向模型的工具名。 */

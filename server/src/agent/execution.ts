@@ -497,6 +497,19 @@ function parseLongTools(raw: AgentPromptInput['longTools'], allowedTools: readon
   return result;
 }
 
+/**
+ * 路径能否经 readFiles 读取（8.10d2）：不合法时 readFiles 抛 TypeError（按程序错误结束本次执行），由 Agent 写出的路径（正文中的配图引用、
+ * 任务文件中的路径）须先经这里筛掉，按不存在处理。
+ */
+export function isAgentReadablePath(raw: string): boolean {
+  try {
+    normalizeReadPath(raw);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function normalizeReadPath(raw: unknown): string {
   if (typeof raw !== 'string') throw new TypeError('工作区文件的路径必须是字符串');
   try {
