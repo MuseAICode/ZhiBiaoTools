@@ -9,6 +9,7 @@ import { submissionFixTool } from '../technicalPlan/contentSubmissionFix.ts';
 import { checkWordCountTool } from '../technicalPlan/contentWordCount.ts';
 import { applySectionImagesTool, listSectionImagesTool } from '../technicalPlan/contentSectionImageTools.ts';
 import { renderHtmlImageTool, renderMermaidImageTool } from '../technicalPlan/contentSectionImageRender.ts';
+import { generateSectionImagesTool } from '../technicalPlan/contentSectionImageGeneration.ts';
 
 export const AGENT_TOOLS: readonly AgentToolDefinition<any, any>[] = Object.freeze([
   // 8.4b：Agent 报告无法继续，执行者据此结束任务（AGENT_REPORTED_FAILURE）。
@@ -29,6 +30,8 @@ export const AGENT_TOOLS: readonly AgentToolDefinition<any, any>[] = Object.free
   // 8.10d3a：HTML / Mermaid 源码转图、入库并逐张回填（长时工具，由执行者执行）；图片保护期间交回 Agent。
   renderHtmlImageTool,
   renderMermaidImageTool,
+  // 8.10d3b：AI 生图与 HTML / Mermaid 源码生成后转图、入库并逐张回填（长时工具，由执行者执行）；图片保护期间交回 Agent。
+  generateSectionImagesTool,
 ]);
 
 export const agentToolRegistry = createAgentToolRegistry(AGENT_TOOLS);

@@ -14,6 +14,7 @@
 //   桌面版 contentGenerationWordTools.cjs；fix-submission-issues（8.10c3b3）相同，名称与说明沿用桌面版 contentGenerationEditTools.cjs；
 //   list-section-images、apply-section-images（8.10d2）相同，名称与说明沿用桌面版 contentGenerationImageTools.cjs；
 //   render-html-image、render-mermaid-image（8.10d3a）相同，有未成功或未回填的项时为错误结果（isError，与桌面版相同）；
+//   generate-section-images（8.10d3b）与转图的两个工具相同；
 // - report-failure 报告成功、request-termination 收到 { terminated: true } 后立即结束 Pi 会话（不再调用任何工具），
 //   入口报告 REPORTED_FAILURE（8.4b 登记）；
 // - request-termination 收到 { terminated: false } 时把 instruction（放宽后的执行要求）作为工具结果交给模型；
@@ -403,6 +404,33 @@ function renderImageStub(kind) {
   };
 }
 
+/** 与 src/technicalPlan/contentWriting.ts 的 taskFilePath('images') 相同。 */
+const GENERATE_IMAGES_TASK_FILE = '任务/配图生成.json';
+/** 与 src/technicalPlan/contentSectionImages.ts 的 AI_IMAGE_STYLE_OPTIONS（aiImageStyles.ts 的 AI_IMAGE_STYLES）相同。 */
+const AI_IMAGE_STYLE_OPTIONS =
+  'realistic_photo=写实摄影（现场、作业、环境）；product_shot=设备特写摄影（实物、部件细节）；architectural_render=建筑/场地效果图（效果图、园区、空间全貌）；3d_render=三维模型渲染（设备、系统立体构成）；isometric_illustration=轴测插画（场景布局、系统空间关系）；cutaway_illustration=剖视透视插画（剖视图、物理结构、原理）；exploded_view=爆炸分解图（组件构成、装配关系）；line_drawing=技术线稿（工艺、结构、操作要点）；flat_illustration=扁平矢量插画（概念图、对比示意）';
+
+/**
+ * generate-section-images 的桩（8.10d3b，桌面版 contentGenerationImageTools.cjs 的名称与说明；htmlImageOptimization 只影响说明）：worker 的
+ * 执行者经 AI 网关生图、生成源码后转图，入库并逐张回填。有未成功或未回填的项时为错误结果（与桌面版相同）。
+ */
+function generateSectionImagesStub({ Type, call, htmlImageOptimization }) {
+  const name = 'generate-section-images';
+  return {
+    name,
+    label: '批量生成正文图片',
+    description: `读取 ${GENERATE_IMAGES_TASK_FILE} 中的全部图片任务并提交生成，格式为 {"images":[{"image_id":"清单标识","kind":"ai/html/mermaid","prompt":"…"}]}。image_id 原样使用正文图片清单标识，文件内唯一；kind 为 ai、html 或 mermaid。AI 项 prompt 按主体、可见元素、视角景别与构图、环境光线依次正向描述画面，写出区分本图的具体视觉元素，保留与正文画框一致的宽高比例及构图方向；画面形式由 style 决定，不写冲突的风格描述，品牌、水印和无关文字的限制由程序统一追加，无须重复罗列。AI 项必填 size：逐图依据正文 data-app-size 选择对应比例的具体尺寸，square=1:1、wide=3:2、tall=3:4、panorama=16:9，gpt-image-2-1k 模型的 tall 使用 768x1024，不得传画框名称或省略尺寸；必填 style，按该图 template 中注明的画面形式选择：${AI_IMAGE_STYLE_OPTIONS}；可选 title 为简短图名。HTML/Mermaid 项 prompt 写明图片表达目的、准确内容和数据，保留与正文画框一致的宽高比例及构图方向，不只给文件路径或要求模型检索；HTML 项必填 frame_size，与正文 figure 的 data-app-size 一致。${IMAGE_SKIP_NOTE}${TASK_FILE_WRITING}AI 使用生图队列，HTML/Mermaid 使用文本队列生成源码，每张源码完成后立即进入对应本地渲染队列；超限自动排队。每张成功后程序立即回填正文图片引用，无须再调用回填工具。返回 total、applied（本次成功并回填的数量）、skipped（已有图片跳过的数量）和 unresolved；unresolved 只列未成功或回填失败的项，含 status、stage、asset_ref、source_file、error，回填失败另有 apply_error 与 previous_asset_ref，可刷新清单后用回填工具重试。${htmlImageOptimization ? 'HTML 返回 needs_repair 时，按 layout_issues 修改源码后转图，直到成功。' : ''}有 source_file 的失败项直接修复并调用 render 工具，不重新生成源码；无源码的失败项才重试生成。暂停结果保留已完成产物，恢复仅补未完成项。`,
+    executionMode: 'sequential',
+    parameters: Type.Object({}, { additionalProperties: false }),
+    execute: async (_toolCallId, params, signal, onUpdate) => {
+      const result = await callLongTool(call, name, params, signal, onUpdate, '正在生成正文图片并回填，完成后自动返回结果');
+      // 与桌面版相同：结果按紧凑的 JSON 交给模型，有未成功或未回填的项时为错误结果。
+      const failed = (Array.isArray(result?.unresolved) && result.unresolved.length > 0) || result?.omitted_unresolved > 0;
+      return { content: [{ type: 'text', text: JSON.stringify(result) }], details: result, ...(failed ? { isError: true } : {}) };
+    },
+  };
+}
+
 /**
  * 子会话的 report-failure（8.10c3b2，桌面版 failure_handled_by_parent：失败交回父 Agent）：在沙箱内处理，不经 worker、不写失败报告；
  * 名称、说明与参数与主会话的 report-failure 相同。report(reason) 记下原因并结束子会话，入口把原因作为结果交给 worker。
@@ -428,6 +456,7 @@ const STUBS = Object.freeze({
   'fix-submission-issues': submissionFixStub,
   'list-section-images': listSectionImagesStub,
   'apply-section-images': applySectionImagesStub,
+  'generate-section-images': generateSectionImagesStub,
   'render-html-image': renderImageStub('html'),
   'render-mermaid-image': renderImageStub('mermaid'),
 });
@@ -443,7 +472,7 @@ export function modelToolName(name) {
  * - call(name, args, signal)：调用 worker 一侧的工具，返回 result，失败抛 ToolCallError（默认经 callBusinessTool）；
  * - end(code)：结束 Pi 会话，入口报告 code（REPORTED_FAILURE、TOKEN_INVALID、RUN_ENDED）；
  * - workspaceDir：工作区（generate-sections 的说明按其中是否有知识库索引给出）。
- * - htmlImageOptimization：生成配置中的“HTML 配图版式优化”（render-html-image 的说明按它给出；入口的请求随 8.10d5 带上，之前为 false）。
+ * - htmlImageOptimization：生成配置中的“HTML 配图版式优化”（render-html-image、generate-section-images 的说明按它给出；入口的请求随 8.10d5 带上，之前为 false）。
  * fatal 的 ToolCallError 由这里转成 end(code)，再作为工具错误交给模型（会话随即结束）。
  */
 export function createBusinessToolStubs({ Type, names, call, end, workspaceDir = '/workspace', htmlImageOptimization = false }) {

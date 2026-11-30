@@ -1,7 +1,8 @@
 // 业务工具 render-html-image、render-mermaid-image（路线图第 8 步 8.10d3a；docs/SERVER_DESIGN.md 第 7.54 节），取代桌面版
 // contentGenerationImageTools.cjs 中这两个工具的 execute 与 runImageBatch、renderImage。纯逻辑（任务文件、跳过规则、按原文位置回填、交给
 // 模型的结果）在 contentSectionImages.ts（8.10d1），读写工作区的方式与 contentSectionImageTools.ts（8.10d2）相同；一批的执行
-// （runSectionImageBatch）由 8.10d3b 的 generate-section-images 共用。
+// （runSectionImageBatch）由 8.10d3b 的 generate-section-images（contentSectionImageGeneration.ts）共用：AI 生图已经 JobAi.generateImages
+// 入库，交给一批的执行时带上图片产物（SectionImageOutput.stored），不再入库，只写入工作区、记下对应关系并逐张回填。
 //
 // - 内部入口一侧（renderHtmlImageTool、renderMermaidImageTool）：长时工具（src/agent/toolRequests.ts），参数为空对象，由执行者执行。
 // - 执行者一侧（createRenderSectionImagesExecutor，写作阶段的提示词经 AgentPromptInput.longTools 给出，8.10d5 接入）：
@@ -44,6 +45,8 @@ import {
 } from '../agent/toolRequests.ts';
 import { AppError } from '../errors.ts';
 import { JobError, JobInterruptedError, JobStorageQuotaError } from '../jobs/definitions.ts';
+import { findArtifact } from '../artifacts/store.ts';
+import { IMAGE_MAX_BYTES } from '../files/policy.ts';
 import { storeImagesAsPng, type GeneratedImageStoreContext } from '../render/generatedImages.ts';
 import {
   RENDER_HTML_MAX_HTML_BYTES,
@@ -159,6 +162,11 @@ export interface RenderSourceInput {
 export interface ContentImageServices {
   render(kind: 'html' | 'mermaid', items: readonly RenderSourceInput[]): Promise<RenderedSource[]>;
   store(pngs: readonly Buffer[]): Promise<StoredContentImage[]>;
+  /**
+   * 读回已入库的图片产物（8.10d3b：AI 生图经 JobAi.generateImages 入库，读回 PNG 写入工作区）：只接受本任务项目中可访问的 PNG 图片产物，
+   * 不可用（不存在、已被替换、不属于本项目、不是 PNG、超过上传图片的上限、对象已不在存储中）时为 null。
+   */
+  load(artifactId: string): Promise<Buffer | null>;
 }
 
 const RENDER_FAILURES: Readonly<Record<'html' | 'mermaid', Readonly<Record<string, string>>>> = Object.freeze({
@@ -184,6 +192,26 @@ export function createContentImageServices(context: GeneratedImageStoreContext, 
     async store(pngs) {
       const results = await storeImagesAsPng(context, pngs.map((data, index) => ({ format: 'png', data, name: `content-image-${String(index + 1).padStart(3, '0')}.png` })));
       return results.map((result) => (result.status === 'stored' ? result : { status: 'failed', error: STORE_FAILED }));
+    },
+    async load(artifactId) {
+      if (!context.objectStore || !context.projectId || !UUID.test(artifactId)) return null;
+      const artifact = await findArtifact(context.db, context.tenant, artifactId);
+      if (!artifact || artifact.projectId !== context.projectId || artifact.kind !== 'image' || artifact.mime !== 'image/png' || artifact.size > IMAGE_MAX_BYTES) return null;
+      const object = await context.objectStore.get(artifact.storageKey);
+      if (!object) return null;
+      const chunks: Buffer[] = [];
+      let size = 0;
+      for await (const chunk of object.body) {
+        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
+        size += buffer.length;
+        if (size > IMAGE_MAX_BYTES) {
+          object.body.destroy();
+          return null;
+        }
+        chunks.push(buffer);
+      }
+      const png = Buffer.concat(chunks);
+      return size === artifact.size ? png : null;
     },
   };
 }
@@ -221,6 +249,8 @@ export type SectionImageJobState = { -readonly [K in keyof SectionImageJobResult
 export interface SectionImageOutput {
   readonly png: Buffer;
   readonly layoutIssues?: readonly string[];
+  /** 已入库的图片产物（8.10d3b：AI 生图经 JobAi.generateImages 入库）：不再经 services.store，png 为读回的产物内容。 */
+  readonly stored?: { readonly artifactId: string; readonly width: number; readonly height: number };
 }
 
 export interface SectionImageBatchOptions {
@@ -244,7 +274,7 @@ function rejectionFrom(error: unknown): never {
 }
 
 /** 任务中断：本批中止（暂停、取消、租约丢失时执行者随后结束本条提示词）。 */
-function throwIfAborted(signal: AbortSignal): void {
+export function throwIfAborted(signal: AbortSignal): void {
   if (signal.aborted) throw new JobInterruptedError();
 }
 
@@ -298,19 +328,22 @@ export async function runSectionImageBatch(
   if (pending.length) await process(pending, (result, output) => outputs.push({ result, output }));
   throwIfAborted(request.signal);
 
-  // 成功的项入库并写入工作区（每批不超过 render-html 的张数与合计上限），再逐张回填。
+  // 成功的项入库并写入工作区（每批不超过 render-html 的张数与合计上限），再逐张回填。已入库的（AI 生图）不再入库。
   const currents = new Map(pending.map((item) => [item.result, item.current]));
   for (const chunk of chunkBy(outputs, (item) => item.output.png.length, RENDER_HTML_MAX_ITEMS, RENDER_IMAGE_MAX_TOTAL_BYTES)) {
-    let stored: StoredContentImage[];
+    const unstored = chunk.filter((item) => !item.output.stored);
+    let newlyStored: StoredContentImage[] = [];
     try {
-      stored = await services.store(chunk.map((item) => item.output.png));
+      if (unstored.length) newlyStored = await services.store(unstored.map((item) => item.output.png));
     } catch (error) {
       if (error instanceof AppError && error.code === 'STORAGE_QUOTA_EXCEEDED') throw new JobStorageQuotaError({ cause: error });
       if (!(error instanceof JobError) || request.signal.aborted) throw error;
       // 入库用的转图沙箱整批失败：这一批各项按其说明失败（见文件头差异第 2 项）。
-      stored = chunk.map(() => ({ status: 'failed', error: error.message }));
+      newlyStored = unstored.map(() => ({ status: 'failed', error: error.message }));
     }
     throwIfAborted(request.signal);
+    const byItem = new Map(unstored.map((item, index) => [item, newlyStored[index]!]));
+    const stored = chunk.map((item): StoredContentImage => (item.output.stored ? { status: 'stored', ...item.output.stored, png: item.output.png } : byItem.get(item)!));
     const writes: { path: string; data: Buffer }[] = [];
     const saved: { result: SectionImageJobState; output: SectionImageOutput; image: Extract<StoredContentImage, { status: 'stored' }>; path: string }[] = [];
     for (const [index, item] of chunk.entries()) {
@@ -368,12 +401,11 @@ async function applyOne(
 
 // ---- 两个转图工具 ----
 
-/** 读取转图的任务文件（与桌面版 readTaskFile 相同的校验；过大与不是 JSON 时为固定说明，同 8.10d2）。 */
-async function readRenderTask(run: Pick<AgentRun, 'readFiles'>, kind: 'html' | 'mermaid'): Promise<SectionImageJob[]> {
-  const key = kind === 'html' ? 'renderHtml' : 'renderMermaid';
+/** 读取转图与生成的任务文件（与桌面版 readTaskFile 相同的校验；过大与不是 JSON 时为固定说明，同 8.10d2）。 */
+export async function readSectionImageTask(run: Pick<AgentRun, 'readFiles'>, key: 'images' | 'renderHtml' | 'renderMermaid'): Promise<SectionImageJob[]> {
   const path = taskFilePath(key);
   const file = (await run.readFiles([path], { maxFileBytes: CONTENT_IMAGE_TASK_MAX_BYTES, maxTotalBytes: CONTENT_IMAGE_TASK_MAX_BYTES })).get(path);
-  if (file && file.data === null) throw new AgentToolRequestRejection(`${path} 过大，请分批写入转图任务后再次提交`);
+  if (file && file.data === null) throw new AgentToolRequestRejection(`${path} 过大，请分批写入${key === 'images' ? '图片' : '转图'}任务后再次提交`);
   try {
     return readContentImageTask(key, file ? file.data!.toString('utf8') : null);
   } catch (error) {
@@ -460,7 +492,7 @@ export function createRenderSectionImagesExecutor(options: SectionImageBatchOpti
   const tool = kind === 'html' ? RENDER_HTML_IMAGE_TOOL : RENDER_MERMAID_IMAGE_TOOL;
   return async (request) => {
     options.protection.assertToolAllowed(tool);
-    const jobs = await readRenderTask(run, kind);
+    const jobs = await readSectionImageTask(run, kind === 'html' ? 'renderHtml' : 'renderMermaid');
     return runSectionImageBatch(options, jobs, request, async (pending, accept) => {
       const maxBytes = CONTENT_IMAGE_SOURCE_MAX_BYTES[kind];
       const sources = await readImageSources(run, pending.map((item) => item.job.source_file!), maxBytes);

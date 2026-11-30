@@ -7,7 +7,8 @@
 // - 按“组织 + 服务商”的 Redis 分布式信号量，上限取组织设置与平台上限的较小值；
 // - 步骤幂等（6.4a，迁移 0025_job_step_results）：调用已结算、checkpoint 未保存时崩溃，续跑不再调用服务商、不再扣费；
 //   结果与结算同一事务提交；并发完成同一步骤只扣费一次；worker 关闭、租约丢失中止的调用不收费；
-//   带工具调用的步骤（8.2c1，迁移 0032_job_step_tool_calls）原样取回工具调用，不用工具的步骤的请求内容与之前相同。
+//   带工具调用的步骤（8.2c1，迁移 0032_job_step_tool_calls）原样取回工具调用，不用工具的步骤的请求内容与之前相同；
+// - 调用方另给的 signal：文本调用（8.10c2b2）与生图（8.10d3b）只中止这一次调用，任务照常继续。
 // 需要 TEST_DATABASE_ADMIN_URL 和 TEST_REDIS_URL / TEST_REDIS_PASSWORD。
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { Redis } from 'ioredis';
@@ -17,6 +18,7 @@ import { createAiConcurrencyLimiter, type AiConcurrencyLimiter } from '../../src
 import { putCredential } from '../../src/ai/credentials.ts';
 import { inputTokenUpperBound } from '../../src/ai/estimate.ts';
 import { createAiGateway, type AiGateway, type ChatRequest, type GatewaySettings } from '../../src/ai/gateway.ts';
+import type { AiImageGateway } from '../../src/ai/images.ts';
 import { createFileKeyWrapper } from '../../src/ai/keyring.ts';
 import { creditOrganization } from '../../src/billing/ledger.ts';
 import {
@@ -646,6 +648,50 @@ describe('worker 中的任务调用', () => {
     // 中止的一次按已产生的输出估算，不超过冻结额；任务的费用是两次之和。
     expect(BigInt(usages[0]!.amount)).toBeLessThanOrEqual(HOLD);
     expect(done.billed_amount).toBe(String(usages.reduce((sum, usage) => sum + BigInt(usage.amount), 0n)));
+  });
+
+  it('生图的调用方 signal（8.10d3b）：中止这一次生图（按调用方中止、不是平台原因），任务照常继续、之后的生图不受影响', async () => {
+    const ctx = await newMember(10n * JOB_MIN_START_BALANCE);
+    const seen: { aborted: boolean; platform: boolean | undefined }[] = [];
+    // 假的生图网关：第一次等到 signal 中止后按网关的说法拒绝；之后的立即返回。
+    const imageGateway: AiImageGateway = {
+      async generate(_context, _request, options) {
+        if (seen.length === 0) {
+          await new Promise<void>((resolve) => options.signal!.addEventListener('abort', () => resolve(), { once: true }));
+          seen.push({ aborted: options.signal!.aborted, platform: options.platformAborted?.() });
+          throw new AppError(400, 'AI_REQUEST_ABORTED', '调用已取消，本次调用不收费');
+        }
+        seen.push({ aborted: options.signal!.aborted, platform: options.platformAborted?.() });
+        return { requestId: 'r', images: [], failures: [], reused: false, billing: { status: 'billed', amount: 0n, images: 0 } };
+      },
+    };
+    const outcomes: string[] = [];
+    const caller: JobTypeDefinition<Record<string, never>> = {
+      type: 'test-image-caller-signal',
+      queue: 'ai',
+      resumable: true,
+      billable: true,
+      parseParams: () => ({}),
+      async run(context) {
+        const controller = new AbortController();
+        const request = { provider: 'qwen' as const, model: 'wanx-v1', prompt: '图', count: 1 };
+        const first = context.ai.generateImages!({ ...request, stepKey: 'image:1' }, { signal: controller.signal });
+        setTimeout(() => controller.abort(), 50);
+        outcomes.push(await first.then(() => 'ok', (error: unknown) => (error as { code?: string }).code ?? String(error)));
+        outcomes.push(context.signal.aborted ? 'job-aborted' : 'job-running');
+        await context.ai.generateImages!({ ...request, stepKey: 'image:2' });
+        outcomes.push('second-ok');
+      },
+    };
+    const registry = createJobTypeRegistry([caller]);
+    await startRunner(registry, { gateway: newGateway(), imageGateway });
+    const job = await enqueueJob(service(registry), ctx, { type: 'test-image-caller-signal', params: {} });
+    await waitForStatus(job.id, 'succeeded');
+    expect(outcomes).toEqual(['AI_REQUEST_ABORTED', 'job-running', 'second-ok']);
+    expect(seen).toEqual([
+      { aborted: true, platform: false },
+      { aborted: false, platform: false },
+    ]);
   });
 
   it('generate-sections 遇到所选模型不可用（8.10c2b2，#124 用户决定同 #98）：暂停为 model_unavailable 并写明原因；启用模型后继续，从断点续跑完成', async () => {

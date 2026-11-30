@@ -1,4 +1,5 @@
-// 业务工具 list-section-images、apply-section-images（路线图第 8 步 8.10d2）与 render-html-image、render-mermaid-image（8.10d3a）经
+// 业务工具 list-section-images、apply-section-images（路线图第 8 步 8.10d2）、render-html-image、render-mermaid-image（8.10d3a）与
+// generate-section-images（8.10d3b，模型调用是替身）经
 // agent-gw 与真实数据库的长时调用交接（迁移 0047_agent_tool_requests）：沙箱一侧调用；执行者一侧 serveAgentToolRequests 认领请求、用
 // 工具的执行函数读取正文与任务文件、写回清单、图片与回填后的正文（工作区、转图与入库是替身），结果交回调用方；参数不合法时 400；
 // 任务文件不合法时 422（说明交给 Agent）；check-word-count 进入图片保护后配图工具都 422。工具登记的参数、次数上限与生产登记相同，
@@ -45,7 +46,14 @@ import {
   renderMermaidImageTool,
   type ContentImageServices,
 } from '../../src/technicalPlan/contentSectionImageRender.ts';
+import {
+  createGenerateSectionImagesExecutor,
+  GENERATE_SECTION_IMAGES_TOOL,
+  GENERATE_SECTION_IMAGES_TOOL_OPTIONS,
+  generateSectionImagesTool,
+} from '../../src/technicalPlan/contentSectionImageGeneration.ts';
 import { CHECK_WORD_COUNT_TOOL, CHECK_WORD_COUNT_TOOL_OPTIONS, createCheckWordCountExecutor } from '../../src/technicalPlan/contentWordCount.ts';
+import type { JobAi } from '../../src/jobs/definitions.ts';
 import { taskFilePath } from '../../src/technicalPlan/contentWriting.ts';
 import { createLogCapture } from '../helpers.ts';
 import { MATERIALS } from '../technicalPlan/generateSectionsFixture.ts';
@@ -61,8 +69,9 @@ const TOOLS = createAgentToolRegistry([
   createAgentLongTool({ ...CHECK_WORD_COUNT_TOOL_OPTIONS, waitMs: WAIT_MS, pollMs: 20 }),
   createAgentLongTool({ ...RENDER_HTML_IMAGE_TOOL_OPTIONS, waitMs: WAIT_MS, pollMs: 20 }),
   createAgentLongTool({ ...RENDER_MERMAID_IMAGE_TOOL_OPTIONS, waitMs: WAIT_MS, pollMs: 20 }),
+  createAgentLongTool({ ...GENERATE_SECTION_IMAGES_TOOL_OPTIONS, waitMs: WAIT_MS, pollMs: 20 }),
 ]);
-const ALL = [LIST_SECTION_IMAGES_TOOL, APPLY_SECTION_IMAGES_TOOL, CHECK_WORD_COUNT_TOOL, RENDER_HTML_IMAGE_TOOL, RENDER_MERMAID_IMAGE_TOOL];
+const ALL = [LIST_SECTION_IMAGES_TOOL, APPLY_SECTION_IMAGES_TOOL, CHECK_WORD_COUNT_TOOL, RENDER_HTML_IMAGE_TOOL, RENDER_MERMAID_IMAGE_TOOL, GENERATE_SECTION_IMAGES_TOOL];
 const TARGETS = MATERIALS.decisions.targets;
 const FIGURE = (ref = '') =>
   `<!-- app:block -->\n<p id="s_p001">正文段落。</p>\n\n<!-- app:block -->\n<figure id="f1" data-app-generation="aiImage" data-app-size="wide" data-app-fit="contain"><template data-app-role="prompt">施工现场布置</template><img alt="示意图"${ref ? ` data-app-asset-ref="${ref}"` : ''}><figcaption>图 1 施工现场</figcaption></figure>`;
@@ -180,6 +189,7 @@ describe('list-section-images、apply-section-images 经 agent-gw', () => {
       [APPLY_SECTION_IMAGES_TOOL, applySectionImagesTool],
       [RENDER_HTML_IMAGE_TOOL, renderHtmlImageTool],
       [RENDER_MERMAID_IMAGE_TOOL, renderMermaidImageTool],
+      [GENERATE_SECTION_IMAGES_TOOL, generateSectionImagesTool],
     ] as const) {
       const registered = agentToolRegistry.get(name)!;
       expect(registered.name).toBe(tool.name);
@@ -200,6 +210,7 @@ describe('list-section-images、apply-section-images 经 agent-gw', () => {
     expect((await callUntilDone(token, APPLY_SECTION_IMAGES_TOOL, { force: true })).status).toBe(400);
     expect((await callUntilDone(token, RENDER_HTML_IMAGE_TOOL, { images: [] })).status).toBe(400);
     expect((await callUntilDone(token, RENDER_MERMAID_IMAGE_TOOL, { source_file: 'a.mmd' })).status).toBe(400);
+    expect((await callUntilDone(token, GENERATE_SECTION_IMAGES_TOOL, { images: [] })).status).toBe(400);
     expect(await superuser.selectFrom('agent_tool_requests').select('id').where('job_id', '=', run.jobId).execute()).toEqual([]);
   });
 
@@ -265,6 +276,7 @@ describe('list-section-images、apply-section-images 经 agent-gw', () => {
     const services: ContentImageServices = {
       render: async (_kind, items) => items.map(() => ({ status: 'rendered', png: Buffer.from('png'), layoutIssues: [] })),
       store: async (pngs) => pngs.map(() => ({ status: 'stored', artifactId: randomUUID(), png: Buffer.from('small'), width: 1920, height: 1280 })),
+      load: async () => null,
     };
     const options = { run: workspace, targets: TARGETS, protection, assets, services };
     const executors = new Map<string, AgentLongToolExecutor>([
@@ -304,6 +316,60 @@ describe('list-section-images、apply-section-images 经 agent-gw', () => {
       { tool: CHECK_WORD_COUNT_TOOL, outcome: 'succeeded' },
       { tool: RENDER_HTML_IMAGE_TOOL, outcome: 'rejected' },
       { tool: RENDER_MERMAID_IMAGE_TOOL, outcome: 'rejected' },
+    ]);
+  });
+  it('generate-section-images：生图读回产物、写入图片并回填，结果交回调用方；任务文件不合法时 422；进入图片保护后 422', async () => {
+    const member = await newOrg();
+    const { run, token } = await runningJob(member);
+    const target = TARGETS[0]!;
+    const workspace = memoryRun(Object.fromEntries(TARGETS.map((item) => [item.file, FIGURE()])));
+    const protection = createContentImageProtection();
+    const assets = createContentImageAssets();
+    const generated = randomUUID();
+    const services: ContentImageServices = {
+      render: async () => [],
+      store: async () => [],
+      load: async (id) => (id === generated ? Buffer.from('ai-png') : null),
+    };
+    const ai: JobAi = {
+      chat: async () => Promise.reject(new Error('not used')),
+      generateImages: async () => ({ requestId: 'r', images: [{ artifactId: generated, width: 1536, height: 1024 }], failures: [], reused: false, billing: { status: 'billed', amount: 0n, images: 1 } }),
+    };
+    const executors = new Map<string, AgentLongToolExecutor>([
+      [
+        GENERATE_SECTION_IMAGES_TOOL,
+        createGenerateSectionImagesExecutor({ run: workspace, targets: TARGETS, protection, assets, services, ai, model: { provider: 'deepseek', model: 'deepseek-chat' }, imageModel: { provider: 'qwen', model: 'wanx-v1' } }).execute,
+      ],
+      [CHECK_WORD_COUNT_TOOL, createCheckWordCountExecutor({ run: workspace, targets: TARGETS, wordControl: MATERIALS.decisions.word_control, protection })],
+    ]);
+    const { controller, serving } = serve(member, run, executors);
+
+    const task = taskFilePath('images');
+    workspace.store.set(task, Buffer.from('{"images":[{"image_id":"x","kind":"ai"}]}'));
+    expect((await callUntilDone(token, GENERATE_SECTION_IMAGES_TOOL)).status).toBe(422);
+    workspace.store.set(task, Buffer.from(JSON.stringify({ images: [{ image_id: imageId(target.id), kind: 'ai', prompt: '施工现场布置', size: '1536x1024', style: 'realistic_photo' }] })));
+    const done = await callUntilDone(token, GENERATE_SECTION_IMAGES_TOOL);
+    expect(done.status).toBe(200);
+    expect(done.body.result).toEqual({ total: 1, applied: 1, skipped: 0, unresolved: [] });
+    const [path] = Object.keys(assets.state().assets);
+    expect(assets.artifactId(path!)).toBe(generated);
+    expect(workspace.store.get(path!)!.toString()).toBe('ai-png');
+    expect(workspace.store.get(target.file)!.toString('utf8')).toBe(FIGURE(path));
+
+    workspace.store.set('图片/a.png', Buffer.from('png'));
+    for (const item of TARGETS.slice(1)) workspace.store.set(item.file, Buffer.from(FIGURE('图片/a.png')));
+    expect((await callUntilDone(token, CHECK_WORD_COUNT_TOOL)).status).toBe(200);
+    const blocked = await callUntilDone(token, GENERATE_SECTION_IMAGES_TOOL);
+    expect(blocked.status).toBe(422);
+    expect(blocked.body.error).toMatchObject({ code: 'AGENT_TOOL_REJECTED', message: `正文编辑期间不能调用 ${GENERATE_SECTION_IMAGES_TOOL}，请只调整文字并保留图片。` });
+    controller.abort();
+    expect(await serving).toBeNull();
+    const rows = await superuser.selectFrom('agent_tool_requests').select(['tool', 'outcome']).where('job_id', '=', run.jobId).orderBy('created_at').execute();
+    expect(rows).toEqual([
+      { tool: GENERATE_SECTION_IMAGES_TOOL, outcome: 'rejected' },
+      { tool: GENERATE_SECTION_IMAGES_TOOL, outcome: 'succeeded' },
+      { tool: CHECK_WORD_COUNT_TOOL, outcome: 'succeeded' },
+      { tool: GENERATE_SECTION_IMAGES_TOOL, outcome: 'rejected' },
     ]);
   });
 });

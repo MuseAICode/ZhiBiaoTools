@@ -60,8 +60,10 @@ export interface JobAi {
    * 只按入库的张数收费；服务商失败、图片全部无效、取消与平台中断都不收费。不计入 Agent 的轮数（轮数只计模型调用路由的请求）。
    * 需要 worker 配置主密钥、对象存储与 sandbox-runner（render-html），任务必须属于项目。
    * 执行者（src/jobs/runner.ts）总会提供；只用于文本调用的测试替身可以省略。
+   * - options.signal（8.10d3b）：调用方另行中止本次调用（如批量生图的连续失败守卫中止剩余各项），与任务的取消、暂停合并；按调用方中止
+   *   处理——不收费（caller_aborted），抛出的错误按网关的错误转换。
    */
-  generateImages?(request: JobImageRequest): Promise<ImageResult>;
+  generateImages?(request: JobImageRequest, options?: { signal?: AbortSignal }): Promise<ImageResult>;
 }
 
 /** 任务执行中可以使用的上下文。 */

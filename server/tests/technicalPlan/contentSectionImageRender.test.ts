@@ -115,6 +115,7 @@ function fakeServices(renderer: (kind: 'html' | 'mermaid', item: RenderSourceInp
       stores.push([...pngs]);
       return pngs.map((png) => store?.(png) ?? { status: 'stored', artifactId: artifactId(), png: Buffer.concat([Buffer.from('small:'), png]), width: 1920, height: 1210 });
     },
+    load: async () => null,
   };
   return { services, renders, stores };
 }
@@ -280,6 +281,7 @@ describe('执行函数', () => {
       async store(pngs) {
         return pngs.map(() => ({ status: 'stored', artifactId: artifactId(), png: Buffer.from('s'), width: 1, height: 1 }));
       },
+      load: async () => null,
     };
     const { execute } = setup(
       { '正文/n-1.html': ids.map((id) => FIGURE(id, 'htmlImage')).join('\n'), '图片/s.html': 'x', [HTML_TASK]: htmlTask(ids.map((id) => ({ image_id: `n-1/${id}`, source_file: '图片/s.html' }))) },
@@ -303,19 +305,19 @@ describe('执行函数', () => {
     expect(result.unresolved).toEqual([expect.objectContaining({ image_id: 'n-1/f1', status: 'error', error: '图片入库失败，请重新转图' })]);
     expect(Object.keys(first.assets.state().assets)).toHaveLength(1);
 
-    const throwing = (error: Error): ContentImageServices => ({ render: async (_kind, items) => items.map(render), store: async () => Promise.reject(error) });
+    const throwing = (error: Error): ContentImageServices => ({ render: async (_kind, items) => items.map(render), store: async () => Promise.reject(error), load: async () => null });
     const busy = setup(files(), throwing(new JobError('RENDER_HTML_UNAVAILABLE', '转图服务暂不可用，请稍后重试')));
     expect(((await busy.execute(request())) as { unresolved: { error: string }[] }).unresolved.map((item) => item.error)).toEqual(['转图服务暂不可用，请稍后重试', '转图服务暂不可用，请稍后重试']);
     expect(busy.workspace.writes).toEqual([]);
 
     await expect(setup(files(), throwing(new AppError(413, 'STORAGE_QUOTA_EXCEEDED', '组织存储空间已满'))).execute(request())).rejects.toBeInstanceOf(JobStorageQuotaError);
     await expect(setup(files(), throwing(new JobInterruptedError())).execute(request())).rejects.toBeInstanceOf(JobInterruptedError);
-    await expect(setup(files(), { render: async () => Promise.reject(new JobInterruptedError()), store: async () => [] }).execute(request())).rejects.toBeInstanceOf(JobInterruptedError);
-    await expect(setup(files(), { render: async () => Promise.reject(new TypeError('bug')), store: async () => [] }).execute(request())).rejects.toBeInstanceOf(TypeError);
+    await expect(setup(files(), { render: async () => Promise.reject(new JobInterruptedError()), store: async () => [], load: async () => null }).execute(request())).rejects.toBeInstanceOf(JobInterruptedError);
+    await expect(setup(files(), { render: async () => Promise.reject(new TypeError('bug')), store: async () => [], load: async () => null }).execute(request())).rejects.toBeInstanceOf(TypeError);
     // 请求已中止：转图之后不再入库与回填。
     const controller = new AbortController();
     let storeCalls = 0;
-    const aborted = setup(files(), { render: async (_kind, items) => (controller.abort(), items.map(render)), store: async () => (storeCalls++, []) });
+    const aborted = setup(files(), { render: async (_kind, items) => (controller.abort(), items.map(render)), store: async () => (storeCalls++, []), load: async () => null });
     await expect(aborted.execute(request(controller.signal))).rejects.toBeInstanceOf(JobInterruptedError);
     expect(storeCalls).toBe(0);
     expect(aborted.workspace.writes).toEqual([]);
@@ -332,6 +334,7 @@ describe('执行函数', () => {
       async store(pngs) {
         return pngs.map(() => ({ status: 'stored', artifactId: artifactId(), png: Buffer.from('s'), width: 1, height: 1 }));
       },
+      load: async () => null,
     };
     const built = setup({ '正文/n-1.html': FIGURE('f1', 'htmlImage'), '图片/s.html': 'x', '图片/other.png': 'png', [HTML_TASK]: htmlTask([{ image_id: 'n-1/f1', source_file: '图片/s.html' }]) }, services);
     workspace = built.workspace;
