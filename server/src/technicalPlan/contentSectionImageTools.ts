@@ -132,8 +132,8 @@ export function boundContentImageToolResult(
   return { ...result, [key]: list.slice(0, kept), [omittedKey]: list.length - kept };
 }
 
-/** 分批写入（每批不超过 writeFiles 的文件数与合计上限）；单个文件超过上限时什么都不写、交回 Agent。 */
-async function writeInBatches(run: Pick<AgentRun, 'writeFiles'>, files: readonly { path: string; data: Buffer }[], tooLarge: string): Promise<void> {
+/** 分批写入（每批不超过 writeFiles 的文件数与合计上限）；单个文件超过上限时什么都不写、交回 Agent（8.10d3a 的转图工具共用）。 */
+export async function writeInBatches(run: Pick<AgentRun, 'writeFiles'>, files: readonly { path: string; data: Buffer }[], tooLarge: string): Promise<void> {
   if (files.some((file) => file.data.length > AGENT_WRITE_FILE_MAX_BYTES)) throw new AgentToolRequestRejection(tooLarge);
   let batch: { path: string; data: Buffer }[] = [];
   let total = 0;
@@ -150,7 +150,7 @@ async function writeInBatches(run: Pick<AgentRun, 'writeFiles'>, files: readonly
 }
 
 /** 读出的正文：路径 → 内容（不存在为 null）与超过读取上限的路径（contentSectionImages.ts 的 files / tooLarge）。 */
-function sectionTexts(sections: readonly ContentImageSection[], files: ReadonlyMap<string, AgentWorkspaceFile>): { texts: Map<string, string | null>; tooLarge: Set<string> } {
+export function sectionTexts(sections: readonly ContentImageSection[], files: ReadonlyMap<string, AgentWorkspaceFile>): { texts: Map<string, string | null>; tooLarge: Set<string> } {
   const texts = new Map<string, string | null>();
   const tooLarge = new Set<string>();
   for (const { file } of sections) {
@@ -203,8 +203,8 @@ async function readApplyTask(run: Pick<AgentRun, 'readFiles'>): Promise<ImageRef
   }
 }
 
-/** 回填项所属的目标小节（与 applySectionImageReferences 的分组相同；不合格的标识由它逐项报告）。 */
-function itemSections(items: readonly ImageReferenceItem[], byId: ReadonlyMap<string, ContentImageSection>): ContentImageSection[] {
+/** 回填项所属的目标小节（与 applySectionImageReferences 的分组相同；不合格的标识由它逐项报告）。8.10d3a 的转图工具共用。 */
+export function itemSections(items: readonly Pick<ImageReferenceItem, 'image_id'>[], byId: ReadonlyMap<string, ContentImageSection>): ContentImageSection[] {
   const sections = new Map<string, ContentImageSection>();
   for (const item of items) {
     const parts = item.image_id.split('/');
