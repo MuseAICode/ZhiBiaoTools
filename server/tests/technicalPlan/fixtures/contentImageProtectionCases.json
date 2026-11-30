@@ -1,0 +1,701 @@
+{
+  "structure": [
+    {
+      "name": "没有图片",
+      "html": "<!-- app:block -->\n<p id=\"s_p001\">本节说明。</p>\n<table><tr><td>数据</td></tr></table>"
+    },
+    {
+      "name": "单个 figure",
+      "html": "<!-- app:block -->\n<p id=\"s_p001\">正文。</p>\n<figure id=\"s_f001\"><img alt=\"流程图1\" data-app-asset-ref=\"图片/a1.png\"><figcaption>图 1 施工流程</figcaption></figure>"
+    },
+    {
+      "name": "游离 img 与 figure 混排",
+      "html": "<!-- app:block -->\n<p id=\"s_p001\">正文<img alt=\"游离\" data-app-asset-ref=\"图片/b.png\">文字</p>\n<figure id=\"s_f001\"><img alt=\"流程图1\" data-app-asset-ref=\"图片/a1.png\"><figcaption>图 1 施工流程</figcaption></figure>\n<ul><li><img data-app-asset-ref=\"图片/c.png\" alt=\"列表图\"></li></ul>"
+    },
+    {
+      "name": "figure 嵌套 figure",
+      "html": "<!-- app:block -->\n<figure id=\"outer\"><img alt=\"外\" data-app-asset-ref=\"图片/o.png\"><figure id=\"inner\"><img alt=\"内\" data-app-asset-ref=\"图片/i.png\"></figure><figcaption>外图</figcaption></figure>"
+    },
+    {
+      "name": "图文表格",
+      "html": "<!-- app:block -->\n<table class=\"app-image-layout\" data-preset=\"left-right\"><colgroup><col width=\"40%\"><col></colgroup><tbody><tr><td><figure id=\"s_f001\"><img alt=\"流程图1\" data-app-asset-ref=\"图片/a1.png\"><figcaption>图 1 施工流程</figcaption></figure></td><td><p>左图右文说明。</p><ul><li>要点</li></ul></td></tr><tr><th scope=\"row\">备注</th><td>无</td></tr></tbody></table>\n<table><tr><td>普通表格</td></tr></table>"
+    },
+    {
+      "name": "嵌套表格中的图片",
+      "html": "<!-- app:block -->\n<table id=\"t1\"><tbody><tr><td><table id=\"t2\"><tbody><tr><td><img alt=\"深\" data-app-asset-ref=\"图片/d.png\"></td></tr></tbody></table></td><td>文字</td></tr></tbody></table>"
+    },
+    {
+      "name": "template 中的图片",
+      "html": "<!-- app:block -->\n<p>正文</p><template id=\"tp\"><figure id=\"s_f001\"><img alt=\"流程图1\" data-app-asset-ref=\"图片/a1.png\"><figcaption>图 1 施工流程</figcaption></figure><img alt=\"藏\" data-app-asset-ref=\"图片/h.png\"></template>"
+    },
+    {
+      "name": "figure 内 template 中的 img",
+      "html": "<!-- app:block -->\n<figure id=\"f\"><template><img alt=\"内藏\" data-app-asset-ref=\"图片/x.png\"></template><figcaption>图</figcaption></figure>"
+    },
+    {
+      "name": "template 中的含图表格",
+      "html": "<!-- app:block -->\n<template><table><tr><td><img alt=\"t\" data-app-asset-ref=\"图片/t.png\"></td></tr></table></template>"
+    },
+    {
+      "name": "属性顺序与特殊字符",
+      "html": "<!-- app:block -->\n<figure data-z=\"1\" id=\"s_f001\" class=\"wide\" data-a=\"&quot;x&amp;y&lt;\"><img src=\"\" data-app-asset-ref=\"图片/a b.png\" alt=\"A &amp; B\" title='单\"引号'><figcaption>图注 &lt;b&gt;</figcaption></figure>"
+    },
+    {
+      "name": "figure 中的 svg",
+      "html": "<!-- app:block -->\n<figure id=\"s_f001\"><svg viewBox=\"0 0 10 10\"><use xlink:href=\"#a\" href=\"#b\"></use><foreignObject><img alt=\"内\" data-app-asset-ref=\"图片/s.png\"></foreignObject></svg><figcaption>矢量</figcaption></figure>"
+    },
+    {
+      "name": "CRLF 与段落中的 figure",
+      "html": "<!-- app:block -->\r\n<p id=\"s_p001\">段落\r\n<figure id=\"s_f001\"><img alt=\"流程图1\" data-app-asset-ref=\"图片/a1.png\"><figcaption>图 1 施工流程</figcaption></figure>\r\n后文</p>"
+    },
+    {
+      "name": "未闭合的 figure",
+      "html": "<!-- app:block -->\n<figure id=\"s_f001\"><img alt=\"未闭合\" data-app-asset-ref=\"图片/u.png\"><figcaption>图注<p>后续段落</p>"
+    }
+  ],
+  "compare": [
+    {
+      "name": "只改文字",
+      "before": {
+        "正文/n-1.html": "<!-- app:block -->\n<p id=\"s_p001\">本节说明施工组织安排。</p>\n<!-- app:block -->\n<figure data-app-generation=\"aiImage\" data-app-size=\"wide\" data-app-fit=\"contain\" id=\"s_f001\"><template data-app-role=\"prompt\">施工流程示意</template><img alt=\"流程图1\" data-app-asset-ref=\"图片/a1.png\"><figcaption>图 1 施工流程</figcaption></figure>",
+        "正文/n-2.html": "<!-- app:block -->\n<p id=\"s_p001\">本节说明质量保证措施。</p>"
+      },
+      "after": {
+        "正文生成结果.json": "{\"sections\": [{\"section_id\": \"n-1\", \"file\": \"正文/n-1.html\", \"words\": 10}, {\"section_id\": \"n-2\", \"file\": \"正文/n-2.html\", \"words\": 10}]}",
+        "正文/n-1.html": "<!-- app:block -->\n<p id=\"s_p001\">本节说明施工组织总体安排。</p>\n<!-- app:block -->\n<figure data-app-generation=\"aiImage\" data-app-size=\"wide\" data-app-fit=\"contain\" id=\"s_f001\"><template data-app-role=\"prompt\">施工流程示意</template><img alt=\"流程图1\" data-app-asset-ref=\"图片/a1.png\"><figcaption>图 1 施工流程</figcaption></figure>",
+        "正文/n-2.html": "<!-- app:block -->\n<p id=\"s_p001\">本节说明质量保证体系。</p>"
+      },
+      "targets": [
+        {
+          "id": "n-1",
+          "number": "1.1",
+          "title": "施工组织",
+          "file": "正文/n-1.html"
+        },
+        {
+          "id": "n-2",
+          "number": "1.2",
+          "title": "质量保证",
+          "file": "正文/n-2.html"
+        }
+      ],
+      "images": [
+        "图片/a1.png",
+        "图片/a2.png"
+      ]
+    },
+    {
+      "name": "图注被改",
+      "before": {
+        "正文/n-1.html": "<!-- app:block -->\n<p id=\"s_p001\">本节说明施工组织安排。</p>\n<!-- app:block -->\n<figure data-app-generation=\"aiImage\" data-app-size=\"wide\" data-app-fit=\"contain\" id=\"s_f001\"><template data-app-role=\"prompt\">施工流程示意</template><img alt=\"流程图1\" data-app-asset-ref=\"图片/a1.png\"><figcaption>图 1 施工流程</figcaption></figure>",
+        "正文/n-2.html": "<!-- app:block -->\n<p id=\"s_p001\">本节说明质量保证措施。</p>"
+      },
+      "after": {
+        "正文生成结果.json": "{\"sections\": [{\"section_id\": \"n-1\", \"file\": \"正文/n-1.html\", \"words\": 10}, {\"section_id\": \"n-2\", \"file\": \"正文/n-2.html\", \"words\": 10}]}",
+        "正文/n-1.html": "<!-- app:block -->\n<p id=\"s_p001\">本节说明施工组织安排。</p>\n<!-- app:block -->\n<figure data-app-generation=\"aiImage\" data-app-size=\"wide\" data-app-fit=\"contain\" id=\"s_f001\"><template data-app-role=\"prompt\">施工流程示意</template><img alt=\"流程图1\" data-app-asset-ref=\"图片/a1.png\"><figcaption>图 1 新流程</figcaption></figure>",
+        "正文/n-2.html": "<!-- app:block -->\n<p id=\"s_p001\">本节说明质量保证措施。</p>"
+      },
+      "targets": [
+        {
+          "id": "n-1",
+          "number": "1.1",
+          "title": "施工组织",
+          "file": "正文/n-1.html"
+        },
+        {
+          "id": "n-2",
+          "number": "1.2",
+          "title": "质量保证",
+          "file": "正文/n-2.html"
+        }
+      ],
+      "images": [
+        "图片/a1.png",
+        "图片/a2.png"
+      ]
+    },
+    {
+      "name": "提示词被改",
+      "targets": [
+        {
+          "id": "n-1",
+          "number": "1.1",
+          "title": "施工组织",
+          "file": "正文/n-1.html"
+        },
+        {
+          "id": "n-2",
+          "number": "1.2",
+          "title": "质量保证",
+          "file": "正文/n-2.html"
+        }
+      ],
+      "before": {
+        "正文/n-1.html": "<!-- app:block -->\n<p id=\"s_p001\">本节说明施工组织安排。</p>\n<!-- app:block -->\n<figure data-app-generation=\"aiImage\" data-app-size=\"wide\" data-app-fit=\"contain\" id=\"s_f001\"><template data-app-role=\"prompt\">施工流程示意</template><img alt=\"流程图1\" data-app-asset-ref=\"图片/a1.png\"><figcaption>图 1 施工流程</figcaption></figure>",
+        "正文/n-2.html": "<!-- app:block -->\n<p id=\"s_p001\">本节说明质量保证措施。</p>"
+      },
+      "after": {
+        "正文/n-1.html": "<!-- app:block -->\n<p id=\"s_p001\">本节说明施工组织安排。</p>\n<!-- app:block -->\n<figure data-app-generation=\"aiImage\" data-app-size=\"wide\" data-app-fit=\"contain\" id=\"s_f001\"><template data-app-role=\"prompt\">组织机构示意</template><img alt=\"流程图1\" data-app-asset-ref=\"图片/a1.png\"><figcaption>图 1 施工流程</figcaption></figure>",
+        "正文/n-2.html": "<!-- app:block -->\n<p id=\"s_p001\">本节说明质量保证措施。</p>",
+        "正文生成结果.json": "{\"sections\": [{\"section_id\": \"n-1\", \"file\": \"正文/n-1.html\", \"words\": 10}, {\"section_id\": \"n-2\", \"file\": \"正文/n-2.html\", \"words\": 10}]}"
+      },
+      "images": [
+        "图片/a1.png",
+        "图片/a2.png"
+      ]
+    },
+    {
+      "name": "图片被删除且新增图片",
+      "before": {
+        "正文/n-1.html": "<!-- app:block -->\n<p id=\"s_p001\">本节说明施工组织安排。</p>\n<!-- app:block -->\n<figure data-app-generation=\"aiImage\" data-app-size=\"wide\" data-app-fit=\"contain\" id=\"s_f001\"><template data-app-role=\"prompt\">施工流程示意</template><img alt=\"流程图1\" data-app-asset-ref=\"图片/a1.png\"><figcaption>图 1 施工流程</figcaption></figure>",
+        "正文/n-2.html": "<!-- app:block -->\n<p id=\"s_p001\">本节说明质量保证措施。</p>"
+      },
+      "after": {
+        "正文生成结果.json": "{\"sections\": [{\"section_id\": \"n-1\", \"file\": \"正文/n-1.html\", \"words\": 10}, {\"section_id\": \"n-2\", \"file\": \"正文/n-2.html\", \"words\": 10}]}",
+        "正文/n-1.html": "<!-- app:block -->\n<p id=\"s_p001\">本节说明施工组织安排。</p>",
+        "正文/n-2.html": "<!-- app:block -->\n<p id=\"s_p001\">本节说明质量保证措施。</p>\n<!-- app:block -->\n<figure data-app-generation=\"aiImage\" data-app-size=\"wide\" data-app-fit=\"contain\" id=\"s_f002\"><template data-app-role=\"prompt\">施工流程示意</template><img alt=\"流程图2\" data-app-asset-ref=\"图片/a2.png\"><figcaption>图 1 施工流程</figcaption></figure>"
+      },
+      "targets": [
+        {
+          "id": "n-1",
+          "number": "1.1",
+          "title": "施工组织",
+          "file": "正文/n-1.html"
+        },
+        {
+          "id": "n-2",
+          "number": "1.2",
+          "title": "质量保证",
+          "file": "正文/n-2.html"
+        }
+      ],
+      "images": [
+        "图片/a1.png",
+        "图片/a2.png"
+      ]
+    },
+    {
+      "name": "图文表格中的说明文字可改",
+      "before": {
+        "正文/n-1.html": "<!-- app:block -->\n<table id=\"t_layout\" data-app-preset=\"imageText\"><tbody><tr><td><figure data-app-generation=\"aiImage\" data-app-size=\"wide\" data-app-fit=\"contain\" id=\"s_f001\"><template data-app-role=\"prompt\">施工流程示意</template><img alt=\"流程图1\" data-app-asset-ref=\"图片/a1.png\"><figcaption>图 1 施工流程</figcaption></figure></td><td><p>说明文字。</p></td></tr></tbody></table>\n<!-- app:block -->\n<p id=\"s_p002\">后文。</p>",
+        "正文/n-2.html": "<!-- app:block -->\n<p id=\"s_p001\">本节说明质量保证措施。</p>"
+      },
+      "after": {
+        "正文生成结果.json": "{\"sections\": [{\"section_id\": \"n-1\", \"file\": \"正文/n-1.html\", \"words\": 10}, {\"section_id\": \"n-2\", \"file\": \"正文/n-2.html\", \"words\": 10}]}",
+        "正文/n-1.html": "<!-- app:block -->\n<table id=\"t_layout\" data-app-preset=\"imageText\"><tbody><tr><td><figure data-app-generation=\"aiImage\" data-app-size=\"wide\" data-app-fit=\"contain\" id=\"s_f001\"><template data-app-role=\"prompt\">施工流程示意</template><img alt=\"流程图1\" data-app-asset-ref=\"图片/a1.png\"><figcaption>图 1 施工流程</figcaption></figure></td><td><p>改写后的说明文字。</p></td></tr></tbody></table>\n<!-- app:block -->\n<p id=\"s_p002\">后文。</p>",
+        "正文/n-2.html": "<!-- app:block -->\n<p id=\"s_p001\">本节说明质量保证措施。</p>"
+      },
+      "targets": [
+        {
+          "id": "n-1",
+          "number": "1.1",
+          "title": "施工组织",
+          "file": "正文/n-1.html"
+        },
+        {
+          "id": "n-2",
+          "number": "1.2",
+          "title": "质量保证",
+          "file": "正文/n-2.html"
+        }
+      ],
+      "images": [
+        "图片/a1.png",
+        "图片/a2.png"
+      ]
+    },
+    {
+      "name": "图文表格的布局被改",
+      "before": {
+        "正文/n-1.html": "<!-- app:block -->\n<table id=\"t_layout\" data-app-preset=\"imageText\"><tbody><tr><td><figure data-app-generation=\"aiImage\" data-app-size=\"wide\" data-app-fit=\"contain\" id=\"s_f001\"><template data-app-role=\"prompt\">施工流程示意</template><img alt=\"流程图1\" data-app-asset-ref=\"图片/a1.png\"><figcaption>图 1 施工流程</figcaption></figure></td><td><p>说明文字。</p></td></tr></tbody></table>\n<!-- app:block -->\n<p id=\"s_p002\">后文。</p>",
+        "正文/n-2.html": "<!-- app:block -->\n<p id=\"s_p001\">本节说明质量保证措施。</p>"
+      },
+      "after": {
+        "正文生成结果.json": "{\"sections\": [{\"section_id\": \"n-1\", \"file\": \"正文/n-1.html\", \"words\": 10}, {\"section_id\": \"n-2\", \"file\": \"正文/n-2.html\", \"words\": 10}]}",
+        "正文/n-1.html": "<!-- app:block -->\n<table id=\"t_layout\" data-app-preset=\"imageText\"><tbody><tr><th scope=\"row\">说明</th><td>新增一行</td></tr><tr><td><figure data-app-generation=\"aiImage\" data-app-size=\"wide\" data-app-fit=\"contain\" id=\"s_f001\"><template data-app-role=\"prompt\">施工流程示意</template><img alt=\"流程图1\" data-app-asset-ref=\"图片/a1.png\"><figcaption>图 1 施工流程</figcaption></figure></td><td><p>说明文字。</p></td></tr></tbody></table>\n<!-- app:block -->\n<p id=\"s_p002\">后文。</p>",
+        "正文/n-2.html": "<!-- app:block -->\n<p id=\"s_p001\">本节说明质量保证措施。</p>"
+      },
+      "targets": [
+        {
+          "id": "n-1",
+          "number": "1.1",
+          "title": "施工组织",
+          "file": "正文/n-1.html"
+        },
+        {
+          "id": "n-2",
+          "number": "1.2",
+          "title": "质量保证",
+          "file": "正文/n-2.html"
+        }
+      ],
+      "images": [
+        "图片/a1.png",
+        "图片/a2.png"
+      ]
+    },
+    {
+      "name": "图片顺序对调",
+      "before": {
+        "正文/n-1.html": "<!-- app:block -->\n<p id=\"s_p001\">本节说明施工组织安排。</p>\n<!-- app:block -->\n<figure data-app-generation=\"aiImage\" data-app-size=\"wide\" data-app-fit=\"contain\" id=\"s_f001\"><template data-app-role=\"prompt\">施工流程示意</template><img alt=\"流程图1\" data-app-asset-ref=\"图片/a1.png\"><figcaption>图 1 施工流程</figcaption></figure>\n<!-- app:block -->\n<figure data-app-generation=\"aiImage\" data-app-size=\"wide\" data-app-fit=\"contain\" id=\"s_f002\"><template data-app-role=\"prompt\">施工流程示意</template><img alt=\"流程图2\" data-app-asset-ref=\"图片/a2.png\"><figcaption>图 2 组织机构</figcaption></figure>",
+        "正文/n-2.html": "<!-- app:block -->\n<p id=\"s_p001\">本节说明质量保证措施。</p>"
+      },
+      "after": {
+        "正文生成结果.json": "{\"sections\": [{\"section_id\": \"n-1\", \"file\": \"正文/n-1.html\", \"words\": 10}, {\"section_id\": \"n-2\", \"file\": \"正文/n-2.html\", \"words\": 10}]}",
+        "正文/n-1.html": "<!-- app:block -->\n<p id=\"s_p001\">本节说明施工组织安排。</p>\n<!-- app:block -->\n<figure data-app-generation=\"aiImage\" data-app-size=\"wide\" data-app-fit=\"contain\" id=\"s_f002\"><template data-app-role=\"prompt\">施工流程示意</template><img alt=\"流程图2\" data-app-asset-ref=\"图片/a2.png\"><figcaption>图 2 组织机构</figcaption></figure>\n<!-- app:block -->\n<figure data-app-generation=\"aiImage\" data-app-size=\"wide\" data-app-fit=\"contain\" id=\"s_f001\"><template data-app-role=\"prompt\">施工流程示意</template><img alt=\"流程图1\" data-app-asset-ref=\"图片/a1.png\"><figcaption>图 1 施工流程</figcaption></figure>",
+        "正文/n-2.html": "<!-- app:block -->\n<p id=\"s_p001\">本节说明质量保证措施。</p>"
+      },
+      "targets": [
+        {
+          "id": "n-1",
+          "number": "1.1",
+          "title": "施工组织",
+          "file": "正文/n-1.html"
+        },
+        {
+          "id": "n-2",
+          "number": "1.2",
+          "title": "质量保证",
+          "file": "正文/n-2.html"
+        }
+      ],
+      "images": [
+        "图片/a1.png",
+        "图片/a2.png"
+      ]
+    },
+    {
+      "name": "文件被删除",
+      "before": {
+        "正文/n-1.html": "<!-- app:block -->\n<p id=\"s_p001\">本节说明施工组织安排。</p>\n<!-- app:block -->\n<figure data-app-generation=\"aiImage\" data-app-size=\"wide\" data-app-fit=\"contain\" id=\"s_f001\"><template data-app-role=\"prompt\">施工流程示意</template><img alt=\"流程图1\" data-app-asset-ref=\"图片/a1.png\"><figcaption>图 1 施工流程</figcaption></figure>",
+        "正文/n-2.html": "<!-- app:block -->\n<p id=\"s_p001\">本节说明质量保证措施。</p>"
+      },
+      "after": {
+        "正文生成结果.json": "{\"sections\": [{\"section_id\": \"n-1\", \"file\": \"正文/n-1.html\", \"words\": 10}, {\"section_id\": \"n-2\", \"file\": \"正文/n-2.html\", \"words\": 10}]}",
+        "正文/n-2.html": "<!-- app:block -->\n<p id=\"s_p001\">本节说明质量保证措施。</p>"
+      },
+      "targets": [
+        {
+          "id": "n-1",
+          "number": "1.1",
+          "title": "施工组织",
+          "file": "正文/n-1.html"
+        },
+        {
+          "id": "n-2",
+          "number": "1.2",
+          "title": "质量保证",
+          "file": "正文/n-2.html"
+        }
+      ],
+      "images": [
+        "图片/a1.png",
+        "图片/a2.png"
+      ]
+    },
+    {
+      "name": "图片与结构问题同时出现",
+      "targets": [
+        {
+          "id": "n-1",
+          "number": "1.1",
+          "title": "施工组织",
+          "file": "正文/n-1.html"
+        },
+        {
+          "id": "n-2",
+          "number": "1.2",
+          "title": "质量保证",
+          "file": "正文/n-2.html"
+        }
+      ],
+      "before": {
+        "正文/n-1.html": "<!-- app:block -->\n<p id=\"s_p001\">本节说明施工组织安排。</p>\n<!-- app:block -->\n<figure data-app-generation=\"aiImage\" data-app-size=\"wide\" data-app-fit=\"contain\" id=\"s_f001\"><template data-app-role=\"prompt\">施工流程示意</template><img alt=\"流程图1\" data-app-asset-ref=\"图片/a1.png\"><figcaption>图 1 施工流程</figcaption></figure>",
+        "正文/n-2.html": "<!-- app:block -->\n<p id=\"s_p001\">本节说明质量保证措施。</p>"
+      },
+      "after": {
+        "正文生成结果.json": "{\"sections\": [{\"section_id\": \"n-1\", \"file\": \"正文/n-1.html\", \"words\": 10}, {\"section_id\": \"n-2\", \"file\": \"正文/n-2.html\", \"words\": 10}]}",
+        "正文/n-1.html": "<!-- app:block -->\n<p id=\"s_p001\">本节说明施工组织安排。</p>\n<!-- app:block -->\n<figure id=\"s_f001\"><template data-app-role=\"prompt\">施工流程示意</template><img alt=\"流程图1\" data-app-asset-ref=\"图片/a1.png\"><figcaption>图 1 改动</figcaption></figure>",
+        "正文/n-2.html": "<!-- app:block -->\n<p id=\"s_p001\">本节说明质量保证措施。</p>"
+      },
+      "images": [
+        "图片/a1.png",
+        "图片/a2.png"
+      ]
+    }
+  ],
+  "expected": {
+    "structure": {
+      "没有图片": {
+        "structure": "{\"images\":[],\"tables\":[]}",
+        "blocks": []
+      },
+      "单个 figure": {
+        "structure": "{\"images\":[{\"html\":\"<figure id=\\\"s_f001\\\"><img alt=\\\"流程图1\\\" data-app-asset-ref=\\\"图片/a1.png\\\"><figcaption>图 1 施工流程</figcaption></figure>\",\"parents\":[]}],\"tables\":[]}",
+        "blocks": [
+          "<figure id=\"s_f001\"><img alt=\"流程图1\" data-app-asset-ref=\"图片/a1.png\"><figcaption>图 1 施工流程</figcaption></figure>"
+        ]
+      },
+      "游离 img 与 figure 混排": {
+        "structure": "{\"images\":[{\"html\":\"<img alt=\\\"游离\\\" data-app-asset-ref=\\\"图片/b.png\\\">\",\"parents\":[{\"tag\":\"p\",\"attributes\":{\"id\":\"s_p001\"}}]},{\"html\":\"<figure id=\\\"s_f001\\\"><img alt=\\\"流程图1\\\" data-app-asset-ref=\\\"图片/a1.png\\\"><figcaption>图 1 施工流程</figcaption></figure>\",\"parents\":[]},{\"html\":\"<img data-app-asset-ref=\\\"图片/c.png\\\" alt=\\\"列表图\\\">\",\"parents\":[{\"tag\":\"li\",\"attributes\":{}},{\"tag\":\"ul\",\"attributes\":{}}]}],\"tables\":[]}",
+        "blocks": [
+          "<img alt=\"游离\" data-app-asset-ref=\"图片/b.png\">",
+          "<figure id=\"s_f001\"><img alt=\"流程图1\" data-app-asset-ref=\"图片/a1.png\"><figcaption>图 1 施工流程</figcaption></figure>",
+          "<img data-app-asset-ref=\"图片/c.png\" alt=\"列表图\">"
+        ]
+      },
+      "figure 嵌套 figure": {
+        "structure": "{\"images\":[{\"html\":\"<figure id=\\\"outer\\\"><img alt=\\\"外\\\" data-app-asset-ref=\\\"图片/o.png\\\"><figure id=\\\"inner\\\"><img alt=\\\"内\\\" data-app-asset-ref=\\\"图片/i.png\\\"></figure><figcaption>外图</figcaption></figure>\",\"parents\":[]}],\"tables\":[]}",
+        "blocks": [
+          "<figure id=\"outer\"><img alt=\"外\" data-app-asset-ref=\"图片/o.png\"><figure id=\"inner\"><img alt=\"内\" data-app-asset-ref=\"图片/i.png\"></figure><figcaption>外图</figcaption></figure>"
+        ]
+      },
+      "图文表格": {
+        "structure": "{\"images\":[{\"html\":\"<figure id=\\\"s_f001\\\"><img alt=\\\"流程图1\\\" data-app-asset-ref=\\\"图片/a1.png\\\"><figcaption>图 1 施工流程</figcaption></figure>\",\"parents\":[{\"tag\":\"td\",\"attributes\":{}},{\"tag\":\"tr\",\"attributes\":{}},{\"tag\":\"tbody\",\"attributes\":{}},{\"tag\":\"table\",\"attributes\":{\"class\":\"app-image-layout\",\"data-preset\":\"left-right\"}}]}],\"tables\":[[{\"tag\":\"table\",\"attributes\":{\"class\":\"app-image-layout\",\"data-preset\":\"left-right\"},\"children\":[{\"tag\":\"colgroup\",\"attributes\":{},\"children\":[{\"tag\":\"col\",\"attributes\":{\"width\":\"40%\"},\"children\":[]},{\"tag\":\"col\",\"attributes\":{},\"children\":[]}]},{\"tag\":\"tbody\",\"attributes\":{},\"children\":[{\"tag\":\"tr\",\"attributes\":{},\"children\":[{\"tag\":\"td\",\"attributes\":{},\"children\":[{\"image\":0}]},{\"tag\":\"td\",\"attributes\":{},\"children\":[]}]},{\"tag\":\"tr\",\"attributes\":{},\"children\":[{\"tag\":\"th\",\"attributes\":{\"scope\":\"row\"},\"children\":[]},{\"tag\":\"td\",\"attributes\":{},\"children\":[]}]}]}]}]]}",
+        "blocks": [
+          "<table class=\"app-image-layout\" data-preset=\"left-right\"><colgroup><col width=\"40%\"><col></colgroup><tbody><tr><td><figure id=\"s_f001\"><img alt=\"流程图1\" data-app-asset-ref=\"图片/a1.png\"><figcaption>图 1 施工流程</figcaption></figure></td><td><p>左图右文说明。</p><ul><li>要点</li></ul></td></tr><tr><th scope=\"row\">备注</th><td>无</td></tr></tbody></table>"
+        ]
+      },
+      "嵌套表格中的图片": {
+        "structure": "{\"images\":[{\"html\":\"<img alt=\\\"深\\\" data-app-asset-ref=\\\"图片/d.png\\\">\",\"parents\":[{\"tag\":\"td\",\"attributes\":{}},{\"tag\":\"tr\",\"attributes\":{}},{\"tag\":\"tbody\",\"attributes\":{}},{\"tag\":\"table\",\"attributes\":{\"id\":\"t2\"}},{\"tag\":\"td\",\"attributes\":{}},{\"tag\":\"tr\",\"attributes\":{}},{\"tag\":\"tbody\",\"attributes\":{}},{\"tag\":\"table\",\"attributes\":{\"id\":\"t1\"}}]}],\"tables\":[[{\"tag\":\"table\",\"attributes\":{\"id\":\"t1\"},\"children\":[{\"tag\":\"tbody\",\"attributes\":{},\"children\":[{\"tag\":\"tr\",\"attributes\":{},\"children\":[{\"tag\":\"td\",\"attributes\":{},\"children\":[{\"tag\":\"table\",\"attributes\":{\"id\":\"t2\"},\"children\":[{\"tag\":\"tbody\",\"attributes\":{},\"children\":[{\"tag\":\"tr\",\"attributes\":{},\"children\":[{\"tag\":\"td\",\"attributes\":{},\"children\":[{\"image\":0}]}]}]}]}]},{\"tag\":\"td\",\"attributes\":{},\"children\":[]}]}]}]}],[{\"tag\":\"table\",\"attributes\":{\"id\":\"t2\"},\"children\":[{\"tag\":\"tbody\",\"attributes\":{},\"children\":[{\"tag\":\"tr\",\"attributes\":{},\"children\":[{\"tag\":\"td\",\"attributes\":{},\"children\":[{\"image\":0}]}]}]}]}]]}",
+        "blocks": [
+          "<table id=\"t1\"><tbody><tr><td><table id=\"t2\"><tbody><tr><td><img alt=\"深\" data-app-asset-ref=\"图片/d.png\"></td></tr></tbody></table></td><td>文字</td></tr></tbody></table>"
+        ]
+      },
+      "template 中的图片": {
+        "structure": "{\"images\":[{\"html\":\"<figure id=\\\"s_f001\\\"><img alt=\\\"流程图1\\\" data-app-asset-ref=\\\"图片/a1.png\\\"><figcaption>图 1 施工流程</figcaption></figure>\",\"parents\":[{\"tag\":\"template\",\"attributes\":{\"id\":\"tp\"}}]},{\"html\":\"<img alt=\\\"藏\\\" data-app-asset-ref=\\\"图片/h.png\\\">\",\"parents\":[{\"tag\":\"template\",\"attributes\":{\"id\":\"tp\"}}]}],\"tables\":[]}",
+        "blocks": [
+          "<figure id=\"s_f001\"><img alt=\"流程图1\" data-app-asset-ref=\"图片/a1.png\"><figcaption>图 1 施工流程</figcaption></figure>",
+          "<img alt=\"藏\" data-app-asset-ref=\"图片/h.png\">"
+        ]
+      },
+      "figure 内 template 中的 img": {
+        "structure": "{\"images\":[{\"html\":\"<figure id=\\\"f\\\"><template><img alt=\\\"内藏\\\" data-app-asset-ref=\\\"图片/x.png\\\"></template><figcaption>图</figcaption></figure>\",\"parents\":[]}],\"tables\":[]}",
+        "blocks": [
+          "<figure id=\"f\"><template><img alt=\"内藏\" data-app-asset-ref=\"图片/x.png\"></template><figcaption>图</figcaption></figure>",
+          "<img alt=\"内藏\" data-app-asset-ref=\"图片/x.png\">"
+        ]
+      },
+      "template 中的含图表格": {
+        "structure": "{\"images\":[{\"html\":\"<img alt=\\\"t\\\" data-app-asset-ref=\\\"图片/t.png\\\">\",\"parents\":[{\"tag\":\"td\",\"attributes\":{}},{\"tag\":\"tr\",\"attributes\":{}},{\"tag\":\"tbody\",\"attributes\":{}},{\"tag\":\"table\",\"attributes\":{}},{\"tag\":\"template\",\"attributes\":{}}]}],\"tables\":[[{\"tag\":\"table\",\"attributes\":{},\"children\":[{\"tag\":\"tbody\",\"attributes\":{},\"children\":[{\"tag\":\"tr\",\"attributes\":{},\"children\":[{\"tag\":\"td\",\"attributes\":{},\"children\":[{\"image\":0}]}]}]}]}]]}",
+        "blocks": [
+          "<table><tbody><tr><td><img alt=\"t\" data-app-asset-ref=\"图片/t.png\"></td></tr></tbody></table>"
+        ]
+      },
+      "属性顺序与特殊字符": {
+        "structure": "{\"images\":[{\"html\":\"<figure data-z=\\\"1\\\" id=\\\"s_f001\\\" class=\\\"wide\\\" data-a=\\\"&quot;x&amp;y<\\\"><img src=\\\"\\\" data-app-asset-ref=\\\"图片/a b.png\\\" alt=\\\"A &amp; B\\\" title=\\\"单&quot;引号\\\"><figcaption>图注 &lt;b&gt;</figcaption></figure>\",\"parents\":[]}],\"tables\":[]}",
+        "blocks": [
+          "<figure data-z=\"1\" id=\"s_f001\" class=\"wide\" data-a=\"&quot;x&amp;y<\"><img src=\"\" data-app-asset-ref=\"图片/a b.png\" alt=\"A &amp; B\" title=\"单&quot;引号\"><figcaption>图注 &lt;b&gt;</figcaption></figure>"
+        ]
+      },
+      "figure 中的 svg": {
+        "structure": "{\"images\":[{\"html\":\"<figure id=\\\"s_f001\\\"><svg viewBox=\\\"0 0 10 10\\\"><use href=\\\"#b\\\"></use><foreignObject><img alt=\\\"内\\\" data-app-asset-ref=\\\"图片/s.png\\\"></foreignObject></svg><figcaption>矢量</figcaption></figure>\",\"parents\":[]}],\"tables\":[]}",
+        "blocks": [
+          "<figure id=\"s_f001\"><svg viewBox=\"0 0 10 10\"><use href=\"#b\"></use><foreignObject><img alt=\"内\" data-app-asset-ref=\"图片/s.png\"></foreignObject></svg><figcaption>矢量</figcaption></figure>"
+        ]
+      },
+      "CRLF 与段落中的 figure": {
+        "structure": "{\"images\":[{\"html\":\"<figure id=\\\"s_f001\\\"><img alt=\\\"流程图1\\\" data-app-asset-ref=\\\"图片/a1.png\\\"><figcaption>图 1 施工流程</figcaption></figure>\",\"parents\":[]}],\"tables\":[]}",
+        "blocks": [
+          "<figure id=\"s_f001\"><img alt=\"流程图1\" data-app-asset-ref=\"图片/a1.png\"><figcaption>图 1 施工流程</figcaption></figure>"
+        ]
+      },
+      "未闭合的 figure": {
+        "structure": "{\"images\":[{\"html\":\"<figure id=\\\"s_f001\\\"><img alt=\\\"未闭合\\\" data-app-asset-ref=\\\"图片/u.png\\\"><figcaption>图注<p>后续段落</p></figcaption></figure>\",\"parents\":[]}],\"tables\":[]}",
+        "blocks": [
+          "<figure id=\"s_f001\"><img alt=\"未闭合\" data-app-asset-ref=\"图片/u.png\"><figcaption>图注<p>后续段落</p></figcaption></figure>"
+        ]
+      }
+    },
+    "compare": {
+      "只改文字": {
+        "sections": [
+          {
+            "section_id": "n-1",
+            "number": "1.1",
+            "title": "施工组织",
+            "file": "正文/n-1.html",
+            "words": 18
+          },
+          {
+            "section_id": "n-2",
+            "number": "1.2",
+            "title": "质量保证",
+            "file": "正文/n-2.html",
+            "words": 10
+          }
+        ],
+        "issues": []
+      },
+      "图注被改": {
+        "sections": [
+          {
+            "section_id": "n-1",
+            "number": "1.1",
+            "title": "施工组织",
+            "file": "正文/n-1.html",
+            "words": 15
+          },
+          {
+            "section_id": "n-2",
+            "number": "1.2",
+            "title": "质量保证",
+            "file": "正文/n-2.html",
+            "words": 10
+          }
+        ],
+        "issues": [
+          {
+            "section_id": "n-1",
+            "number": "1.1",
+            "title": "施工组织",
+            "file": "正文/n-1.html",
+            "type": "image-block",
+            "severity": "blocking",
+            "message": "图片块、图注、提示词、图片引用、数量、顺序或图片表格布局与图片保护开始时不一致",
+            "original_image_blocks": [
+              "<figure data-app-generation=\"aiImage\" data-app-size=\"wide\" data-app-fit=\"contain\" id=\"s_f001\"><template data-app-role=\"prompt\">施工流程示意</template><img alt=\"流程图1\" data-app-asset-ref=\"图片/a1.png\"><figcaption>图 1 施工流程</figcaption></figure>"
+            ],
+            "fixable": true
+          }
+        ]
+      },
+      "提示词被改": {
+        "sections": [
+          {
+            "section_id": "n-1",
+            "number": "1.1",
+            "title": "施工组织",
+            "file": "正文/n-1.html",
+            "words": 16
+          },
+          {
+            "section_id": "n-2",
+            "number": "1.2",
+            "title": "质量保证",
+            "file": "正文/n-2.html",
+            "words": 10
+          }
+        ],
+        "issues": [
+          {
+            "section_id": "n-1",
+            "number": "1.1",
+            "title": "施工组织",
+            "file": "正文/n-1.html",
+            "type": "image-block",
+            "severity": "blocking",
+            "message": "图片块、图注、提示词、图片引用、数量、顺序或图片表格布局与图片保护开始时不一致",
+            "original_image_blocks": [
+              "<figure data-app-generation=\"aiImage\" data-app-size=\"wide\" data-app-fit=\"contain\" id=\"s_f001\"><template data-app-role=\"prompt\">施工流程示意</template><img alt=\"流程图1\" data-app-asset-ref=\"图片/a1.png\"><figcaption>图 1 施工流程</figcaption></figure>"
+            ],
+            "fixable": true
+          }
+        ]
+      },
+      "图片被删除且新增图片": {
+        "sections": [
+          {
+            "section_id": "n-1",
+            "number": "1.1",
+            "title": "施工组织",
+            "file": "正文/n-1.html",
+            "words": 10
+          },
+          {
+            "section_id": "n-2",
+            "number": "1.2",
+            "title": "质量保证",
+            "file": "正文/n-2.html",
+            "words": 16
+          }
+        ],
+        "issues": [
+          {
+            "section_id": "n-1",
+            "number": "1.1",
+            "title": "施工组织",
+            "file": "正文/n-1.html",
+            "type": "image-block",
+            "severity": "blocking",
+            "message": "图片块、图注、提示词、图片引用、数量、顺序或图片表格布局与图片保护开始时不一致",
+            "original_image_blocks": [
+              "<figure data-app-generation=\"aiImage\" data-app-size=\"wide\" data-app-fit=\"contain\" id=\"s_f001\"><template data-app-role=\"prompt\">施工流程示意</template><img alt=\"流程图1\" data-app-asset-ref=\"图片/a1.png\"><figcaption>图 1 施工流程</figcaption></figure>"
+            ],
+            "fixable": true
+          },
+          {
+            "section_id": "n-2",
+            "number": "1.2",
+            "title": "质量保证",
+            "file": "正文/n-2.html",
+            "type": "image-block",
+            "severity": "blocking",
+            "message": "图片块、图注、提示词、图片引用、数量、顺序或图片表格布局与图片保护开始时不一致",
+            "original_image_blocks": [],
+            "fixable": true
+          }
+        ]
+      },
+      "图文表格中的说明文字可改": {
+        "sections": [
+          {
+            "section_id": "n-1",
+            "number": "1.1",
+            "title": "施工组织",
+            "file": "正文/n-1.html",
+            "words": 16
+          },
+          {
+            "section_id": "n-2",
+            "number": "1.2",
+            "title": "质量保证",
+            "file": "正文/n-2.html",
+            "words": 10
+          }
+        ],
+        "issues": []
+      },
+      "图文表格的布局被改": {
+        "sections": [
+          {
+            "section_id": "n-1",
+            "number": "1.1",
+            "title": "施工组织",
+            "file": "正文/n-1.html",
+            "words": 18
+          },
+          {
+            "section_id": "n-2",
+            "number": "1.2",
+            "title": "质量保证",
+            "file": "正文/n-2.html",
+            "words": 10
+          }
+        ],
+        "issues": [
+          {
+            "section_id": "n-1",
+            "number": "1.1",
+            "title": "施工组织",
+            "file": "正文/n-1.html",
+            "type": "image-block",
+            "severity": "blocking",
+            "message": "图片块、图注、提示词、图片引用、数量、顺序或图片表格布局与图片保护开始时不一致",
+            "original_image_blocks": [
+              "<table id=\"t_layout\" data-app-preset=\"imageText\"><tbody><tr><td><figure data-app-generation=\"aiImage\" data-app-size=\"wide\" data-app-fit=\"contain\" id=\"s_f001\"><template data-app-role=\"prompt\">施工流程示意</template><img alt=\"流程图1\" data-app-asset-ref=\"图片/a1.png\"><figcaption>图 1 施工流程</figcaption></figure></td><td><p>说明文字。</p></td></tr></tbody></table>"
+            ],
+            "fixable": true
+          }
+        ]
+      },
+      "图片顺序对调": {
+        "sections": [
+          {
+            "section_id": "n-1",
+            "number": "1.1",
+            "title": "施工组织",
+            "file": "正文/n-1.html",
+            "words": 22
+          },
+          {
+            "section_id": "n-2",
+            "number": "1.2",
+            "title": "质量保证",
+            "file": "正文/n-2.html",
+            "words": 10
+          }
+        ],
+        "issues": [
+          {
+            "section_id": "n-1",
+            "number": "1.1",
+            "title": "施工组织",
+            "file": "正文/n-1.html",
+            "type": "image-block",
+            "severity": "blocking",
+            "message": "图片块、图注、提示词、图片引用、数量、顺序或图片表格布局与图片保护开始时不一致",
+            "original_image_blocks": [
+              "<figure data-app-generation=\"aiImage\" data-app-size=\"wide\" data-app-fit=\"contain\" id=\"s_f001\"><template data-app-role=\"prompt\">施工流程示意</template><img alt=\"流程图1\" data-app-asset-ref=\"图片/a1.png\"><figcaption>图 1 施工流程</figcaption></figure>",
+              "<figure data-app-generation=\"aiImage\" data-app-size=\"wide\" data-app-fit=\"contain\" id=\"s_f002\"><template data-app-role=\"prompt\">施工流程示意</template><img alt=\"流程图2\" data-app-asset-ref=\"图片/a2.png\"><figcaption>图 2 组织机构</figcaption></figure>"
+            ],
+            "fixable": true
+          }
+        ]
+      },
+      "文件被删除": {
+        "sections": [
+          {
+            "section_id": "n-1",
+            "number": "1.1",
+            "title": "施工组织",
+            "file": "正文/n-1.html",
+            "words": 0
+          },
+          {
+            "section_id": "n-2",
+            "number": "1.2",
+            "title": "质量保证",
+            "file": "正文/n-2.html",
+            "words": 10
+          }
+        ],
+        "issues": [
+          {
+            "section_id": "n-1",
+            "number": "1.1",
+            "title": "施工组织",
+            "file": "正文/n-1.html",
+            "type": "missing",
+            "severity": "blocking",
+            "message": "小节 HTML 文件不存在",
+            "fixable": false
+          }
+        ]
+      },
+      "图片与结构问题同时出现": {
+        "sections": [
+          {
+            "section_id": "n-1",
+            "number": "1.1",
+            "title": "施工组织",
+            "file": "正文/n-1.html",
+            "words": 14
+          },
+          {
+            "section_id": "n-2",
+            "number": "1.2",
+            "title": "质量保证",
+            "file": "正文/n-2.html",
+            "words": 10
+          }
+        ],
+        "issues": [
+          {
+            "section_id": "n-1",
+            "number": "1.1",
+            "title": "施工组织",
+            "file": "正文/n-1.html",
+            "type": "structure",
+            "severity": "blocking",
+            "message": "第 4 行<figure id=\"s_f001\"> 缺少合法的 data-app-size",
+            "fixable": true
+          },
+          {
+            "section_id": "n-1",
+            "number": "1.1",
+            "title": "施工组织",
+            "file": "正文/n-1.html",
+            "type": "image-block",
+            "severity": "blocking",
+            "message": "图片块、图注、提示词、图片引用、数量、顺序或图片表格布局与图片保护开始时不一致",
+            "original_image_blocks": [
+              "<figure data-app-generation=\"aiImage\" data-app-size=\"wide\" data-app-fit=\"contain\" id=\"s_f001\"><template data-app-role=\"prompt\">施工流程示意</template><img alt=\"流程图1\" data-app-asset-ref=\"图片/a1.png\"><figcaption>图 1 施工流程</figcaption></figure>"
+            ],
+            "fixable": true
+          }
+        ]
+      }
+    }
+  }
+}

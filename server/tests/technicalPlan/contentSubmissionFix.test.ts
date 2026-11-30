@@ -12,8 +12,9 @@ import type { AgentChildPromptInput, AgentChildPromptOutcome, AgentWorkspaceFile
 import { AgentToolRequestRejection } from '../../src/agent/toolRequests.ts';
 import { agentToolRegistry } from '../../src/agent/toolRegistry.ts';
 import { JobInterruptedError, JobTaskLimitError } from '../../src/jobs/definitions.ts';
+import { createContentImageProtection, imageBlocks } from '../../src/technicalPlan/contentImageProtection.ts';
 import { createContentSectionEditActivity } from '../../src/technicalPlan/contentSectionEditing.ts';
-import { CONTENT_SUBMISSION_ISSUES_FILE, STRUCTURE_RULE, type ContentSubmissionTarget } from '../../src/technicalPlan/contentSubmission.ts';
+import { CONTENT_IMAGE_BLOCK_MESSAGE, CONTENT_SUBMISSION_ISSUES_FILE, STRUCTURE_RULE, type ContentSubmissionTarget } from '../../src/technicalPlan/contentSubmission.ts';
 import {
   boundSubmissionFixResponse,
   CONTENT_SUBMISSION_FIX_COMPACT_ERROR_CHARS,
@@ -228,6 +229,59 @@ describe('复查（Web 版的差异第 2 项）', () => {
       unresolved: [{ section_id: targets[0]!.id, status: 'error', error: '子任务无法处理，请直接修复：小节 HTML 文件过大，无法读取' }],
     });
     expect(prompts).toEqual([]);
+  });
+});
+
+describe('图片保护（8.10d4，桌面版 expectedImages）', () => {
+  const targets = BASE.targets.slice(0, 1);
+  const item = { ...BASE, targets };
+  const file = targets[0]!.file;
+  const figure = (caption: string) =>
+    `<figure id="s_f001" data-app-generation="aiImage" data-app-size="wide" data-app-fit="contain"><template data-app-role="prompt">提示</template><img alt="图" data-app-asset-ref="图片/a.png"><figcaption>${caption}</figcaption></figure>`;
+  const original = `<!-- app:block -->\n<p id="s_p001">正文</p>\n<!-- app:block -->\n${figure('图 1 原图注')}`;
+  const changed = original.replace('图 1 原图注', '图 1 被改');
+  const files = { [file]: changed, '图片/a.png': 'PNG', [CONTENT_SUBMISSION_ISSUES_FILE]: JSON.stringify({ issues: [{ section_id: targets[0]!.id }] }) };
+
+  async function protectedAt(html: string) {
+    const protection = createContentImageProtection();
+    await protection.enter(new Map([[file, html]]));
+    return protection;
+  }
+
+  it('保护开始后：图片块与记录不同的小节交给子会话，要求附原始图片块；恢复后通过', async () => {
+    const { run, store, prompts } = memoryRun(files, (_input, workspace) => {
+      workspace.set(file, Buffer.from(original.replace('正文', '修改后的正文')));
+      return done();
+    });
+    const protection = await protectedAt(original);
+    expect(await execute({ run, materials: materials(item), activity: createContentSectionEditActivity(), protection })).toEqual({ total: 1, success: 1, skipped: 0, unresolved: [] });
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]!.prompt).toContain(
+      `修复程序提交校验发现的以下问题，只改与问题相关的内容：\n${formatSectionIssues([{ message: CONTENT_IMAGE_BLOCK_MESSAGE, original_image_blocks: imageBlocks(original) }])}`,
+    );
+    expect(store.get(file)!.toString()).toContain('修改后的正文');
+  });
+
+  it('子会话结束后同样按保护开始时的记录复查：没有恢复时为未成功项', async () => {
+    const { run } = memoryRun(files, (_input, workspace) => {
+      workspace.set(file, Buffer.from(changed.replace('图 1 被改', '图 1 又改')));
+      return done();
+    });
+    const result = await execute({ run, materials: materials(item), activity: createContentSectionEditActivity(), protection: await protectedAt(original) });
+    expect(result).toMatchObject({ total: 1, success: 0, skipped: 0, unresolved: [{ section_id: targets[0]!.id, status: 'error', error: CONTENT_IMAGE_BLOCK_MESSAGE }] });
+  });
+
+  it('未进入保护（或不给出保护）时不比对图片块：已没有问题的小节跳过', async () => {
+    for (const protection of [undefined, createContentImageProtection()]) {
+      const { run, prompts } = memoryRun(files);
+      expect(await execute({ run, materials: materials(item), activity: createContentSectionEditActivity(), ...(protection ? { protection } : {}) })).toEqual({
+        total: 1,
+        success: 0,
+        skipped: 1,
+        unresolved: [],
+      });
+      expect(prompts).toEqual([]);
+    }
   });
 });
 

@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest';
 import type { AgentWorkspaceFile } from '../../src/agent/execution.ts';
 import { AGENT_READ_TOTAL_MAX_BYTES } from '../../src/agent/execution.ts';
 import { AgentToolRequestRejection } from '../../src/agent/toolRequests.ts';
-import { createContentImageProtection, parseContentImageProtectionState } from '../../src/technicalPlan/contentImageProtection.ts';
+import { captureContentImageRecords, createContentImageProtection, parseContentImageProtectionState } from '../../src/technicalPlan/contentImageProtection.ts';
 import { createGenerateSectionsExecutor, GENERATE_SECTIONS_TOOL } from '../../src/technicalPlan/contentSectionGeneration.ts';
 import type { ContentSubmissionTarget } from '../../src/technicalPlan/contentSubmission.ts';
 import {
@@ -105,6 +105,11 @@ describe('check-word-count 与桌面版逐个相同', () => {
     const listFile = run.store.get(CONTENT_WORD_COUNT_FILE);
     expect(listFile === undefined ? null : listFile.toString('utf8')).toBe(expected.list_file);
     expect(protection.active).toBe(expected.protection);
+    // 进入保护时按各目标小节当时的文件记录图片结构与原始图片块（8.10d4）。
+    for (const target of item.targets) {
+      const record = expected.protection ? captureContentImageRecords(new Map([[target.file, item.files[target.file]!]]))[target.file] : null;
+      expect(protection.recorded(target.file)).toEqual(record);
+    }
   });
 
   it('覆盖了各种情形（进入保护、未就绪、各类问题）', () => {
@@ -203,19 +208,19 @@ describe('图片保护', () => {
     const run = memoryRun({});
     const ai = { chat: async () => { throw new Error('不应调用模型'); } };
     const executor = createGenerateSectionsExecutor({ run, ai: ai as never, model: { provider: 'deepseek', model: 'deepseek-chat' } as never, materials: MATERIALS, protection });
-    protection.enter();
+    await protection.enter(new Map());
     await expect(executor.execute({ requestId: 'r', args: {}, signal: new AbortController().signal })).rejects.toEqual(
       new AgentToolRequestRejection(`正文编辑期间不能调用 ${GENERATE_SECTIONS_TOOL}，请只调整文字并保留图片。`),
     );
     expect(run.reads).toEqual([]);
   });
 
-  it('状态随 checkpoint 保存，续跑时传回；不合法的状态是程序错误', () => {
+  it('状态随 checkpoint 保存，续跑时传回；不合法的状态是程序错误', async () => {
     const protection = createContentImageProtection();
     expect(protection.state()).toEqual({ active: false });
     expect(() => protection.assertToolAllowed('x')).not.toThrow();
-    protection.enter();
-    protection.enter();
+    await protection.enter(new Map());
+    await protection.enter(new Map());
     expect(protection.state()).toEqual({ active: true });
     expect(createContentImageProtection(protection.state()).active).toBe(true);
     expect(parseContentImageProtectionState(null)).toEqual({ active: false });

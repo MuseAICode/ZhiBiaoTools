@@ -14,6 +14,9 @@
 //   运行进度中的字数），全文重新生成时即替换旧正文；
 // - 可续跑：每条提示词之后保存检查点（任务状态中的 writing：本轮目标、交接方式、generate-sections 的计数、图片保护的状态），暂停或 worker
 //   失联后续接会话，写作要求已发出时只发“继续之前的任务”；
+// - 图片保护（8.10d4）：check-word-count 进入保护时记录各目标小节的图片结构与原始图片块，写进 程序记录/图片保护记录.json 并登记为受保护
+//   文件（原件在 worker 的内存中，登记随检查点保存）；提交校验与 fix-submission-issues 的复查在保护开始后比对图片块。续跑后记录的原件
+//   不可用时按当前文件补建（桌面版“旧任务缺少记录时按当前文件补建”）；
 // - 配图（8.10c3c1 用户决定）：配图工具（8.10d）接入之前，写作材料与提示词按“无图”给出（编排中的配图标记保留），小节中出现 img 时
 //   按阻塞问题交回 Agent 删除；8.10d 接入时去掉。
 //
@@ -24,7 +27,17 @@ import { jobModelUnavailableError } from '../agent/modelRejections.ts';
 import { AppError } from '../errors.ts';
 import { resolveJobModel } from '../jobs/chat.ts';
 import { JobError, JobInterruptedError, JobStorageQuotaError, type JobContext } from '../jobs/definitions.ts';
-import { createContentImageProtection, parseContentImageProtectionState, type ContentImageProtectionState } from './contentImageProtection.ts';
+import {
+  captureContentImageRecords,
+  createContentImageProtection,
+  CONTENT_IMAGE_RECORD_FILE,
+  parseContentImageProtectionState,
+  parseContentImageRecords,
+  serializeContentImageRecords,
+  type ContentImageProtection,
+  type ContentImageProtectionState,
+  type ContentImageRecords,
+} from './contentImageProtection.ts';
 import { CONTENT_PLANNING_STAGE, type ContentWordControl, type LeafContext, type StoredContentPlan } from './contentPlanning.ts';
 import { createContentSectionEditActivity } from './contentSectionEditing.ts';
 import { createGenerateSectionsExecutor, GENERATE_SECTIONS_TOOL, parseGenerateSectionsState, type GenerateSectionsState } from './contentSectionGeneration.ts';
@@ -65,6 +78,8 @@ export const CONTINUE_PROMPT = '继续之前的任务';
 export const CONTENT_WRITING_INPUT_GROUP = 'content-writing-inputs';
 /** 本轮目标之外、工作区中已有的小节正文（与桌面版 BASELINE_GROUPS.sections 相同）。 */
 export const CONTENT_SECTIONS_GROUP = 'content-sections';
+/** 图片保护记录的受保护文件分组（8.10d4）。 */
+export const CONTENT_IMAGE_RECORD_GROUP = 'content-image-record';
 /** 写作阶段的序号（基础编排为 0）。 */
 export const CONTENT_WRITING_STAGE_INDEX = 1;
 /** 结果清单至多读这么多字节。 */
@@ -96,6 +111,8 @@ export const CONTENT_TASK_ARTIFACT_FILES: readonly string[] = Object.freeze([
   CONTENT_WORD_COUNT_FILE,
   '程序清单/一致性修复结果.json',
   CONTENT_SUBMISSION_ISSUES_FILE,
+  // Web 版另加：上一轮的图片保护记录（桌面版存在工作区外的任务目录，8.10d4）。
+  CONTENT_IMAGE_RECORD_FILE,
 ]);
 /** 配图工具（8.10d）接入之前的处理（8.10c3c1 用户决定）。 */
 export const CONTENT_IMAGES_UNAVAILABLE_LOG = '配图功能尚未开放，本次正文按无图生成（编排中的配图标记保留）。';
@@ -272,7 +289,10 @@ export async function runContentWritingStage(input: ContentWritingStageInput): P
   } catch (error) {
     throw jobModelUnavailableError(error) ?? error;
   }
-  const protection = createContentImageProtection(writing.protection);
+  const protection = createContentImageProtection(writing.protection, {
+    records: await loadImageRecords(run, writing.protection.active, submissionTargets, context.signal),
+    persist: (content) => writeImageRecord(run, content, context.signal),
+  });
   const activity = createContentSectionEditActivity();
   const savedIds = new Set<string>();
   const generator = createGenerateSectionsExecutor({
@@ -316,11 +336,11 @@ export async function runContentWritingStage(input: ContentWritingStageInput): P
     longTools: {
       [GENERATE_SECTIONS_TOOL]: generator.execute,
       [CHECK_WORD_COUNT_TOOL]: createCheckWordCountExecutor({ run, targets: submissionTargets, wordControl: materials.decisions.word_control, protection }),
-      [SUBMISSION_FIX_TOOL]: createSubmissionFixExecutor({ run, materials, activity }),
+      [SUBMISSION_FIX_TOOL]: createSubmissionFixExecutor({ run, materials, activity, protection }),
     },
     checkpointAfterPrompt: () => ({ ...input.taskState, writing: current() }),
     validate: async () => {
-      const inspected = await inspectWriting(run, submissionTargets);
+      const inspected = await inspectWriting(run, submissionTargets, protection);
       checked.last = inspected;
       return contentSubmissionReport({ sections: inspected.sections, issues: inspected.issues });
     },
@@ -359,17 +379,57 @@ export async function runContentWritingStage(input: ContentWritingStageInput): P
   await run.checkpoint({ ...input.taskState, writing: { ...current(), saved: true } }, 85);
 }
 
-/** 读取结果清单与各目标小节并检查（提交校验；无图时另检查 img）。 */
+/** 读取结果清单与各目标小节并检查（提交校验；保护开始后比对图片块；无图时另检查 img）。 */
 async function inspectWriting(
   run: Pick<AgentRun, 'readFiles'>,
   targets: readonly ContentSubmissionTarget[],
+  protection: Pick<ContentImageProtection, 'recorded'>,
 ): Promise<{ sections: readonly ContentSectionSummary[]; issues: readonly ContentSubmissionIssue[]; files: ReadonlyMap<string, ContentSubmissionFile> }> {
   const manifest = (await run.readFiles([CONTENT_RESULT_FILE], { maxFileBytes: CONTENT_RESULT_READ_MAX_BYTES, maxTotalBytes: CONTENT_RESULT_READ_MAX_BYTES })).get(CONTENT_RESULT_FILE);
   const { files, existingImages } = await readContentSectionFiles(run, targets);
   const all = new Map<string, ContentSubmissionFile>(files);
   if (manifest) all.set(CONTENT_RESULT_FILE, manifest);
-  const inspection = inspectContentSubmission({ targets, files: all, existingImages });
+  const inspection = inspectContentSubmission({ targets, files: all, existingImages, recordedImages: (file) => protection.recorded(file) });
   return { sections: inspection.sections, issues: [...inspection.issues, ...contentNoImageIssues(targets, all)], files: all };
+}
+
+/** 图片保护记录写进工作区并登记为受保护文件（整组替换）。 */
+async function writeImageRecord(run: AgentRun, content: Buffer, signal: AbortSignal): Promise<void> {
+  await run.baseline.write(run.sandbox, CONTENT_IMAGE_RECORD_GROUP, [{ path: CONTENT_IMAGE_RECORD_FILE, data: content }], { replace: true, signal });
+}
+
+/**
+ * 续跑时的图片保护记录：未进入保护时为 null（记录的登记与保护状态随同一个检查点保存，未进入时没有登记）；已进入时取登记的原件，原件
+ * 不可用（续跑前被 Agent 改动）时按各目标小节当前的文件补建并重新登记（不存在或过大的小节略去；补建的记录超过上限时只保存在内存中）。
+ */
+async function loadImageRecords(
+  run: AgentRun,
+  active: boolean,
+  targets: readonly ContentSubmissionTarget[],
+  signal: AbortSignal,
+): Promise<ContentImageRecords | null> {
+  if (!active) return null;
+  const original = run.baseline.original(CONTENT_IMAGE_RECORD_FILE);
+  if (original) {
+    try {
+      return parseContentImageRecords(original);
+    } catch (error) {
+      if (error instanceof SyntaxError || error instanceof TypeError) throw invalidCheckpoint();
+      throw error;
+    }
+  }
+  const { files } = await readContentSectionFiles(run, targets);
+  const sections = new Map(
+    targets.flatMap((target) => {
+      const data = files.get(target.file)?.data;
+      return data ? [[target.file, data.toString('utf8')] as const] : [];
+    }),
+  );
+  const records = captureContentImageRecords(sections);
+  const content = serializeContentImageRecords(records);
+  if (content) await writeImageRecord(run, content, signal);
+  else run.baseline.release(CONTENT_IMAGE_RECORD_GROUP, [CONTENT_IMAGE_RECORD_FILE]);
+  return records;
 }
 
 /**

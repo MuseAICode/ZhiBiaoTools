@@ -167,7 +167,8 @@ export function createCheckWordCountExecutor(options: CheckWordCountOptions): Ag
       for (const [index, { issues }] of inspections.entries()) {
         if (issues.length) throw new AgentToolRequestRejection(`${targets[index]!.file}：${issues.map((issue) => issue.message).join('；')}`);
       }
-      protection.enter();
+      // 记录各节当时的图片结构与原始图片块（8.10d4）：没有问题的小节都已读到内容。
+      await protection.enter(new Map(targets.map((target) => [target.file, files.get(target.file)!.data!.toString('utf8')])));
     }
     const { file, result } = contentWordCountReport(words);
     await run.writeFiles([{ path: file.path, data: Buffer.from(file.content, 'utf8') }]);

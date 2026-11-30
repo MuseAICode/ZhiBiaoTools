@@ -103,6 +103,7 @@ vi.mock('../../src/agent/continuation.ts', async (importOriginal) => {
 const { createTechnicalPlanJobs, CONTENT_GENERATION_JOB_TYPE } = await import('../../src/technicalPlan/jobs.ts');
 const { CONTENT_PLANNING_JSON_SCHEMA, validateContentPlanningOutput } = await import('../../src/technicalPlan/contentPlanning.ts');
 const writingStage = await import('../../src/technicalPlan/contentWritingStage.ts');
+const imageProtectionModule = await import('../../src/technicalPlan/contentImageProtection.ts');
 const writingModule = await import('../../src/technicalPlan/contentWriting.ts');
 
 // 桌面版依赖 client/ 的 ajv、cheerio 等（CI 的 server 任务不安装 client/ 的依赖）：ajv 换成 server/ 中同一版本（8.20.0）的，只在基础编排之后
@@ -389,6 +390,8 @@ function fakeAgent(
     writing?: 'stop' | 'validate';
     /** 写作阶段提交之前 Agent 写出的文件。 */
     writingFiles?: Record<string, string>;
+    /** 续跑时仍可用的受保护文件的原件（baseline.original）。 */
+    originals?: Record<string, string>;
   } = {},
 ): { agent: JobAgent; record: FakeRun } {
   const workspace = new Map(Object.entries(options.files ?? {}));
@@ -406,6 +409,7 @@ function fakeAgent(
     workspace,
   };
   const resumed = options.resumed ?? false;
+  const originals = new Map(Object.entries(options.originals ?? {}).map(([path, content]) => [path, Buffer.from(content, 'utf8')]));
   const run = {
     sandbox: { id: 'sandbox-1' },
     resumed,
@@ -421,7 +425,9 @@ function fakeAgent(
         record.written.push({ group, files: files.map((file) => ({ path: file.path, content: file.data.toString('utf8') })), options: writeOptions });
         // 编排的结果文件预置为空：工作区中保留 Agent 写出的结果（用例直接给出）。
         for (const file of files) if (group !== 'content-planning-output') workspace.set(file.path, file.data.toString('utf8'));
+        for (const file of files) originals.set(file.path, Buffer.from(file.data));
       },
+      original: (path: string) => originals.get(path) ?? null,
       release(group: string, paths: readonly string[]) {
         record.released.push({ group, paths: [...paths] });
         return [...paths];
@@ -984,6 +990,11 @@ describe('正文写作阶段（8.10c3c1）', () => {
   });
   const writingStageOf = (record: FakeRun) => record.stages.find((stage) => stage.stage === 'generating')!;
   const INITIAL_WRITING = { generate: { attempts: {}, warmups: 0 }, protection: { active: false } };
+  /** 各节按 sectionHtml 写出时的图片保护记录文件（8.10d4）。 */
+  const imageRecordFile = (ids: readonly string[], html: (index: number) => string = (index) => sectionHtml(index + 1)) =>
+    imageProtectionModule
+      .serializeContentImageRecords(imageProtectionModule.captureContentImageRecords(new Map(ids.map((id, index) => [contentSectionFile(id), html(index)]))))!
+      .toString('utf8');
 
   it('编排交接：材料按已保存的编排由服务端生成（配图开放之前按无图）并登记保护，提示词带编排交接，三个长时工具、Schema、运行进度与检查点', async () => {
     const { agent, record } = fakeAgent({ output: planningOutput(AI_LEAVES) });
@@ -1100,7 +1111,9 @@ describe('正文写作阶段（8.10c3c1）', () => {
   it('续跑（写作要求已发出）：只发“继续之前的任务”，不重新准备；generate-sections 的计数与图片保护沿用 checkpoint；原件不可用时重新放入材料', async () => {
     const writing = { targetIds: [LEAF(1), LEAF(2)], planningHandoff: true, localRegeneration: false, generate: { attempts: { [LEAF(1)]: 2 }, warmups: 1 }, protection: { active: true } };
     const checkpoint = { agent: {}, task: { signature: 'sig-1', planningTargetIds: [], planned: true, targetIds: [LEAF(1), LEAF(2)], writing } };
-    const { agent, record } = fakeAgent({ resumed: true, promptedStage: 'generating', writing: 'validate', writingFiles: writtenFiles([LEAF(1)]) });
+    // 图片保护的记录（8.10d4）：登记的原件可用时直接使用，不重新登记。
+    const originals = { [imageProtectionModule.CONTENT_IMAGE_RECORD_FILE]: imageRecordFile([LEAF(1), LEAF(2)]) };
+    const { agent, record } = fakeAgent({ resumed: true, promptedStage: 'generating', writing: 'validate', writingFiles: writtenFiles([LEAF(1)]), originals });
     const server = await runServer(agent, { checkpoint });
     expect(server.error).toMatchObject({ code: 'AGENT_SUBMISSION_FAILED' });
     const stage = writingStageOf(record);
@@ -1112,13 +1125,65 @@ describe('正文写作阶段（8.10c3c1）', () => {
     // 保护已进入：修复说明不再建议重新生成。
     expect(record.repairs[0]).not.toContain('regenerate');
     expect(server.logs.some((line) => line.startsWith('正文 Agent 开始写作'))).toBe(false);
-    const again = fakeAgent({ resumed: true, promptedStage: 'generating', unavailable: ['正文编排决策.json'] });
+    const again = fakeAgent({ resumed: true, promptedStage: 'generating', unavailable: ['正文编排决策.json'], originals });
     await runServer(again.agent, { checkpoint });
     expect(again.record.written.map((item) => item.group)).toEqual(['content-writing-inputs']);
     // 写作要求还没有发出：按记下的交接方式发完整的要求。
-    const fresh = fakeAgent({ resumed: true });
+    const fresh = fakeAgent({ resumed: true, originals });
     await runServer(fresh.agent, { checkpoint });
     expect(writingStageOf(fresh.record).prompt).toContain('基础编排已由程序处理并保存');
+  });
+
+  describe('图片保护的图片块（8.10d4）', () => {
+    const FIGURE = '<!-- app:block -->\n<figure id="s_f001" data-app-generation="aiImage" data-app-size="wide" data-app-fit="contain"><template data-app-role="prompt">提示</template><img alt="图" data-app-asset-ref="图片/a.png"><figcaption>图 1</figcaption></figure>';
+    const writing = { targetIds: [LEAF(1), LEAF(2)], planningHandoff: true, localRegeneration: false, generate: { attempts: {}, warmups: 0 }, protection: { active: true } };
+    const checkpoint = { agent: {}, task: { signature: 'sig-1', planningTargetIds: [], planned: true, targetIds: [LEAF(1), LEAF(2)], writing } };
+    const recordWrites = (record: FakeRun) => record.written.filter((item) => item.group === writingStage.CONTENT_IMAGE_RECORD_GROUP);
+
+    it('保护开始后提交校验比对图片块：与记录不同的小节为阻塞问题，问题清单附原始图片块', async () => {
+      // 保护开始时第 1 节有一张图，之后被删掉。
+      const originals = { [imageProtectionModule.CONTENT_IMAGE_RECORD_FILE]: imageRecordFile([LEAF(1), LEAF(2)], (index) => (index === 0 ? `${sectionHtml(1)}\n${FIGURE}` : sectionHtml(2))) };
+      const { agent, record } = fakeAgent({ resumed: true, promptedStage: 'generating', writing: 'validate', writingFiles: writtenFiles([LEAF(1), LEAF(2)]), originals });
+      const server = await runServer(agent, { checkpoint });
+      expect(server.error).toMatchObject({ code: 'AGENT_SUBMISSION_FAILED' });
+      expect(recordWrites(record)).toEqual([]);
+      expect(record.reports[0]!.issues.map((issue) => issue.message)).toEqual([(await import('../../src/technicalPlan/contentSubmission.ts')).CONTENT_IMAGE_BLOCK_MESSAGE]);
+      const listed = JSON.parse(record.files.find((file) => file.path === '程序清单/提交校验问题.json')!.content).issues;
+      expect(listed).toEqual([expect.objectContaining({ section_id: LEAF(1), type: 'image-block', original_image_blocks: imageProtectionModule.imageBlocks(FIGURE) })]);
+    });
+
+    it('续跑后记录的原件不可用：按当前文件补建并重新登记，之后按补建的记录比对', async () => {
+      const files = writtenFiles([LEAF(1), LEAF(2)]);
+      const { agent, record } = fakeAgent({ resumed: true, promptedStage: 'generating', files, writing: 'validate', writingFiles: files });
+      await runServer(agent, { checkpoint });
+      expect(recordWrites(record)).toEqual([
+        { group: writingStage.CONTENT_IMAGE_RECORD_GROUP, files: [{ path: imageProtectionModule.CONTENT_IMAGE_RECORD_FILE, content: imageRecordFile([LEAF(1), LEAF(2)]) }], options: expect.objectContaining({ replace: true }) },
+      ]);
+      expect(record.reports[0]!.issues).toEqual([]);
+    });
+
+    it('未进入保护时不读取、不登记记录，提交校验不比对图片块', async () => {
+      const inactive = { ...checkpoint, task: { ...checkpoint.task, writing: { ...writing, protection: { active: false } } } };
+      const { agent, record } = fakeAgent({ resumed: true, promptedStage: 'generating', writing: 'validate', writingFiles: writtenFiles([LEAF(1), LEAF(2)]) });
+      await runServer(agent, { checkpoint: inactive });
+      expect(recordWrites(record)).toEqual([]);
+      expect(record.reports[0]!.issues).toEqual([]);
+    });
+
+    it('check-word-count 进入保护时把记录写进工作区并登记为受保护文件；保护状态随检查点保存', async () => {
+      const inactive = { ...checkpoint, task: { ...checkpoint.task, writing: { ...writing, protection: { active: false } } } };
+      const files = writtenFiles([LEAF(1), LEAF(2)]);
+      const { agent, record } = fakeAgent({ resumed: true, promptedStage: 'generating', files, writing: 'validate', writingFiles: files });
+      await runServer(agent, { checkpoint: inactive });
+      const stage = writingStageOf(record);
+      await stage.longTools!['check-word-count']!({ requestId: 'r', args: {}, signal: new AbortController().signal });
+      expect(recordWrites(record)).toEqual([
+        { group: writingStage.CONTENT_IMAGE_RECORD_GROUP, files: [{ path: imageProtectionModule.CONTENT_IMAGE_RECORD_FILE, content: imageRecordFile([LEAF(1), LEAF(2)]) }], options: expect.objectContaining({ replace: true }) },
+      ]);
+      expect((stage.checkpointAfterPrompt!() as any).writing.protection).toEqual({ active: true });
+      // 新一轮清空任务文件时一并删除上一轮的记录。
+      expect(writingStage.CONTENT_TASK_ARTIFACT_FILES).toContain(imageProtectionModule.CONTENT_IMAGE_RECORD_FILE);
+    });
   });
 
   it('接着上一次正文生成的会话、编排全部复用：局部生成（清空任务文件与程序清单，已有的其他小节登记为受保护文件），提示词带局部生成的前缀', async () => {
