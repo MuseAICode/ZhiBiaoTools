@@ -34,6 +34,7 @@ import {
   GENERATE_SECTION_IMAGES_TOOL_OPTIONS,
   GENERATED_IMAGE_UNAVAILABLE_MESSAGE,
   IMAGE_MODEL_NOT_CONFIGURED_MESSAGE,
+  IMAGE_PLATFORM_CONFIG_REASONS,
   parseGenerateSectionImagesState,
   type GenerateSectionImagesOptions,
 } from '../../src/technicalPlan/contentSectionImageGeneration.ts';
@@ -349,19 +350,51 @@ describe('执行函数：成功', () => {
 });
 
 describe('执行函数：失败', () => {
-  it('生图模型没有选择、所选生图模型不可用：AI 项逐项失败、不暂停；其他项照常', async () => {
+  it('没有默认生图模型、生图模型或服务不可用：AI 项逐项失败、不暂停，其他项照常；每批在任务日志中写明是平台配置原因（#137）', async () => {
     const { services } = fakeServices();
-    const files = { '正文/n-1.html': [FIGURE('a1', 'aiImage'), FIGURE('h1', 'htmlImage')].join('\n'), [TASK]: task([AI('n-1/a1'), HTML('n-1/h1')]) };
-    const none = setup(files, fakeAi().ai, services, { imageModel: null });
+    const files = { '正文/n-1.html': [FIGURE('a1', 'aiImage'), FIGURE('a2', 'aiImage'), FIGURE('h1', 'htmlImage')].join('\n'), [TASK]: task([AI('n-1/a1'), AI('n-1/a2'), HTML('n-1/h1')]) };
+    const logged = () => {
+      const entries: { message: string; data?: Record<string, unknown> }[] = [];
+      return { entries, log: (message: string, data?: Record<string, unknown>) => void entries.push({ message, ...(data ? { data } : {}) }) };
+    };
+    const noneLog = logged();
+    const none = setup(files, fakeAi().ai, services, { imageModel: null, log: noneLog.log });
     const result = (await none.execute()) as { applied: number; unresolved: { image_id: string; error: string }[] };
     expect(result.applied).toBe(1);
-    expect(result.unresolved).toEqual([expect.objectContaining({ image_id: 'n-1/a1', status: 'error', stage: 'generate', error: IMAGE_MODEL_NOT_CONFIGURED_MESSAGE })]);
-    // 执行者没有提供生图（只用于文本调用的替身）：同样逐项失败。
-    const noImages = setup(files, fakeAi({ noImages: true }).ai, services);
-    expect(((await noImages.execute()) as { unresolved: { error: string }[] }).unresolved.map((item) => item.error)).toEqual(['生图服务暂不可用，请稍后再试']);
-    // 网关拒绝所选的生图模型（已停用等）：该项失败，说明是网关的固定文字。
-    const disabled = setup(files, fakeAi({ image: () => new JobError('AI_MODEL_DISABLED', '所选模型已停用') }).ai, services);
-    expect(((await disabled.execute()) as { unresolved: { error: string }[] }).unresolved.map((item) => item.error)).toEqual(['所选模型已停用']);
+    expect(result.unresolved).toEqual([
+      expect.objectContaining({ image_id: 'n-1/a1', status: 'error', stage: 'generate', error: IMAGE_MODEL_NOT_CONFIGURED_MESSAGE }),
+      expect.objectContaining({ image_id: 'n-1/a2', status: 'error', stage: 'generate', error: IMAGE_MODEL_NOT_CONFIGURED_MESSAGE }),
+    ]);
+    // 一批一条，写明张数与平台配置原因，不含提示词。
+    expect(noneLog.entries).toEqual([
+      {
+        message: `AI 配图有 2 张未能生成：${IMAGE_PLATFORM_CONFIG_REASONS.image_model_not_configured}。这是平台配置原因，不是本任务的问题，已交回 Agent 处理（可改用其他已开启的配图方式）；请联系平台管理员配置可用的生图模型。`,
+        data: { failedImages: 2, reasons: ['image_model_not_configured'] },
+      },
+    ]);
+    expect(noneLog.entries[0]!.message).not.toContain('现场');
+    // 执行者没有提供生图：同样逐项失败，原因为生图服务。
+    const noImagesLog = logged();
+    const noImages = setup(files, fakeAi({ noImages: true }).ai, services, { log: noImagesLog.log });
+    expect(((await noImages.execute()) as { unresolved: { error: string }[] }).unresolved.map((item) => item.error)).toEqual(['生图服务暂不可用，请稍后再试', '生图服务暂不可用，请稍后再试']);
+    expect(noImagesLog.entries.map((entry) => entry.data)).toEqual([{ failedImages: 2, reasons: ['image_service_unavailable'] }]);
+    // 网关拒绝生图模型（已停用 / 生图凭据未配置）：该项失败，说明是网关的固定文字。
+    let call = 0;
+    const disabledLog = logged();
+    const disabled = setup(
+      files,
+      fakeAi({ image: () => (call++ === 0 ? new JobError('AI_MODEL_DISABLED', '所选模型已停用') : new JobError('AI_PROVIDER_NOT_CONFIGURED', '模型服务未配置')) }).ai,
+      services,
+      { log: disabledLog.log },
+    );
+    expect(((await disabled.execute()) as { unresolved: { error: string }[] }).unresolved.map((item) => item.error)).toEqual(['所选模型已停用', '模型服务未配置']);
+    expect(disabledLog.entries.map((entry) => entry.data)).toEqual([{ failedImages: 2, reasons: ['image_model_unavailable', 'image_service_unavailable'] }]);
+    expect(disabledLog.entries[0]!.message).toContain(`${IMAGE_PLATFORM_CONFIG_REASONS.image_model_unavailable}；${IMAGE_PLATFORM_CONFIG_REASONS.image_service_unavailable}`);
+    // 其他原因的失败（服务商失败、请求不合法）不写这条日志。
+    const otherLog = logged();
+    const other = setup(files, fakeAi({ image: () => new JobError('AI_UPSTREAM_ERROR', '生图服务调用失败，本次调用不收费') }).ai, services, { log: otherLog.log });
+    await other.execute();
+    expect(otherLog.entries).toEqual([]);
   });
 
   it('文本模型没有选择或不可用：暂停（JobModelUnavailableError），不写入工作区', async () => {
