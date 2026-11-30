@@ -485,13 +485,14 @@ export interface SectionImageBatch {
 
 /**
  * 一批开始前（与桌面版 runImageBatch 的开头、readImageReferences、completedImage 相同）：image_id 不能重复；按最新正文确认各图位置，
- * 小节读取失败时其中各项按该说明失败。
+ * 小节读取失败时其中各项按该说明失败。tooLarge 为超过读取上限、没有读出内容的正文路径（8.10d3a，说明见 oversizedSectionFileMessage）。
  */
 export function planSectionImageBatch(
   jobs: readonly SectionImageJob[],
   targets: ReadonlyMap<string, ContentImageSection>,
   files: ReadonlyMap<string, string | null>,
   existingFiles: ReadonlySet<string>,
+  tooLarge: ReadonlySet<string> = new Set(),
 ): SectionImageBatch {
   if (new Set(jobs.map((job) => job.image_id)).size !== jobs.length) throw new ContentImageError('同一任务文件中图片的 image_id 不能重复');
   const references = new Map<string, SectionImage>();
@@ -501,7 +502,7 @@ export function planSectionImageBatch(
     try {
       const target = targets.get(id);
       if (!target) throw new ContentImageError('图片不属于本次目标小节，请使用清单中的 image_id');
-      for (const image of readSectionImages(target, files.get(target.file) ?? null, existingFiles).images) references.set(image.image_id, image);
+      for (const image of readTargetImages(target, files, existingFiles, tooLarge).images) references.set(image.image_id, image);
     } catch (error) {
       errors.set(id, (error as Error).message);
     }

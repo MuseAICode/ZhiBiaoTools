@@ -9,7 +9,9 @@
 // - check-word-count（8.10c3b1）：名称、标签与说明和桌面版 contentGenerationWordTools.cjs 相同，长时调用的处理与 generate-sections 相同；
 // - fix-submission-issues（8.10c3b3）：名称、标签与说明和桌面版 contentGenerationEditTools.cjs 相同，长时调用的处理与 generate-sections 相同；
 // - list-section-images、apply-section-images（8.10d2）：名称、标签与说明和桌面版 contentGenerationImageTools.cjs 及 worker 一侧
-//   （sectionImageToolDescriptions）相同，清单与任务文件的路径相同，长时调用的处理与 generate-sections 相同。
+//   （sectionImageToolDescriptions）相同，清单与任务文件的路径相同，长时调用的处理与 generate-sections 相同；
+// - render-html-image、render-mermaid-image（8.10d3a）：名称、标签与说明和桌面版及 worker 一侧相同（HTML 配图版式优化开启与关闭），
+//   任务文件的路径相同；有未成功或未回填的项时为错误结果（isError，与桌面版相同）。
 // 真实的 Pi 经真实路由调用桩的流程见 tests/agent/piBusinessTools.test.ts。
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
@@ -27,10 +29,11 @@ import { generateSectionsTool } from '../../src/technicalPlan/contentSectionGene
 import { checkWordCountTool } from '../../src/technicalPlan/contentWordCount.ts';
 import { submissionFixTool } from '../../src/technicalPlan/contentSubmissionFix.ts';
 import { applySectionImagesTool, listSectionImagesTool } from '../../src/technicalPlan/contentSectionImageTools.ts';
+import { renderHtmlImageTool, renderMermaidImageTool } from '../../src/technicalPlan/contentSectionImageRender.ts';
 import { CONTENT_IMAGES_LIST_FILE as SERVER_IMAGES_LIST_FILE, SECTION_IMAGE_TOOL_LABELS, sectionImageToolDescriptions } from '../../src/technicalPlan/contentSectionImages.ts';
 import { CONTENT_SUBMISSION_ISSUES_FILE as SERVER_ISSUES_FILE } from '../../src/technicalPlan/contentSubmission.ts';
 import { CONTENT_SECTIONS_TASK_FILE as SERVER_TASK_FILE } from '../../src/technicalPlan/contentSectionWriting.ts';
-import { CONTENT_WRITING_KNOWLEDGE_INDEX_FILE } from '../../src/technicalPlan/contentWriting.ts';
+import { CONTENT_WRITING_KNOWLEDGE_INDEX_FILE, taskFilePath } from '../../src/technicalPlan/contentWriting.ts';
 import { BUSINESS_TOOLS } from '../../sandbox/agent/protocol.mjs';
 import {
   callBusinessTool,
@@ -104,14 +107,14 @@ function workspace(files: Record<string, string>): string {
 describe('桩的定义', () => {
   it('参数 schema 与 worker 登记的相同；面向模型的名字：request-termination 为 report-failure', () => {
     const stubs = createBusinessToolStubs({ Type, names: [...BUSINESS_TOOLS], call: noop, end: () => {} });
-    const server = { 'ask-user': askUserTool, 'report-failure': reportFailureTool, 'request-termination': requestTerminationTool, 'generate-sections': generateSectionsTool, 'check-word-count': checkWordCountTool, 'fix-submission-issues': submissionFixTool, 'list-section-images': listSectionImagesTool, 'apply-section-images': applySectionImagesTool } as const;
+    const server = { 'ask-user': askUserTool, 'report-failure': reportFailureTool, 'request-termination': requestTerminationTool, 'generate-sections': generateSectionsTool, 'check-word-count': checkWordCountTool, 'fix-submission-issues': submissionFixTool, 'list-section-images': listSectionImagesTool, 'apply-section-images': applySectionImagesTool, 'render-html-image': renderHtmlImageTool, 'render-mermaid-image': renderMermaidImageTool } as const;
     BUSINESS_TOOLS.forEach((name, index) => {
       expect(constraints(stubs[index]!.parameters)).toEqual(constraints(server[name].argumentsSchema));
       expect(stubs[index]!.name).toBe(modelToolName(name));
       // 生产登记中有同名的工具。
       expect(agentToolRegistry.get(name)).toBeDefined();
     });
-    expect(stubs.map((stub) => stub.name)).toEqual(['ask-user', 'report-failure', 'report-failure', 'generate-sections', 'check-word-count', 'fix-submission-issues', 'list-section-images', 'apply-section-images']);
+    expect(stubs.map((stub) => stub.name)).toEqual(['ask-user', 'report-failure', 'report-failure', 'generate-sections', 'check-word-count', 'fix-submission-issues', 'list-section-images', 'apply-section-images', 'render-html-image', 'render-mermaid-image']);
     expect(stubs[2]!.label).toBe('请求终止任务');
     // 问题按纯文本显示（#84）：提示中不要求 Markdown。
     expect(stubs[0]!.promptGuidelines!.join('\n')).toContain('不要使用 Markdown');
@@ -178,6 +181,29 @@ describe('桩的定义', () => {
       }
     }
     expect(SANDBOX_IMAGES_LIST_FILE).toBe(SERVER_IMAGES_LIST_FILE);
+  });
+
+  it('render-html-image、render-mermaid-image：名称、标签与说明与桌面版及 worker 一侧相同（HTML 配图版式优化开启与关闭），任务文件路径相同', () => {
+    const dir = workspace({});
+    for (const htmlImageOptimization of [false, true]) {
+      const stubs = createBusinessToolStubs({ Type, names: ['render-html-image', 'render-mermaid-image'], call: noop, end: () => {}, workspaceDir: dir, htmlImageOptimization });
+      const tools = desktopAgent.createContentGenerationTools({ generationOptions: { htmlImageOptimization } }, { Type: desktopStub, workspaceDir: dir, setActiveTools: () => {}, baseline: null });
+      for (const stub of stubs) {
+        const desktop = tools.find((tool) => tool.name === stub.name)!;
+        expect({ name: stub.name, label: stub.label, description: stub.description, executionMode: stub.executionMode }).toEqual({
+          name: desktop.name,
+          label: desktop.label,
+          description: desktop.description,
+          executionMode: desktop.executionMode,
+        });
+        expect(stub.label).toBe(SECTION_IMAGE_TOOL_LABELS[stub.name]);
+        expect(stub.description).toBe(sectionImageToolDescriptions(htmlImageOptimization)[stub.name]);
+        expect(stub.description).toContain(taskFilePath(stub.name === 'render-html-image' ? 'renderHtml' : 'renderMermaid'));
+      }
+    }
+    // 不传时按关闭给出（入口的请求随 8.10d5 带上设置）。
+    const [html] = createBusinessToolStubs({ Type, names: ['render-html-image'], call: noop, end: () => {}, workspaceDir: dir });
+    expect(html!.description).toBe(sectionImageToolDescriptions(false)['render-html-image']);
   });
 });
 
@@ -402,6 +428,26 @@ describe('桩的行为', () => {
       { name: 'list-section-images', args },
       { name: 'list-section-images', args },
       { name: 'apply-section-images', args: {} },
+    ]);
+    expect(updates).toHaveLength(1);
+    expect(run.ended).toEqual([]);
+  });
+
+  it('render-html-image、render-mermaid-image：pending 时以相同参数再次调用；有未成功、未回填或被省略的项时为错误结果', async () => {
+    const pending = { completed: false, pending: true, message: 'm' };
+    const done = { total: 1, applied: 1, skipped: 0, unresolved: [] };
+    const failed = { total: 1, applied: 0, skipped: 0, unresolved: [{ image_id: 'a/b', status: 'error', error: 'e' }] };
+    const omitted = { total: 3, applied: 0, skipped: 0, unresolved: [], omitted_unresolved: 3 };
+    const run = stubs([pending, done, failed, omitted], ['render-html-image', 'render-mermaid-image']);
+    const updates: unknown[] = [];
+    expect(await run.list[0]!.execute('c', {}, undefined, (update) => updates.push(update))).toEqual({ content: [{ type: 'text', text: JSON.stringify(done) }], details: done });
+    expect(await run.list[1]!.execute('c', {})).toEqual({ content: [{ type: 'text', text: JSON.stringify(failed) }], details: failed, isError: true });
+    expect(await run.list[0]!.execute('c', {})).toEqual({ content: [{ type: 'text', text: JSON.stringify(omitted) }], details: omitted, isError: true });
+    expect(run.calls).toEqual([
+      { name: 'render-html-image', args: {} },
+      { name: 'render-html-image', args: {} },
+      { name: 'render-mermaid-image', args: {} },
+      { name: 'render-html-image', args: {} },
     ]);
     expect(updates).toHaveLength(1);
     expect(run.ended).toEqual([]);

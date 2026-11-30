@@ -1071,6 +1071,16 @@ Agent 在写作阶段写完全部正文与配图后调用 `check-word-count` 统
 - **结果的上限**：长时工具的结果至多 256 KiB（迁移 0047），超过时（留 16 KiB 余量）读取失败的小节、回填的 `unresolved` 中的说明各截到 500 字，仍超过时从末尾省略并给出省略数；传 `section_ids` 的明细超过时交回 Agent，请减少 `section_ids` 或改读完整清单。结果中的文字（图注、提示词、路径、说明）只作为纯文本交回同一个 Agent，本模块不写日志。
 - **次数与频率上限**：与其他长时工具相同（每个任务 2,000 次、每分钟 20 次，8.4a）。
 
+### 7.54 实现（路线图 8.10d3a）：render-html-image 与 render-mermaid-image
+
+模块 `server/src/technicalPlan/contentSectionImageRender.ts`：两个转图业务工具的长时工具登记与执行函数（写作阶段的提示词经 `AgentPromptInput.longTools` 给出，8.10d5 接入），以及一批的执行 `runSectionImageBatch`（8.10d3b 的 `generate-section-images` 共用）；沙箱内的桩的名称、标签与说明与桌面版相同（HTML 的说明随“HTML 配图版式优化”变化，入口的请求随 8.10d5 带上这一设置，之前按关闭），有未成功或未回填的项时为错误结果（与桌面版相同）。
+
+- **流程**：图片保护期间交回 Agent → 读取 `任务/HTML转图.json` / `任务/Mermaid转图.json`（≤ 4 MiB，一次至多 200 项）→ 按最新正文确认各图位置（7.52 的 `planSectionImageBatch`，超过 8 MiB 的小节逐项报告），已有有效图片的跳过 → 经 `run.readFiles` 读取源码（HTML ≤ 1 MiB、Mermaid ≤ 64 KiB；不存在、路径不合法或不符合工作区命名规则的不交给 `readFiles`，逐项失败）→ 在 render-html / render-mermaid 沙箱中转图（7.36、7.37，一批一个沙箱，按沙箱的张数与合计上限分批）→ 入库 → 写入工作区 → 逐张回填（重新读取该节，与桌面版相同）。
+- **入库**：转出的 PNG 与生图结果走同一路径（`src/render/generatedImages.ts` 的 `storeImagesAsPng`，本 PR 从 `storeGeneratedImages` 中抽出、行为不变）：经 render-html 沙箱缩到 1920 × 2880 之内（与桌面版生成图压缩的上限相同，Web 版保存为 PNG）、按上传图片的规则校验后写成本任务项目的图片产物（`content-image-NNN.png`），再经 `run.writeFiles` 写进工作区 `图片/<UUID>.png`。
+- **图片产物的对应**：`ContentImageAssets` 记下工作区路径 → 图片产物 id（至多 10,000 张，随 checkpoint 保存，`parseContentImageAssetsState` 只接受程序写入的路径与 UUID）；8.10d5 入库正文时据此把配图路径换成产物 id，并作废本次生成而最终未被引用的图片。
+- **失败**：转图的单项失败为固定说明（超时、失败、图片过大；Mermaid 无法解析时带出沙箱给出、已按不可信纯文本校验的解析说明）；转图或入库沙箱整批的 `JobError`（繁忙、不可用、超时、输出被拒绝）使这一批各项按其说明失败、交回 Agent 重试；存储配额已满转成 `JobStorageQuotaError`（任务暂停为 `storage_quota`）；任务中断与其他错误照常抛出。HTML 配图在版式优化开启时有布局问题的为 `needs_repair`、不回填；回填失败给出 `previous_asset_ref` 与 `apply_error`（可用 `apply-section-images` 重试）。
+- **不计费**：两个工具只调用转图沙箱，不调用模型。次数与频率上限与其他长时工具相同（每个任务 2,000 次、每分钟 20 次）。结果超过长时工具的结果上限时精简 `unresolved`（与 7.53 相同）。任务文件、源码与正文都是 Agent 写出的不可信内容，结果中的文字只作为纯文本交回同一个 Agent，本模块不写日志。
+
 ## 8. 部署架构
 
 ### 8.0 部署位置（已决定，第 9 节第 13、14 项）

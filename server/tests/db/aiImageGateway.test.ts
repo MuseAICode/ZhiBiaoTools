@@ -27,7 +27,8 @@ import { withTenant, type TenantContext } from '../../src/db/tenant.ts';
 import { AppError } from '../../src/errors.ts';
 import type { ObjectStore } from '../../src/files/objectStore.ts';
 import { createLoggerOptions } from '../../src/logger.ts';
-import { sniffGeneratedImage, storeGeneratedImages } from '../../src/render/generatedImages.ts';
+import { sniffGeneratedImage, storeGeneratedImages, storeImagesAsPng } from '../../src/render/generatedImages.ts';
+import { createContentImageServices } from '../../src/technicalPlan/contentSectionImageRender.ts';
 import type { SandboxFile } from '../../src/sandbox/archive.ts';
 import type { SandboxDriver, SandboxExecResult, SandboxRef } from '../../src/sandbox/driver.ts';
 import { startMockProvider, type MockProvider } from '../ai/mockProvider.ts';
@@ -658,6 +659,29 @@ describe('入库：经 render-html 转 PNG、按上传图片的规则校验、�
     const { ctx, context } = await storeContext(sandbox.driver);
     const result = await gateway.generate(ctx, imageRequest(), { store: (images) => storeGeneratedImages(context, images, { createRetryDelaysMs: [] }) });
     expect(result).toMatchObject({ failures: ['image_invalid'], billing: { amount: IMAGE_PRICE, images: 1 } });
+  });
+
+  it('storeImagesAsPng（8.10d3a）：结果与输入一一对应，入库的带上转出的 PNG；正文配图的入库服务经它写成 content-image-NNN.png', async () => {
+    const sandbox = fakeRenderSandbox((id) => (id === 'h002' ? 'image_invalid' : { png: fakePng(1920, 1210), width: 1920, height: 1210 }));
+    const { context } = await storeContext(sandbox.driver);
+    const results = await storeImagesAsPng(
+      context,
+      [0, 1, 2].map((index) => ({ format: 'png' as const, data: fakePng(2480, 1654), name: `x-${index}.png` })),
+      { createRetryDelaysMs: [] },
+    );
+    expect(sandbox.copied).toEqual([['request.json', 'h001.png', 'h002.png', 'h003.png']]);
+    expect(results.map((result) => result.status)).toEqual(['stored', 'failed', 'stored']);
+    expect(results[1]).toEqual({ status: 'failed', error: 'image_invalid' });
+    expect(results[0]).toMatchObject({ width: 1920, height: 1210 });
+    expect((results[0] as { png: Buffer }).png.equals(fakePng(1920, 1210))).toBe(true);
+    expect(await storeImagesAsPng(context, [], { createRetryDelaysMs: [] })).toEqual([]);
+
+    const services = createContentImageServices({ ...context, sandbox: fakeRenderSandbox((id) => (id === 'h001' ? 'image_invalid' : { png: fakePng(8, 8), width: 8, height: 8 })).driver }, { htmlImageOptimization: false });
+    const stored = await services.store([fakePng(8, 8), fakePng(8, 8)]);
+    expect(stored[0]).toEqual({ status: 'failed', error: '图片入库失败，请重新转图' });
+    const id = (stored[1] as { artifactId: string }).artifactId;
+    const row = await superuser.selectFrom('artifacts').select(['kind', 'mime', 'name', 'project_id']).where('id', '=', id).executeTakeFirstOrThrow();
+    expect(row).toEqual({ kind: 'image', mime: 'image/png', name: 'content-image-002.png', project_id: context.projectId });
   });
 
   it('sniffGeneratedImage 不采用声明的类型', () => {

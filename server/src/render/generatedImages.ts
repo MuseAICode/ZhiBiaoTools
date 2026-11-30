@@ -64,6 +64,57 @@ async function inspectPng(png: Buffer): Promise<boolean> {
   }
 }
 
+/** 一张待转成 PNG 入库的图片（8.10d3a 起正文配图的转图结果也经这里缩到上限之内）。name 为产物的文件名。 */
+export interface PngStoreInput {
+  format: RenderImageFormat;
+  data: Buffer;
+  name: string;
+}
+
+/** 一张的结果（与输入一一对应）：入库时带上转出的 PNG（调用方另行写入 Agent 工作区）。 */
+export type PngStoreResult =
+  | { status: 'stored'; artifactId: string; png: Buffer; width: number; height: number }
+  | { status: 'failed'; error: 'image_invalid' | 'render_failed' };
+
+/**
+ * 在一个 render-html 沙箱中把一批图片转成 PNG（只缩小不放大、长宽 ≤ 1920 × 2880），按上传图片的规则校验后写成图片产物（image/png，属于
+ * 任务的项目）。一张坏图不影响其他张；写到一半失败（例如存储配额已满）时已写入的也作废，错误照常抛出。调用方保证一批不超过
+ * renderHtmlImages 的张数与合计上限。
+ */
+export async function storeImagesAsPng(
+  context: GeneratedImageStoreContext,
+  inputs: readonly PngStoreInput[],
+  options: RenderHtmlOptions = {},
+): Promise<PngStoreResult[]> {
+  if (!context.objectStore) throw new JobError('STORAGE_UNAVAILABLE', '文件存储暂不可用，请稍后再试');
+  if (!context.projectId) throw new JobError('PROJECT_REQUIRED', '生图结果必须属于一个项目');
+  if (inputs.length === 0) return [];
+  const objectStore = context.objectStore;
+  const projectId = context.projectId;
+  const results = await renderHtmlImages(context, inputs.map((input): ConvertImageInput => ({ kind: 'image', format: input.format, data: input.data })), options);
+  const output: PngStoreResult[] = [];
+  const stored: string[] = [];
+  try {
+    for (const [position, result] of results.entries()) {
+      if (result.status === 'failed') {
+        output.push({ status: 'failed', error: result.error === 'image_invalid' ? 'image_invalid' : 'render_failed' });
+        continue;
+      }
+      if (!(await inspectPng(result.png))) {
+        output.push({ status: 'failed', error: 'image_invalid' });
+        continue;
+      }
+      const artifact = await writeArtifact(context.db, context.tenant, objectStore, { kind: 'image', name: inputs[position]!.name, mime: 'image/png', projectId }, result.png);
+      stored.push(artifact.id);
+      output.push({ status: 'stored', artifactId: artifact.id, png: result.png, width: result.width, height: result.height });
+    }
+  } catch (error) {
+    await supersedeArtifactsById(context.db, context.tenant, stored).catch(() => 0);
+    throw error;
+  }
+  return output;
+}
+
 /** 把服务商返回的图片转成 PNG 并写成图片产物；返回成功入库的与每张失败的原因。 */
 export async function storeGeneratedImages(
   context: GeneratedImageStoreContext,
@@ -73,36 +124,16 @@ export async function storeGeneratedImages(
   if (!context.objectStore) throw new JobError('STORAGE_UNAVAILABLE', '文件存储暂不可用，请稍后再试');
   if (!context.projectId) throw new JobError('PROJECT_REQUIRED', '生图结果必须属于一个项目');
   const failures: ImageItemFailure[] = [];
-  const pending: { image: ProviderImage; input: ConvertImageInput }[] = [];
+  const pending: PngStoreInput[] = [];
   for (const image of images) {
     const format = sniffGeneratedImage(image.data);
     if (format === null) failures.push('image_invalid');
-    else pending.push({ image, input: { kind: 'image', format, data: image.data } });
+    else pending.push({ format, data: image.data, name: `generated-${String(image.index + 1).padStart(2, '0')}.png` });
   }
-  if (pending.length === 0) return { stored: [], failures };
-
-  const objectStore = context.objectStore;
-  const projectId = context.projectId;
-  const results = await renderHtmlImages(context, pending.map((entry) => entry.input), options);
   const stored: StoredImage[] = [];
-  try {
-    for (const [position, result] of results.entries()) {
-      if (result.status === 'failed') {
-        failures.push(result.error === 'image_invalid' ? 'image_invalid' : 'render_failed');
-        continue;
-      }
-      if (!(await inspectPng(result.png))) {
-        failures.push('image_invalid');
-        continue;
-      }
-      const name = `generated-${String(pending[position]!.image.index + 1).padStart(2, '0')}.png`;
-      const artifact = await writeArtifact(context.db, context.tenant, objectStore, { kind: 'image', name, mime: 'image/png', projectId }, result.png);
-      stored.push({ artifactId: artifact.id, width: result.width, height: result.height });
-    }
-  } catch (error) {
-    // 写到一半失败（例如存储配额已满）：整批不收费，已写入的也作废。
-    await supersedeArtifactsById(context.db, context.tenant, stored.map((image) => image.artifactId)).catch(() => 0);
-    throw error;
+  for (const result of await storeImagesAsPng(context, pending, options)) {
+    if (result.status === 'failed') failures.push(result.error);
+    else stored.push({ artifactId: result.artifactId, width: result.width, height: result.height });
   }
   return { stored, failures };
 }

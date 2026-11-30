@@ -30,7 +30,7 @@ export interface BusinessToolStub {
   promptGuidelines?: string[];
   executionMode: 'sequential';
   parameters: Record<string, unknown>;
-  execute(toolCallId: string, params: any, signal?: AbortSignal, onUpdate?: (update: { content: Array<{ type: 'text'; text: string }>; details: unknown }) => void): Promise<{ content: Array<{ type: 'text'; text: string }>; details: unknown }>;
+  execute(toolCallId: string, params: any, signal?: AbortSignal, onUpdate?: (update: { content: Array<{ type: 'text'; text: string }>; details: unknown }) => void): Promise<{ content: Array<{ type: 'text'; text: string }>; details: unknown; isError?: boolean }>;
 }
 
 export function createBusinessToolStubs(options: {
@@ -39,6 +39,7 @@ export function createBusinessToolStubs(options: {
   call: (name: string, args: any, signal?: AbortSignal) => Promise<unknown>;
   end: (code: EntryErrorCode) => void;
   workspaceDir?: string;
+  htmlImageOptimization?: boolean;
 }): BusinessToolStub[];
 
 export function createChildReportFailureTool(options: { Type: unknown; report: (reason: string) => void }): Omit<BusinessToolStub, 'execute'> & {

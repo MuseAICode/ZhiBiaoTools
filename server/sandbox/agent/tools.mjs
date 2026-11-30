@@ -13,6 +13,7 @@
 //   按工作区中是否有知识库索引给出，与桌面版按是否引用知识库相同；只影响说明文字）；check-word-count（8.10c3b1）相同，名称与说明沿用
 //   桌面版 contentGenerationWordTools.cjs；fix-submission-issues（8.10c3b3）相同，名称与说明沿用桌面版 contentGenerationEditTools.cjs；
 //   list-section-images、apply-section-images（8.10d2）相同，名称与说明沿用桌面版 contentGenerationImageTools.cjs；
+//   render-html-image、render-mermaid-image（8.10d3a）相同，有未成功或未回填的项时为错误结果（isError，与桌面版相同）；
 // - report-failure 报告成功、request-termination 收到 { terminated: true } 后立即结束 Pi 会话（不再调用任何工具），
 //   入口报告 REPORTED_FAILURE（8.4b 登记）；
 // - request-termination 收到 { terminated: false } 时把 instruction（放宽后的执行要求）作为工具结果交给模型；
@@ -373,6 +374,35 @@ function applySectionImagesStub({ Type, call }) {
   };
 }
 
+/** 与 src/technicalPlan/contentWriting.ts 的 taskFilePath('renderHtml')、taskFilePath('renderMermaid') 相同。 */
+const RENDER_TASK_FILES = Object.freeze({ html: '任务/HTML转图.json', mermaid: '任务/Mermaid转图.json' });
+/** 与 src/technicalPlan/contentSectionImages.ts 的 SKIP_NOTE 相同。 */
+const IMAGE_SKIP_NOTE = '对应图片已有有效引用时自动跳过，重复提交同一任务文件不会重新生成；需要替换已有图片时该项加 "regenerate": true，原方案图片不重新生成。';
+
+/**
+ * render-html-image、render-mermaid-image 的桩（8.10d3a，桌面版 contentGenerationImageTools.cjs 的名称与说明；htmlImageOptimization 为
+ * 生成配置中的“HTML 配图版式优化”，只影响 HTML 的说明）：worker 的执行者在转图沙箱中转图、入库并逐张回填。有未成功或未回填的项时为错误
+ * 结果（与桌面版相同）。
+ */
+function renderImageStub(kind) {
+  return ({ Type, call, htmlImageOptimization }) => {
+    const name = `render-${kind}-image`;
+    return {
+      name,
+      label: kind === 'html' ? '批量 HTML 转图片' : '批量 Mermaid 转图片',
+      description: `读取 ${RENDER_TASK_FILES[kind]} 中的全部转图任务并提交，格式为 {"images":[{"image_id":"沿用源码生成时的 image_id","source_file":"当前工作区内的源码相对路径，如 图片/实施流程.${kind === 'html' ? 'html' : 'mmd'}"${kind === 'html' ? ',"frame_size":"与正文 figure 的 data-app-size 一致"' : ''}}]}，源码使用 UTF-8，不带 Markdown 围栏。${kind === 'html' ? 'frame_size 设计尺寸：square=1240×1240，wide=1240×827，tall=1240×1653，panorama=1240×698，尺寸包含四周40px内边距；按此尺寸编写 HTML，程序以 body 为固定画布截图并以2倍像素输出。' : ''}${IMAGE_SKIP_NOTE}${TASK_FILE_WRITING}由现有本地渲染队列控制并发并转为 PNG。每张成功后程序立即回填正文图片引用。返回 total、applied、skipped 和 unresolved，unresolved 只列未成功或回填失败的项及其 status、源码路径、error 或 apply_error。${kind === 'html' && htmlImageOptimization ? '返回 needs_repair 时，按 layout_issues 修改源码后重新渲染，直到成功。' : ''}只对失败或需要修正的项修改源码后重新提交，保留其他结果。`,
+      executionMode: 'sequential',
+      parameters: Type.Object({}, { additionalProperties: false }),
+      execute: async (_toolCallId, params, signal, onUpdate) => {
+        const result = await callLongTool(call, name, params, signal, onUpdate, '正在转图并回填正文图片，完成后自动返回结果');
+        // 与桌面版相同：结果按紧凑的 JSON 交给模型，有未成功或未回填的项时为错误结果。
+        const failed = (Array.isArray(result?.unresolved) && result.unresolved.length > 0) || result?.omitted_unresolved > 0;
+        return { content: [{ type: 'text', text: JSON.stringify(result) }], details: result, ...(failed ? { isError: true } : {}) };
+      },
+    };
+  };
+}
+
 /**
  * 子会话的 report-failure（8.10c3b2，桌面版 failure_handled_by_parent：失败交回父 Agent）：在沙箱内处理，不经 worker、不写失败报告；
  * 名称、说明与参数与主会话的 report-failure 相同。report(reason) 记下原因并结束子会话，入口把原因作为结果交给 worker。
@@ -398,6 +428,8 @@ const STUBS = Object.freeze({
   'fix-submission-issues': submissionFixStub,
   'list-section-images': listSectionImagesStub,
   'apply-section-images': applySectionImagesStub,
+  'render-html-image': renderImageStub('html'),
+  'render-mermaid-image': renderImageStub('mermaid'),
 });
 
 /** 业务工具（worker 一侧的名字）面向模型的工具名。 */
@@ -411,9 +443,10 @@ export function modelToolName(name) {
  * - call(name, args, signal)：调用 worker 一侧的工具，返回 result，失败抛 ToolCallError（默认经 callBusinessTool）；
  * - end(code)：结束 Pi 会话，入口报告 code（REPORTED_FAILURE、TOKEN_INVALID、RUN_ENDED）；
  * - workspaceDir：工作区（generate-sections 的说明按其中是否有知识库索引给出）。
+ * - htmlImageOptimization：生成配置中的“HTML 配图版式优化”（render-html-image 的说明按它给出；入口的请求随 8.10d5 带上，之前为 false）。
  * fatal 的 ToolCallError 由这里转成 end(code)，再作为工具错误交给模型（会话随即结束）。
  */
-export function createBusinessToolStubs({ Type, names, call, end, workspaceDir = '/workspace' }) {
+export function createBusinessToolStubs({ Type, names, call, end, workspaceDir = '/workspace', htmlImageOptimization = false }) {
   const guardedCall = async (name, args, signal) => {
     try {
       return await call(name, args, signal);
@@ -426,6 +459,6 @@ export function createBusinessToolStubs({ Type, names, call, end, workspaceDir =
   return names.map((name) => {
     const factory = STUBS[name];
     if (!factory) throw new EntryError('INTERNAL');
-    return factory({ Type, call: guardedCall, end, workspaceDir });
+    return factory({ Type, call: guardedCall, end, workspaceDir, htmlImageOptimization });
   });
 }
