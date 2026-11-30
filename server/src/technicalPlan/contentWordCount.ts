@@ -14,7 +14,7 @@
 //
 // 交给 Agent 的问题说明可能含 Agent 写出的内容（alt、引用路径、元素 id），只当作纯文本交回同一个 Agent；超过 500 字时截断
 // （AgentToolRequestRejection），完整的问题在提交校验时另有清单。
-import { AGENT_READ_MAX_FILES, AGENT_READ_TOTAL_MAX_BYTES, type AgentRun, type AgentWorkspaceFile } from '../agent/execution.ts';
+import { AGENT_READ_MAX_FILES, AGENT_READ_TOTAL_MAX_BYTES, isAgentReadablePath, type AgentRun, type AgentWorkspaceFile } from '../agent/execution.ts';
 import { AgentToolRequestRejection, createAgentLongTool, type AgentLongToolExecutor, type AgentLongToolOptions } from '../agent/toolRequests.ts';
 import type { ContentImageProtection } from './contentImageProtection.ts';
 import { contentImagePaths, inspectContentSection, type ContentSubmissionTarget } from './contentSubmission.ts';
@@ -112,10 +112,13 @@ export function contentWordCountReport(words: ContentWordCount): { file: { path:
 /**
  * 读取各目标小节的 HTML 与其中引用的图片文件是否存在（经 run.readFiles；8.10c3c 的提交校验、8.10c3b2 的修复复查同样使用）。
  * 超过 CONTENT_SECTION_READ_MAX_BYTES 的小节只有大小；因一次读取的合计上限没有读到的，下一轮再读（每轮至少读到一个）。
+ * extraImages 为另外要确认是否存在的工作区路径（8.10d2：回填项中的图片）。正文与任务文件中的路径由 Agent 写出，readFiles 不接受的
+ * （控制字符、过长、以斜杠结尾等）按不存在处理，不交给 readFiles（8.10d2）。
  */
 export async function readContentSectionFiles(
   run: Pick<AgentRun, 'readFiles'>,
-  targets: readonly ContentSubmissionTarget[],
+  targets: readonly Pick<ContentSubmissionTarget, 'file'>[],
+  extraImages: readonly string[] = [],
 ): Promise<{ files: Map<string, AgentWorkspaceFile>; existingImages: Set<string> }> {
   const files = new Map<string, AgentWorkspaceFile>();
   let pending = [...new Set(targets.map((target) => target.file))];
@@ -133,7 +136,7 @@ export async function readContentSectionFiles(
     if (retry.length === batch.length) throw new TypeError('读取正文文件没有进展');
     pending = [...retry, ...pending.slice(batch.length)];
   }
-  const images = [...new Set([...files.values()].flatMap((file) => (file.data ? contentImagePaths(file.data.toString('utf8')) : [])))];
+  const images = [...new Set([...[...files.values()].flatMap((file) => (file.data ? contentImagePaths(file.data.toString('utf8')) : [])), ...extraImages])].filter(isAgentReadablePath);
   const existingImages = new Set<string>();
   for (let index = 0; index < images.length; index += AGENT_READ_MAX_FILES) {
     const read = await run.readFiles(images.slice(index, index + AGENT_READ_MAX_FILES), { maxFileBytes: 0, maxTotalBytes: 0 });

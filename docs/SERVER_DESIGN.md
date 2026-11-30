@@ -1060,6 +1060,17 @@ Agent 在写作阶段写完全部正文与配图后调用 `check-word-count` 统
 
 与桌面版的差异只有一处：正文文件不存在时，桌面版为读取文件的系统错误（含本机路径），Web 版为“正文文件不存在：路径”，不给出工作区以外的路径。进度报告（桌面版 `onActivity`）不移植，页面的分步进度随第 9 步。
 
+### 7.53 实现（路线图 8.10d2）：list-section-images 与 apply-section-images
+
+模块 `server/src/technicalPlan/contentSectionImageTools.ts`：两个配图业务工具的长时工具登记（内部入口一侧，`src/agent/toolRegistry.ts`）与执行函数（执行者一侧，写作阶段的提示词经 `AgentPromptInput.longTools` 给出，8.10d5 接入），逻辑用 7.52 的纯函数；沙箱内的桩（`sandbox/agent/tools.mjs`）的名称、标签与说明与桌面版相同，`pending` 时以相同参数再次调用。
+
+- **list-section-images**：参数 `{ section_ids?: string[] }`（不重复，至多 2,000 项、每项至多 64 个字符）；读取请求中的目标小节（目标取服务端生成的材料）与其中引用的图片是否存在，不传 `section_ids` 时把完整清单经 `run.writeFiles` 写进 `程序清单/正文图片清单.json`、只交回统计与读取失败的小节，传时直接交回明细。
+- **apply-section-images**：参数为空对象；读取 `任务/图片回填.json`（≤ 4 MiB，过大与不是 JSON 时为固定说明），确认回填项中的图片与相关小节，按小节合并回填后把有修改的小节按 `writeFiles` 的上限分批写回；回填后有小节超过单个文件的写入上限时整批不写、交回 Agent。
+- **图片保护**：`check-word-count` 进入保护后（7.47）两个工具都交回 Agent（与桌面版进入保护后去掉全部配图工具相同），说明与桌面版 `beforeToolCall` 的相同。
+- **输入按不可信数据处理**：正文、清单与任务文件都是 Agent 写出的；其中不符合工作区命名规则的图片路径（空格、控制字符、`& " < >` 等，这样的文件不能出现在 Web 版的工作区中）不交给 `run.readFiles`（它会按程序错误抛出），按文件不存在处理，`readContentSectionFiles` 的图片确认同样筛掉（`check-word-count` 与提交校验共用）。正文超过 8 MiB 的小节按“小节 HTML 文件过大，无法读取”逐节报告。
+- **结果的上限**：长时工具的结果至多 256 KiB（迁移 0047），超过时（留 16 KiB 余量）读取失败的小节、回填的 `unresolved` 中的说明各截到 500 字，仍超过时从末尾省略并给出省略数；传 `section_ids` 的明细超过时交回 Agent，请减少 `section_ids` 或改读完整清单。结果中的文字（图注、提示词、路径、说明）只作为纯文本交回同一个 Agent，本模块不写日志。
+- **次数与频率上限**：与其他长时工具相同（每个任务 2,000 次、每分钟 20 次，8.4a）。
+
 ## 8. 部署架构
 
 ### 8.0 部署位置（已决定，第 9 节第 13、14 项）

@@ -16,7 +16,7 @@
 //
 // 本模块只处理文字，不读写工作区与数据库、不调用模型与渲染：工作区中的文件由调用方经 run.readFiles 读出后传入（files：路径 → 内容，
 // 不存在为 null；existingFiles：确认是文件的工作区路径，按 contentImageWorkspacePath 规范化），要写回的小节由调用方经 run.writeFiles 写入。
-// 业务工具的执行（长时调用、生图与渲染、图片入库）随 8.10d2 起各项。正文、提示词、任务文件都是 Agent 与模型写的不可信输入，
+// 业务工具的执行见 contentSectionImageTools.ts（清单与回填，8.10d2）；生图与渲染、图片入库随 8.10d3 起各项。正文、提示词、任务文件都是 Agent 与模型写的不可信输入，
 // 只按固定规则解析，结果中的文字按不可信纯文本交回 Agent。
 import { Ajv } from 'ajv';
 import { parseFragment, type DefaultTreeAdapterTypes } from 'parse5';
@@ -98,6 +98,11 @@ export function resolveImageWorkspacePath(reference: string): string {
 /** 正文文件不存在时的说明（桌面版为读取文件的系统错误，含本机路径；Web 版不给出工作区以外的路径）。 */
 export function missingSectionFileMessage(file: string): string {
   return `正文文件不存在：${file}`;
+}
+
+/** 正文文件超过读取上限时的说明（8.10d2；桌面版没有读取上限）。 */
+export function oversizedSectionFileMessage(file: string): string {
+  return `小节 HTML 文件过大，无法读取：${file}`;
 }
 
 /** 元素中全部文字（与 cheerio 的 text() 相同：进入 template 的内容，含 script / style 中的文字，不含注释）。 */
@@ -189,6 +194,23 @@ export function readSectionImages(section: ContentImageSection, html: string | n
   return { html, images };
 }
 
+/**
+ * 按调用方读出的文件读取一节的配图：files 为正文路径 → 内容（不存在为 null），tooLarge 为超过读取上限、没有读出内容的正文路径
+ * （8.10d2，说明见 oversizedSectionFileMessage）。
+ */
+function readTargetImages(
+  section: ContentImageSection,
+  files: ReadonlyMap<string, string | null>,
+  existingFiles: ReadonlySet<string>,
+  tooLarge: ReadonlySet<string>,
+): { html: string; images: SectionImage[] } {
+  if (tooLarge.has(section.file)) {
+    resolveImageWorkspacePath(section.file);
+    throw new ContentImageError(oversizedSectionFileMessage(section.file));
+  }
+  return readSectionImages(section, files.get(section.file) ?? null, existingFiles);
+}
+
 /** 交给模型的字段（去掉小节、文件、布局与位置；与桌面版的解构相同）。 */
 function listed(image: SectionImage): ListedSectionImage {
   return {
@@ -248,20 +270,21 @@ const count = <T>(list: readonly T[], key: (item: T) => string): Record<string, 
 
 /**
  * list-section-images（与桌面版相同）：sectionIds 未给出时读取全部目标，完整清单写入程序清单，模型只接收数量统计与读取失败的小节；
- * 给出时只读这些小节、直接返回明细，不改写清单。files 为正文路径 → 内容（不存在为 null）。
+ * 给出时只读这些小节、直接返回明细，不改写清单。files 为正文路径 → 内容（不存在为 null），tooLarge 见 readTargetImages。
  */
 export function listSectionImages(
   targets: ReadonlyMap<string, ContentImageSection>,
   sectionIds: readonly string[] | undefined,
   files: ReadonlyMap<string, string | null>,
   existingFiles: ReadonlySet<string>,
+  tooLarge: ReadonlySet<string> = new Set(),
 ): SectionImagesListOutput {
   const parsed: SectionImage[] = [];
   const results = (sectionIds ?? [...targets.keys()]).map((id): SectionImagesListResult => {
     try {
       const target = targets.get(id);
       if (!target) throw new ContentImageError(`不能读取非目标小节：${id}`);
-      const { images } = readSectionImages(target, files.get(target.file) ?? null, existingFiles);
+      const { images } = readTargetImages(target, files, existingFiles, tooLarge);
       parsed.push(...images);
       return { section_id: id, status: 'success', images: images.map(listed) };
     } catch (error) {
@@ -375,13 +398,14 @@ export interface ImageReferenceOutput {
 
 /**
  * 按小节合并回填（与桌面版 applyImageReferences 相同）：同一小节原子保存、任何一项不合格时整节不写；引用已与 previous_asset_ref
- * 不同时要求刷新清单；与当前引用相同的项不重复修改。批量回填工具与生成、转图后的逐张回填共用。
+ * 不同时要求刷新清单；与当前引用相同的项不重复修改。批量回填工具与生成、转图后的逐张回填共用。tooLarge 见 readTargetImages。
  */
 export function applySectionImageReferences(
   items: readonly ImageReferenceItem[],
   targets: ReadonlyMap<string, ContentImageSection>,
   files: ReadonlyMap<string, string | null>,
   existingFiles: ReadonlySet<string>,
+  tooLarge: ReadonlySet<string> = new Set(),
 ): ImageReferenceOutput {
   const groups = new Map<string, ImageReferenceItem[]>();
   const results = new Map<string, ImageReferenceResult>();
@@ -400,7 +424,7 @@ export function applySectionImageReferences(
   for (const [id, group] of groups) {
     const target = targets.get(id)!;
     try {
-      const { html, images: current } = readSectionImages(target, files.get(target.file) ?? null, existingFiles);
+      const { html, images: current } = readTargetImages(target, files, existingFiles, tooLarge);
       const edits: RangeEdit[] = [];
       for (const item of group) {
         const image = current.find((candidate) => candidate.image_id === item.image_id);
@@ -426,9 +450,10 @@ export function applySectionImagesTask(
   targets: ReadonlyMap<string, ContentImageSection>,
   files: ReadonlyMap<string, string | null>,
   existingFiles: ReadonlySet<string>,
+  tooLarge: ReadonlySet<string> = new Set(),
 ): ImageReferenceOutput & { readonly text: ReturnType<typeof compactResults<ImageReferenceResult>> } {
   if (new Set(items.map((item) => item.image_id)).size !== items.length) throw new ContentImageError('同一任务文件中回填的 image_id 不能重复');
-  const output = applySectionImageReferences(items, targets, files, existingFiles);
+  const output = applySectionImageReferences(items, targets, files, existingFiles, tooLarge);
   return { ...output, text: compactResults(output.results) };
 }
 

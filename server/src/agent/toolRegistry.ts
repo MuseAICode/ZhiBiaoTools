@@ -7,6 +7,7 @@ import { createAgentToolRegistry, type AgentToolDefinition } from './tools.ts';
 import { generateSectionsTool } from '../technicalPlan/contentSectionGeneration.ts';
 import { submissionFixTool } from '../technicalPlan/contentSubmissionFix.ts';
 import { checkWordCountTool } from '../technicalPlan/contentWordCount.ts';
+import { applySectionImagesTool, listSectionImagesTool } from '../technicalPlan/contentSectionImageTools.ts';
 
 export const AGENT_TOOLS: readonly AgentToolDefinition<any, any>[] = Object.freeze([
   // 8.4b：Agent 报告无法继续，执行者据此结束任务（AGENT_REPORTED_FAILURE）。
@@ -21,6 +22,9 @@ export const AGENT_TOOLS: readonly AgentToolDefinition<any, any>[] = Object.free
   checkWordCountTool,
   // 8.10c3b3：提交校验退回的小节问题由沙箱内的并发子会话修复（长时工具，由执行者执行）。
   submissionFixTool,
+  // 8.10d2：正文配图的清单与回填（长时工具，由执行者执行）；图片保护期间交回 Agent。
+  listSectionImagesTool,
+  applySectionImagesTool,
 ]);
 
 export const agentToolRegistry = createAgentToolRegistry(AGENT_TOOLS);
