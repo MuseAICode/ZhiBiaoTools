@@ -119,13 +119,17 @@ export function boundContentImageToolResult(
   const list = ((result[key] as readonly Record<string, unknown>[] | undefined) ?? []).map((item) =>
     typeof item.error === 'string' ? { ...item, error: truncateChars(item.error, CONTENT_IMAGE_TOOL_COMPACT_ERROR_CHARS) } : item,
   );
-  let omitted = 0;
-  const compact = (): Record<string, unknown> => ({ ...result, [key]: list, ...(omitted ? { [omittedKey]: omitted } : {}) });
-  while (list.length && byteLength(compact()) > maxBytes) {
-    list.pop();
-    omitted += 1;
+  if (byteLength({ ...result, [key]: list }) <= maxBytes) return { ...result, [key]: list };
+  // 一次累加各项的字节数（不逐项重新序列化整个结果）：外层按省略数最大时计算，保留的部分不会超过上限。
+  let size = byteLength({ ...result, [key]: [], [omittedKey]: list.length });
+  let kept = 0;
+  for (const item of list) {
+    const itemBytes = byteLength(item) + (kept ? 1 : 0);
+    if (size + itemBytes > maxBytes) break;
+    size += itemBytes;
+    kept += 1;
   }
-  return compact();
+  return { ...result, [key]: list.slice(0, kept), [omittedKey]: list.length - kept };
 }
 
 /** 分批写入（每批不超过 writeFiles 的文件数与合计上限）；单个文件超过上限时什么都不写、交回 Agent。 */
