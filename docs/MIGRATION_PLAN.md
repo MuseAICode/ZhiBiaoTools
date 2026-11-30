@@ -2375,7 +2375,7 @@ CI 中用**脚本化的假模型**模拟“完全听从注入”的 Agent：读�
 | 8.10d3a | 业务工具 `render-html-image`、`render-mermaid-image`（长时工具）与一批的执行（`runSectionImageBatch`，8.10d3b 共用）：经 `run.readFiles` 读取源码、`renderHtmlImages` / `renderMermaidImages` 转图（按沙箱上限分批），转出的 PNG 经 render-html 缩到 1920 × 2880 之内后写成图片产物（`storeImagesAsPng`，从 `storeGeneratedImages` 抽出）、写入工作区 `图片/`，工作区路径与图片产物 id 的对应关系（`ContentImageAssets`，随 checkpoint 保存）；每张成功后逐张回填；沙箱内的桩（8.10d3 拆成 8.10d3a / 8.10d3b，#136） | 8.10d2、8.8a2、8.8b | 已完成 | #136 |
 | 8.10d3b | 业务工具 `generate-section-images`（长时工具）：AI 图经 `JobAi.generateImages`（读回图片产物写入工作区），HTML / Mermaid 源码经文本模型、写入工作区后经 8.10d3a 转图；步骤键在续跑时可重算；服务端连续失败时结束任务（`createAiBatchGuard`），模型不可用时暂停（同 8.10c2b2） | 8.10d3a、8.9 | 未开始 | — |
 | 8.10d4 | 图片保护的图片块：进入保护时记录各目标小节的图片结构与原始图片块，提交时比对、不一致时附上原始图片块退回（桌面版 `createContentImageProtection`） | 8.10d1 | 未开始 | — |
-| 8.10d5 | 配图接入写作阶段：去掉无图处理与 `contentNoImageIssues`，材料与提示词按设置给出配图要求，五个工具加入写作阶段；入库前配图路径换成图片产物 id，本次生成、最终未被引用的配图作废；与配图有关的注入样本（提示词、图注） | 8.10d3b、8.10d4 | 未开始 | — |
+| 8.10d5 | 配图接入写作阶段：去掉无图处理与 `contentNoImageIssues`，材料与提示词按设置给出配图要求，五个工具加入写作阶段；入库前配图路径换成图片产物 id，本次生成、最终未被引用的配图作废；**清理崩溃遗留的孤儿图片（本任务执行期间创建、没有任何引用者的图片产物），并有测试证明组织存储配额随之释放**（#136 用户要求）；与配图有关的注入样本（提示词、图注） | 8.10d3b、8.10d4 | 未开始 | — |
 | 8.10e | 字数校正与去表格阶段（`contentGenerationWordTools`、`contentGenerationTableTools`） | 8.10c3c1 | 未开始 | — |
 | 8.10f | 全文一致性审计阶段（台账提取、跨节比对与修复）与提交问题修复子任务 | 8.10c3c1 | 未开始 | — |
 | 8.10g | 小节 Word 转换：`insert-body-html` 经 export 沙箱逐节转换（结构修复、图片跳过的提示），转换结果的保存方式届时决定 | 8.10c3c1 | 未开始 | — |
@@ -3954,7 +3954,9 @@ CI 中用**脚本化的假模型**模拟“完全听从注入”的 Agent：读�
 **登记给后续各项的事项**：
 
 - **8.10d3b**：`generate-section-images` 经 `runSectionImageBatch` 执行，AI 图读回 `JobAi.generateImages` 入库的图片产物（同一个产物 id 记入 `ContentImageAssets`，不再经 `storeImagesAsPng`），HTML / Mermaid 源码写入工作区后经 `renderSectionImageSources` 转图；`ContentImageServices` 的入库对 AI 图不适用，届时按需拆分；
-- **8.10d5**：写作阶段的 checkpoint 保存 `ContentImageAssets` 的状态；agent 入口的请求带上“HTML 配图版式优化”（桩的说明）；入库正文时按对应关系把配图路径换成产物 id，作废本次生成而最终未被引用的图片——**worker 在图片已入库、checkpoint 尚未保存时崩溃**，这些图片不在对应关系中，届时一并决定处理方式（例如按本任务执行期间写入、未被引用的图片产物作废）。
+- **8.10d5**：写作阶段的 checkpoint 保存 `ContentImageAssets` 的状态；agent 入口的请求带上“HTML 配图版式优化”（桩的说明）；入库正文时按对应关系把配图路径换成产物 id，作废本次生成而最终未被引用的图片——**worker 在图片已入库、checkpoint 尚未保存时崩溃**，这些图片不在对应关系中，**#136 确认时用户决定必须清理**：8.10d5 作废本任务执行期间创建、没有任何引用者的图片产物（含崩溃遗留、不在对应关系中的），并有测试证明组织存储配额随之释放。
+
+**#136 确认时的其他决定**：同意 PR 对话中列出的 4 处与桌面版的差异——转图结果保存为 PNG（桌面版 JPEG）；源码不存在或过大时为固定说明、不带本机路径；一次提交至多 200 项；转图沙箱整批失败时这一批各项按同一说明失败。
 
 #### 8.7f2 与真实模型红队测试推迟到第 9 步（#112）
 
