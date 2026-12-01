@@ -131,6 +131,46 @@ async function supersedeUnreferenced(trx: Trx, projectId: string, ids: readonly 
 }
 
 /**
+ * 正文生成入库后作废配图（8.10d5b，#136 用户决定）：在已设置上下文、已加项目锁的事务中，把本项目中没有被任何小节引用的图片产物标为
+ * 已被替换（由清理任务删除，之后不再计入组织存储配额）。范围是 artifactIds（本任务记下的工作区图片对应的产物）与 jobIds 创建的图片
+ * （迁移 0049 的 job_id：含 worker 崩溃遗留、不在对应关系中的，以及经网关入库的 AI 图片）；只处理已完成、未被替换的 image 产物。
+ * 返回标为已被替换的产物 id。
+ */
+export async function supersedeUnreferencedImages(
+  trx: Transaction<Database>,
+  projectId: string,
+  scope: { readonly artifactIds: readonly string[]; readonly jobIds: readonly string[] },
+): Promise<string[]> {
+  if (scope.artifactIds.length === 0 && scope.jobIds.length === 0) return [];
+  const rows = await trx
+    .updateTable('artifacts')
+    .set({ superseded_at: new Date() })
+    .where('project_id', '=', projectId)
+    .where('kind', '=', 'image')
+    .where('status', '=', 'ready')
+    .where('superseded_at', 'is', null)
+    .where(({ or, eb }) => {
+      const conditions = [];
+      if (scope.artifactIds.length > 0) conditions.push(eb('id', 'in', [...scope.artifactIds]));
+      if (scope.jobIds.length > 0) conditions.push(eb('job_id', 'in', [...scope.jobIds]));
+      return or(conditions);
+    })
+    .where(({ not, exists, selectFrom }) =>
+      not(
+        exists(
+          selectFrom('technical_plan_section_images as i')
+            .select(sql.lit(1).as('one'))
+            .where('i.project_id', '=', projectId)
+            .whereRef('i.artifact_id', '=', 'artifacts.id'),
+        ),
+      ),
+    )
+    .returning('id')
+    .execute();
+  return rows.map((row) => row.id);
+}
+
+/**
  * 在已设置上下文、已加项目锁的事务中写入一节正文（整体替换）：节点必须是本项目目录中的 ai-generate 叶子；引用的配图必须是
  * 本项目已完成、未被替换的图片产物（否则整节拒绝）；本节不再引用、其他小节也没有引用的配图标为已被替换。
  */

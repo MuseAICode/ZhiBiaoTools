@@ -3,7 +3,8 @@
 // 1. 按内容判断格式（PNG / JPEG / WebP / SVG），不采用服务商声明的类型；其他格式（含 GIF、BMP、HTML 等）该张失败 image_invalid；
 // 2. 同一批（至多 4 张）放进一个 render-html 沙箱（断网、禁用页面脚本、gVisor）：PNG / JPEG / WebP 只缩小不放大、长宽 ≤ 1920 × 2880，
 //    SVG 等比放进同一上限；解码失败、格式不符时该张失败，不影响其他张（renderHtmlImages 的输出按不可信输入校验）；
-// 3. 转出的 PNG 再按上传图片的规则校验（src/files/inspect.ts：按内容判断类型、≤ 10 MiB），通过后写成图片产物（image/png，属于任务的项目）；
+// 3. 转出的 PNG 再按上传图片的规则校验（src/files/inspect.ts：按内容判断类型、≤ 10 MiB），通过后写成图片产物（image/png，属于任务的项目，
+//    记下创建它的任务，迁移 0049）；
 // 4. 只有入库成功的张数计费（src/ai/images.ts）。沙箱不可用、存储配额已满等平台一侧的错误整批抛出，本次不收费。
 import { Readable, Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -104,7 +105,14 @@ export async function storeImagesAsPng(
         output.push({ status: 'failed', error: 'image_invalid' });
         continue;
       }
-      const artifact = await writeArtifact(context.db, context.tenant, objectStore, { kind: 'image', name: inputs[position]!.name, mime: 'image/png', projectId }, result.png);
+      // 记下创建它的任务（迁移 0049）：正文入库时据此找出本任务创建、没有被引用的图片（8.10d5b）。
+      const artifact = await writeArtifact(
+        context.db,
+        context.tenant,
+        objectStore,
+        { kind: 'image', name: inputs[position]!.name, mime: 'image/png', projectId, jobId: context.jobId },
+        result.png,
+      );
       stored.push(artifact.id);
       output.push({ status: 'stored', artifactId: artifact.id, png: result.png, width: result.width, height: result.height });
     }

@@ -209,6 +209,8 @@ describe('artifacts 表', () => {
       projectIdNullable: true,
       definerRoles: [STORAGE_ROLE],
       cleanupRoles: [CLEANUP_ROLE],
+      // 迁移 0049：遗留的任务图片由清理任务标为已被替换（只放行满足条件的行）。
+      cleanupPolicyCommands: ['r', 'd', 'w'],
     },
     { admin: () => superuser, app: () => appDb },
   );

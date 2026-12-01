@@ -77,7 +77,7 @@ import { jobBody, type JobBody } from '../jobs/view.ts';
 import { storageDisabled } from '../knowledgeBase/content.ts';
 import { findContinuableAgentSessionIn, type AgentSessionTarget } from '../agent/continuation.ts';
 import type { AgentRunState } from '../agent/execution.ts';
-import { discardSectionBodies, prepareSectionBody, readSectionBody, writeSectionBody, type SectionBody } from './sectionBodies.ts';
+import { discardSectionBodies, prepareSectionBody, readSectionBody, supersedeUnreferencedImages, writeSectionBody, type SectionBody } from './sectionBodies.ts';
 import {
   combineBidSectionDetections,
   parseBidSectionDetectionSummary,
@@ -2585,23 +2585,33 @@ export async function saveContentPlanningResult(
  * 正文写作阶段的结果（8.10c3c1，桌面版 Agent 完成后写入的 正文/<id>.html 与 section_words）：各节正文经 8.10a 的白名单规范化后整体替换
  * （全文重新生成时即替换旧正文），同时整体替换运行进度，在同一事务中完成。在项目锁内核对输入签名，不符时不写入、返回 false。
  * 正文不能入库时抛 SectionBodyRejectedError（422），节点不在目录中 404、不是 ai-generate 叶子 409，超出存储配额 413（都不写入）；
- * 节点 id 不是 uuid、运行进度不合法是调用方的程序错误，抛 TypeError。
+ * 节点 id 不是 uuid、运行进度不合法是调用方的程序错误，抛 TypeError。写入后返回作废的配图张数（8.10d5b）。
  */
 export async function saveContentWritingResult(
   db: Kysely<Database>,
   context: TenantContext,
   projectId: string,
-  input: { bodies: readonly { nodeId: string; html: string }[]; runtime: ContentRuntime },
+  input: {
+    bodies: readonly { nodeId: string; html: string }[];
+    runtime: ContentRuntime;
+    /**
+     * 配图的作废（8.10d5b）：正文写入之后，本任务记下的工作区图片对应的产物（artifactIds）与本任务链创建的图片（jobIds）中没有被任何
+     * 小节引用的，在同一事务中标为已被替换（sectionBodies.ts 的 supersedeUnreferencedImages）。
+     */
+    images?: { artifactIds: readonly string[]; jobIds: readonly string[] };
+  },
   expectedSignature: string,
-): Promise<boolean> {
+): Promise<false | { supersededImages: number }> {
   const bodies = input.bodies.map((body) => [uuid(body.nodeId, '节点 id'), prepareSectionBody(body.html)] as const);
   const runtime = serializeRuntime(input.runtime);
+  const images = input.images ? { artifactIds: input.images.artifactIds.map((id) => uuid(id, '图片产物 id')), jobIds: input.images.jobIds.map((id) => uuid(id, '任务 id')) } : null;
   return withTenant(db, context, async (trx) => {
     await lockProject(trx, projectId);
     if ((await readContentGenerationSignature(trx, projectId)) !== expectedSignature) return false;
     for (const [id, body] of bodies) await writeSectionBody(trx, context.orgId, projectId, id, body);
     await writeMeta(trx, context, projectId, { content_generation_runtime: runtime });
-    return true;
+    const superseded = images ? await supersedeUnreferencedImages(trx, projectId, images) : [];
+    return { supersededImages: superseded.length };
   });
 }
 

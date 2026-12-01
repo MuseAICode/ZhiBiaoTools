@@ -48,6 +48,8 @@ export interface NewArtifact {
   sourceFileId?: string | null;
   /** 样张输入的 SHA-256（32 字节）：template-preview 必填（且不能有项目和来源文件），其他种类不能有。 */
   previewSha256?: Buffer | null;
+  /** 创建它的任务（迁移 0049，8.10d5b）：须是同一项目的任务，产物必须属于项目。 */
+  jobId?: string | null;
 }
 
 export interface PendingArtifact {
@@ -85,6 +87,7 @@ function assertNewArtifact(input: NewArtifact): void {
     return;
   }
   if (input.previewSha256) throw new TypeError('只有样张产物有输入哈希');
+  if (input.jobId && !input.projectId) throw new TypeError('记下任务的产物必须属于一个项目');
   if (input.kind === TECHNICAL_PLAN_EXPORT_KIND || input.kind === FEASIBILITY_REPORT_EXPORT_KIND) {
     if (!input.projectId || input.sourceFileId) throw new TypeError('整本导出与可研导出必须属于一个项目、不能有来源文件');
     return;
@@ -111,6 +114,7 @@ export async function beginArtifact(db: Kysely<Database>, context: TenantContext
         project_id: input.projectId ?? null,
         source_file_id: input.sourceFileId ?? null,
         preview_sha256: input.previewSha256 ?? null,
+        job_id: input.jobId ?? null,
         kind: input.kind,
         name: input.name,
         mime: input.mime,

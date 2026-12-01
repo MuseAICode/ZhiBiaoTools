@@ -617,10 +617,16 @@ describe('入库：经 render-html 转 PNG、按上传图片的规则校验、�
       trx.insertInto('projects').values({ org_id: ctx.orgId, kind: 'technical-plan', name: '项目', created_by: ctx.userId }).returning('id').executeTakeFirstOrThrow(),
     );
     const objectStore = memoryStore();
+    // 入库的图片记下创建它的任务（迁移 0049，8.10d5b）：须是同一项目的任务。
+    const jobId = randomUUID();
+    await superuser.insertInto('jobs').values({
+      id: jobId, org_id: ctx.orgId, project_id: project.id, user_id: ctx.userId, type: 'test-image-job', status: 'running', run_id: randomUUID(),
+      lease_expires_at: new Date(Date.now() + 60_000), started_at: new Date(),
+    }).execute();
     return {
       ctx,
       objectStore,
-      context: { jobId: randomUUID(), signal: new AbortController().signal, log: async () => {}, sandbox: driver, db: appDb, tenant: ctx, objectStore, projectId: project.id },
+      context: { jobId, signal: new AbortController().signal, log: async () => {}, sandbox: driver, db: appDb, tenant: ctx, objectStore, projectId: project.id },
     };
   }
 
@@ -681,8 +687,11 @@ describe('入库：经 render-html 转 PNG、按上传图片的规则校验、�
     const stored = await services.store([fakePng(8, 8), fakePng(8, 8)]);
     expect(stored[0]).toEqual({ status: 'failed', error: '图片入库失败，请重新转图' });
     const id = (stored[1] as { artifactId: string }).artifactId;
-    const row = await superuser.selectFrom('artifacts').select(['kind', 'mime', 'name', 'project_id']).where('id', '=', id).executeTakeFirstOrThrow();
-    expect(row).toEqual({ kind: 'image', mime: 'image/png', name: 'content-image-002.png', project_id: context.projectId });
+    const row = await superuser.selectFrom('artifacts').select(['kind', 'mime', 'name', 'project_id', 'job_id']).where('id', '=', id).executeTakeFirstOrThrow();
+    // 记下创建它的任务（迁移 0049，8.10d5b）。
+    expect(row).toEqual({ kind: 'image', mime: 'image/png', name: 'content-image-002.png', project_id: context.projectId, job_id: context.jobId });
+    const first = (results[0] as { artifactId: string }).artifactId;
+    expect(await superuser.selectFrom('artifacts').select('job_id').where('id', '=', first).executeTakeFirstOrThrow()).toEqual({ job_id: context.jobId });
   });
 
   it('正文配图的读回（8.10d3b，services.load）：只读回本项目中可访问的 PNG 图片产物，其他一律为 null', async () => {
@@ -699,7 +708,10 @@ describe('入库：经 render-html 转 PNG、按上传图片的规则校验、�
     const other = await withTenant(appDb, ctx, (trx) =>
       trx.insertInto('projects').values({ org_id: ctx.orgId, kind: 'technical-plan', name: '另一个项目', created_by: ctx.userId }).returning('id').executeTakeFirstOrThrow(),
     );
-    const { stored: elsewhere } = await storeGeneratedImages({ ...context, projectId: other.id }, [{ index: 0, data: fakePng(10, 10), declaredType: null }], { createRetryDelaysMs: [] });
+    // 产物记下的任务须属于同一项目（迁移 0049）：另一个项目的图片由那个项目的任务写入。
+    const otherJob = randomUUID();
+    await superuser.insertInto('jobs').values({ id: otherJob, org_id: ctx.orgId, project_id: other.id, user_id: ctx.userId, type: 'test-image-job', status: 'queued' }).execute();
+    const { stored: elsewhere } = await storeGeneratedImages({ ...context, projectId: other.id, jobId: otherJob }, [{ index: 0, data: fakePng(10, 10), declaredType: null }], { createRetryDelaysMs: [] });
     expect(await services.load(elsewhere[0]!.artifactId)).toBeNull();
     // 其他组织的（RLS 不可见）。
     const foreign = await storeContext(sandbox.driver);

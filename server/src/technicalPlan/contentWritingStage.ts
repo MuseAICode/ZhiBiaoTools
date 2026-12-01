@@ -18,7 +18,12 @@
 //   文件（原件在 worker 的内存中，登记随检查点保存）；提交校验与 fix-submission-issues 的复查在保护开始后比对图片块。续跑后记录的原件
 //   不可用时按当前文件补建（桌面版“旧任务缺少记录时按当前文件补建”）；
 // - 配图（8.10c3c1 用户决定）：配图工具（8.10d）接入之前，写作材料与提示词按“无图”给出（编排中的配图标记保留），小节中出现 img 时
-//   按阻塞问题交回 Agent 删除；8.10d 接入时去掉。
+//   按阻塞问题交回 Agent 删除；8.10d5c 接入时去掉；
+// - 配图产物（8.10d5b，contentImageArtifacts.ts）：检查点另存工作区图片与图片产物的对应关系（ContentImageAssets）、generate-section-images
+//   的生成次数与参与本轮写作的任务（本任务与失败后重试所接续的任务）。提交校验另检查正文引用的工作区图片都有对应的产物；入库时把
+//   img 的 data-app-asset-ref 换成产物 id，并在同一事务中作废没有被任何小节引用的配图——对应关系中的，以及参与本轮写作的任务创建的
+//   （迁移 0049 的 job_id：含 worker 在图片已入库、检查点尚未保存时崩溃遗留的，与经网关入库的 AI 图，#136 用户决定），之后由清理任务
+//   删除、不再计入组织存储配额。配图工具与执行函数随 8.10d5c 接入，本项之前对应关系与计数为空。
 //
 // 日志只写阶段、节数与字数，不写正文、任务文件与模型输出。
 import type { AgentPromptTool } from '../agent/entry.ts';
@@ -40,7 +45,10 @@ import {
 } from './contentImageProtection.ts';
 import { CONTENT_PLANNING_STAGE, type ContentWordControl, type LeafContext, type StoredContentPlan } from './contentPlanning.ts';
 import { createContentSectionEditActivity } from './contentSectionEditing.ts';
+import { bindContentImageArtifacts, contentImageArtifactIssues } from './contentImageArtifacts.ts';
 import { createGenerateSectionsExecutor, GENERATE_SECTIONS_TOOL, parseGenerateSectionsState, type GenerateSectionsState } from './contentSectionGeneration.ts';
+import { parseGenerateSectionImagesState, type GenerateSectionImagesState } from './contentSectionImageGeneration.ts';
+import { createContentImageAssets, parseContentImageAssetsState, type ContentImageAssets, type ContentImageAssetsState } from './contentSectionImageRender.ts';
 import { contentSectionWritingMaterials } from './contentSectionWriting.ts';
 import {
   contentSubmissionRepair,
@@ -117,6 +125,9 @@ export const CONTENT_TASK_ARTIFACT_FILES: readonly string[] = Object.freeze([
 /** 配图工具（8.10d）接入之前的处理（8.10c3c1 用户决定）。 */
 export const CONTENT_IMAGES_UNAVAILABLE_LOG = '配图功能尚未开放，本次正文按无图生成（编排中的配图标记保留）。';
 export const CONTENT_NO_IMAGE_MESSAGE = '本次正文按无图生成（配图功能尚未开放），删除本节的 img 与图片块';
+/** 失败后重试的次数超过检查点能记下的任务数（见 ContentWritingState.jobIds）。 */
+export const CONTENT_RETRY_LIMIT_CODE = 'TECHNICAL_PLAN_CONTENT_RETRY_LIMIT';
+export const CONTENT_RETRY_LIMIT_MESSAGE = '正文生成的失败重试次数过多，请重新生成正文';
 
 /** checkpoint 中写作阶段的状态。 */
 export interface ContentWritingState {
@@ -128,9 +139,20 @@ export interface ContentWritingState {
   readonly localRegeneration: boolean;
   readonly generate: GenerateSectionsState;
   readonly protection: ContentImageProtectionState;
+  /** 工作区图片与图片产物的对应关系（8.10d5b；没有这一项的旧检查点为空）。 */
+  readonly images: ContentImageAssetsState;
+  /** generate-section-images 的生成次数（8.10d3b 的 state()，8.10d5b；没有这一项的旧检查点为空）。 */
+  readonly imageGeneration: GenerateSectionImagesState;
+  /** 参与本轮写作的任务（本任务与失败后重试所接续的任务，按加入顺序；8.10d5b，入库时作废它们创建、没有被引用的配图）。 */
+  readonly jobIds: readonly string[];
   /** 正文已入库（之后的阶段接入之前，任务以固定错误结束）。 */
   readonly saved?: true;
 }
+
+/** 参与本轮写作的任务至多这么多个（每次失败后重试加一个）。 */
+export const CONTENT_WRITING_JOBS_MAX = 1_000;
+/** 任务 id（数据库中为 uuid，入库时由 store.ts 再核对）。 */
+const isJobId = (id: unknown): id is string => typeof id === 'string' && id.length > 0 && id.length <= 64;
 
 const isPlainRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
@@ -142,10 +164,11 @@ function invalidCheckpoint(): JobError {
 export function parseContentWritingState(raw: unknown): ContentWritingState | null {
   if (raw === undefined || raw === null) return null;
   if (!isPlainRecord(raw)) throw invalidCheckpoint();
-  const { targetIds, planningHandoff, localRegeneration, generate, protection, saved } = raw;
+  const { targetIds, planningHandoff, localRegeneration, generate, protection, images, imageGeneration, jobIds, saved } = raw;
   if (
     !Array.isArray(targetIds) || !targetIds.every((id) => typeof id === 'string') ||
     typeof planningHandoff !== 'boolean' || typeof localRegeneration !== 'boolean' ||
+    (jobIds !== undefined && (!Array.isArray(jobIds) || jobIds.length > CONTENT_WRITING_JOBS_MAX || !jobIds.every(isJobId))) ||
     (saved !== undefined && saved !== true)
   ) {
     throw invalidCheckpoint();
@@ -157,6 +180,9 @@ export function parseContentWritingState(raw: unknown): ContentWritingState | nu
       localRegeneration,
       generate: parseGenerateSectionsState(generate),
       protection: parseContentImageProtectionState(protection),
+      images: parseContentImageAssetsState(images),
+      imageGeneration: parseGenerateSectionImagesState(imageGeneration),
+      jobIds: [...new Set((jobIds as string[] | undefined) ?? [])],
       ...(saved === true ? { saved: true as const } : {}),
     };
   } catch (error) {
@@ -276,11 +302,25 @@ export async function runContentWritingStage(input: ContentWritingStageInput): P
     await writeInputs();
     await protectOtherSections(run, leaves, new Set(targetIds), context.signal);
     await saveContentGenerationRuntime(db, tenant, projectId, contentRuntimeForWriting(state.contentGenerationRuntime, new Date()));
-    writing = { targetIds: [...targetIds], planningHandoff, localRegeneration, generate: { attempts: {}, warmups: 0 }, protection: { active: false } };
+    writing = {
+      targetIds: [...targetIds],
+      planningHandoff,
+      localRegeneration,
+      generate: { attempts: {}, warmups: 0 },
+      protection: { active: false },
+      images: { assets: {} },
+      imageGeneration: { attempts: {} },
+      jobIds: [context.jobId],
+    };
     await run.checkpoint({ ...input.taskState, writing }, 15);
   } else if (run.unavailableProtectedFiles.some((path) => files.some((file) => file.path === path))) {
     // 续跑时材料在快照中；原件不可用（快照中的副本被改动）时按同一输入重新放入。
     await writeInputs();
+  }
+  // 失败后重试接续的写作状态（8.10c3c2）：本任务也参与本轮写作（续跑时已在其中）。
+  if (!writing.jobIds.includes(context.jobId)) {
+    if (writing.jobIds.length >= CONTENT_WRITING_JOBS_MAX) throw new JobError(CONTENT_RETRY_LIMIT_CODE, CONTENT_RETRY_LIMIT_MESSAGE);
+    writing = { ...writing, jobIds: [...writing.jobIds, context.jobId] };
   }
 
   let model;
@@ -293,6 +333,7 @@ export async function runContentWritingStage(input: ContentWritingStageInput): P
     records: await loadImageRecords(run, writing.protection.active, submissionTargets, context.signal),
     persist: (content) => writeImageRecord(run, content, context.signal),
   });
+  const assets = createContentImageAssets(writing.images);
   const activity = createContentSectionEditActivity();
   const savedIds = new Set<string>();
   const generator = createGenerateSectionsExecutor({
@@ -308,7 +349,8 @@ export async function runContentWritingStage(input: ContentWritingStageInput): P
       await context.setProgress(15 + Math.floor((65 * savedIds.size) / Math.max(targets.length, 1)));
     },
   });
-  const current = (): ContentWritingState => ({ ...writing!, generate: generator.state(), protection: protection.state() });
+  // generate-section-images 的计数随 8.10d5c 接入执行函数后取它的 state()，之前原样保存。
+  const current = (): ContentWritingState => ({ ...writing!, generate: generator.state(), protection: protection.state(), images: assets.state() });
 
   // 最近一次提交校验（修复提示词用完整的问题清单，入库用它读到的内容）。
   const checked: { last: { issues: readonly ContentSubmissionIssue[]; files: ReadonlyMap<string, ContentSubmissionFile> } | null } = { last: null };
@@ -340,7 +382,7 @@ export async function runContentWritingStage(input: ContentWritingStageInput): P
     },
     checkpointAfterPrompt: () => ({ ...input.taskState, writing: current() }),
     validate: async () => {
-      const inspected = await inspectWriting(run, submissionTargets, protection);
+      const inspected = await inspectWriting(run, submissionTargets, protection, assets);
       checked.last = inspected;
       return contentSubmissionReport({ sections: inspected.sections, issues: inspected.issues });
     },
@@ -354,15 +396,23 @@ export async function runContentWritingStage(input: ContentWritingStageInput): P
   if (!stage.value || !accepted) throw new JobError('TECHNICAL_PLAN_CONTENT_INVALID', '正文结果不可用');
   if (context.signal.aborted) throw new JobInterruptedError();
 
-  // 入库：提交校验读到的同一份内容（不再读回沙箱中的副本）。
-  const bodies = submissionTargets.map((target) => ({ nodeId: target.id, html: accepted.files.get(target.file)!.data!.toString('utf8') }));
-  let written: boolean;
+  // 入库：提交校验读到的同一份内容（不再读回沙箱中的副本），配图引用换成图片产物 id；没有被引用的配图在同一事务中作废（见文件头）。
+  const bodies = submissionTargets.map((target) => ({
+    nodeId: target.id,
+    html: bindContentImageArtifacts(accepted.files.get(target.file)!.data!.toString('utf8'), (path) => assets.artifactId(path)),
+  }));
+  const finished = current();
+  let written: Awaited<ReturnType<typeof saveContentWritingResult>>;
   try {
     written = await saveContentWritingResult(
       db,
       tenant,
       projectId,
-      { bodies, runtime: contentRuntimeAfterWriting(state.contentGenerationRuntime, stage.value.sections, new Date()) },
+      {
+        bodies,
+        runtime: contentRuntimeAfterWriting(state.contentGenerationRuntime, stage.value.sections, new Date()),
+        images: { artifactIds: [...new Set(Object.values(finished.images.assets))], jobIds: finished.jobIds },
+      },
       signature,
     );
   } catch (error) {
@@ -376,21 +426,31 @@ export async function runContentWritingStage(input: ContentWritingStageInput): P
   if (!written) throw new JobError('TECHNICAL_PLAN_INPUT_CHANGED', '招标文件、解析结果、原方案、目录、生成配置或全局事实已变化，本次结果已丢弃，请重新开始');
   const totalWords = stage.value.sections.reduce((sum, section) => sum + section.words, 0);
   await context.log(`正文写作完成，${bodies.length} 个小节的正文已保存，共 ${totalWords} 字。`);
-  await run.checkpoint({ ...input.taskState, writing: { ...current(), saved: true } }, 85);
+  if (written.supersededImages > 0) await context.log(`本次生成、未被正文引用的 ${written.supersededImages} 张配图已作废。`);
+  await run.checkpoint({ ...input.taskState, writing: { ...finished, saved: true } }, 85);
 }
 
-/** 读取结果清单与各目标小节并检查（提交校验；保护开始后比对图片块；无图时另检查 img）。 */
+/** 读取结果清单与各目标小节并检查（提交校验；保护开始后比对图片块；引用的图片须有对应的产物；无图时另检查 img）。 */
 async function inspectWriting(
   run: Pick<AgentRun, 'readFiles'>,
   targets: readonly ContentSubmissionTarget[],
   protection: Pick<ContentImageProtection, 'recorded'>,
+  assets: Pick<ContentImageAssets, 'artifactId'>,
 ): Promise<{ sections: readonly ContentSectionSummary[]; issues: readonly ContentSubmissionIssue[]; files: ReadonlyMap<string, ContentSubmissionFile> }> {
   const manifest = (await run.readFiles([CONTENT_RESULT_FILE], { maxFileBytes: CONTENT_RESULT_READ_MAX_BYTES, maxTotalBytes: CONTENT_RESULT_READ_MAX_BYTES })).get(CONTENT_RESULT_FILE);
   const { files, existingImages } = await readContentSectionFiles(run, targets);
   const all = new Map<string, ContentSubmissionFile>(files);
   if (manifest) all.set(CONTENT_RESULT_FILE, manifest);
   const inspection = inspectContentSubmission({ targets, files: all, existingImages, recordedImages: (file) => protection.recorded(file) });
-  return { sections: inspection.sections, issues: [...inspection.issues, ...contentNoImageIssues(targets, all)], files: all };
+  return {
+    sections: inspection.sections,
+    issues: [
+      ...inspection.issues,
+      ...contentImageArtifactIssues(targets, all, existingImages, (path) => assets.artifactId(path)),
+      ...contentNoImageIssues(targets, all),
+    ],
+    files: all,
+  };
 }
 
 /** 图片保护记录写进工作区并登记为受保护文件（整组替换）。 */

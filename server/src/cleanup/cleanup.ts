@@ -8,6 +8,8 @@
 // - 模板样张（迁移 0027）：样张产物与其他产物同一路径（过期条件加上“创建超过 24 小时”），样张请求没有对象，24 小时后删行；
 // - Agent 工作区快照（迁移 0040）：与产物同一路径（先删对象、再删行，遗留的写入计入 uploading 类），在项目之前删除；
 // - 冻结到期收尾（ai_usage_expire_holds，属主 bidtools_billing）以应用角色调用，不经清理角色（原来在 api 的定时器中）；
+// - 遗留的任务图片（迁移 0049，8.10d5b，#141 用户决定 1）：没有正文引用、创建它的任务已结束超过 7 天、项目中已没有可续用它的重试的
+//   图片标为已被替换（cleanup_supersede_job_images，条件见迁移文件头），之后与其他已被替换的产物一样在替换窗口后删除、释放配额；
 // - 每批按类别各记一行结构化日志：删除条数、对象数、失败数和耗时，不含对象键、文件名和内容。
 // 多个 worker 同时执行是安全的：删行的函数会重新检查条件，删除已不存在的对象不报错，只会多做一次。
 import type { FastifyBaseLogger } from 'fastify';
@@ -18,7 +20,7 @@ import type { Database } from '../db/schema.ts';
 import type { ObjectLister, ObjectStore } from '../files/objectStore.ts';
 
 export const CLEANUP_CATEGORIES = [
-  'holds', 'artifacts', 'files', 'uploading', 'agent_workspaces', 'projects', 'orphans', 'jobs', 'job_events', 'template_preview_requests',
+  'holds', 'job_images', 'artifacts', 'files', 'uploading', 'agent_workspaces', 'projects', 'orphans', 'jobs', 'job_events', 'template_preview_requests',
 ] as const;
 export type CleanupCategory = (typeof CLEANUP_CATEGORIES)[number];
 
@@ -222,6 +224,9 @@ export function createCleaner(options: CleanerOptions): Cleaner {
       const results: CleanupCategoryResult[] = [];
       const steps: [CleanupCategory[], () => Promise<CleanupCategoryResult | CleanupCategoryResult[]>][] = [
         [['holds'], () => count('holds', () => expireStaleHolds(db))],
+        // 只标为已被替换（没有对象要删），在产物之前执行。
+        [['job_images'], () => count('job_images', async () =>
+          (await sql<{ n: number }>`SELECT cleanup_supersede_job_images(${batchSize}) AS n`.execute(db)).rows[0]!.n)],
         [['artifacts', 'files', 'uploading', 'agent_workspaces'], () => artifactsAndFiles(signal)],
         [['projects'], () => count('projects', async () =>
           (await sql<{ n: number }>`SELECT cleanup_delete_projects(${batchSize}) AS n`.execute(db)).rows[0]!.n)],

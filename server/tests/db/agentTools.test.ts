@@ -607,6 +607,7 @@ describe('回滚 0037', () => {
     await database.destroy();
     const owner = connect(testDb.ownerConfig);
     try {
+      expect((await migrateDown(owner)).results?.map((result) => result.migrationName)).toEqual(['0049_artifact_job']);
       expect((await migrateDown(owner)).results?.map((result) => result.migrationName)).toEqual(['0048_default_image_model']);
       expect((await migrateDown(owner)).results?.map((result) => result.migrationName)).toEqual(['0047_agent_tool_requests']);
       expect((await migrateDown(owner)).results?.map((result) => result.migrationName)).toEqual(['0046_technical_plan_section_bodies']);
