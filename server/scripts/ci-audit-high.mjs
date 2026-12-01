@@ -15,13 +15,9 @@ const SEVERE = new Set(['high', 'critical']);
  * - reason：为什么可暂时接受（范围、是否进入生产）。
  * 到期后请删除该项或在修复后一并移除。
  */
-export const AUDIT_ALLOWLIST = Object.freeze([
-  Object.freeze({
-    id: 'GHSA-fc5q-39xc-vjpf',
-    until: '2026-12-02',
-    reason: 'picomatch ReDoS，仅经 vitest/vite 的开发依赖链间接引入（server 生产依赖树与运行时镜像不含，npm ls picomatch --omit=dev 为空）；尚无 >4.0.7 的修复版本。',
-  }),
-]);
+// 当前没有豁免。曾登记的 GHSA-fc5q-39xc-vjpf（picomatch ReDoS）已于 2026-11-18 被公告方撤回（判定不是安全问题），
+// npm audit 不再报告，已移除。
+export const AUDIT_ALLOWLIST = Object.freeze([]);
 
 /** 从 advisory 的 url 取出公告编号（末段）。 */
 function advisoryId(url) {
