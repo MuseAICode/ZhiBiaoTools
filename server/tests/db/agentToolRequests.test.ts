@@ -428,6 +428,7 @@ describe('回滚 0047', () => {
   it('删除请求表与触发器函数', async () => {
     const owner = connect(testDb.ownerConfig);
     try {
+      expect((await migrateDown(owner)).results?.map((result) => result.migrationName)).toEqual(['0049_artifact_job']);
       expect((await migrateDown(owner)).results?.map((result) => result.migrationName)).toEqual(['0048_default_image_model']);
       const down = await migrateDown(owner);
       expect(down.error).toBeUndefined();

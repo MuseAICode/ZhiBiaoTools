@@ -366,6 +366,8 @@ export interface ArtifactsTable {
   superseded_at: ColumnType<Date | null, never, Date>;
   /** 样张输入的哈希（迁移 0027）：只有 template-preview 有，用于在组织内复用最近的结果。 */
   preview_sha256: ColumnType<Buffer | null, Buffer | null | undefined, never>;
+  /** 创建它的任务（迁移 0049，8.10d5b）：任务中写入的产物登记时写入，须是同一项目的任务（AR006），之后不能改；其他产物为空。 */
+  job_id: ColumnType<string | null, string | null | undefined, never>;
 }
 
 /**

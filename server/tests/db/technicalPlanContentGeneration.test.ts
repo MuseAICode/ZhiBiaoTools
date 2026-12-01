@@ -12,11 +12,13 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import type { FastifyInstance } from 'fastify';
-import type { Kysely } from 'kysely';
+import { sql, type Kysely } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AGENT_TASK_LIMITS } from '../../src/agent/budget.ts';
 import type { AgentRun, AgentStageOptions, JobAgent } from '../../src/agent/execution.ts';
 import { buildApp } from '../../src/app.ts';
+import { createCleaner } from '../../src/cleanup/cleanup.ts';
+import { withTenant } from '../../src/db/tenant.ts';
 import { writeArtifact } from '../../src/artifacts/store.ts';
 import { DEFAULT_AUTH_RATE_LIMITS, type AuthRateLimitSettings } from '../../src/auth/rateLimit.ts';
 import { creditOrganization } from '../../src/billing/ledger.ts';
@@ -52,6 +54,7 @@ import {
 } from '../../src/technicalPlan/store.ts';
 import { fastHasher, sameSiteHeaders, testConfig } from '../helpers.ts';
 import { connect, createTestDatabase, type TestDatabase } from './harness.ts';
+import { testLogger } from './jobFixtures.ts';
 
 const PASSWORD = 'quiet-harbor-maple-91';
 
@@ -500,7 +503,7 @@ describe('Store', () => {
     const runtime = { generation_started: true, phase: 'generating', section_words: { [LEAVES[0]!]: 12 } };
     expect(await saveContentWritingResult(appDb, member.context, projectId, { bodies, runtime }, 'other')).toBe(false);
     expect(await getSectionBody(appDb, member.context, projectId, LEAVES[0]!)).toBeNull();
-    expect(await saveContentWritingResult(appDb, member.context, projectId, { bodies, runtime }, signature)).toBe(true);
+    expect(await saveContentWritingResult(appDb, member.context, projectId, { bodies, runtime }, signature)).toEqual({ supersededImages: 0 });
     expect((await getSectionBody(appDb, member.context, projectId, LEAVES[1]!))!.html).toBe('<!-- app:block -->\n<p id="s_p001">第 2 节说明施工组织安排。</p>');
     expect((await loadTechnicalPlan(appDb, member.context, projectId)).contentGenerationRuntime).toEqual(runtime);
     // 整体替换；一节不能入库时整次不写（含运行进度）。
@@ -515,6 +518,104 @@ describe('Store', () => {
     expect((await getSectionBody(appDb, member.context, projectId, LEAVES[0]!))!.html).toContain('第 1 节');
     const other = await newOrg();
     expect(await saveContentWritingResult(appDb, other.context, projectId, { bodies, runtime }, signature)).toBe(false);
+  });
+
+  it('配图的作废（8.10d5b）：入库时没有被任何小节引用的配图——对应关系中的与参与写作的任务创建的（含崩溃遗留、经网关入库的）——在同一事务中标为已被替换，清理后组织存储配额随之释放；其他的不动', async () => {
+    const member = await newOrg();
+    const projectId = await fixture(member);
+    const otherProject = await fixture(member);
+    const signature = await contentGenerationInputSignature(appDb, member.context, projectId);
+    const job = async (project: string) => {
+      const id = randomUUID();
+      await superuser.insertInto('jobs').values({ id, org_id: member.orgId, project_id: project, user_id: member.userId, type: CONTENT_GENERATION_JOB_TYPE, status: 'queued' }).execute();
+      return id;
+    };
+    const [current, retried, unrelated, elsewhere] = [await job(projectId), await job(projectId), await job(projectId), await job(otherProject)];
+    let size = 100;
+    const image = async (jobId: string | null, project = projectId) => {
+      size += 1;
+      return (await writeArtifact(appDb, member.context, memoryStore, { kind: 'image', name: 'content-image-001.png', mime: 'image/png', projectId: project, jobId }, Buffer.alloc(size, 1))).id;
+    };
+    const kept = {
+      referenced: await image(current), // 本次入库的正文引用
+      referencedElsewhere: await image(retried), // 已保存的其他小节引用
+      unrelatedJob: await image(unrelated), // 不参与本轮写作的任务创建的
+      noJob: await image(null), // 不是任务创建的
+      otherProject: await image(elsewhere, otherProject), // 其他项目的（误列入对应关系）
+    };
+    const dropped = {
+      mappedUnused: await image(current), // 对应关系中、最终未被引用
+      crashOrphan: await image(current), // 崩溃遗留：不在对应关系中
+      retriedOrphan: await image(retried), // 失败后重试所接续的任务创建、未被引用（如经网关入库的 AI 图）
+    };
+    const figure = (artifactId: string) =>
+      `<!-- app:block -->\n<figure id="s_f001" data-app-generation="aiImage" data-app-size="wide" data-app-fit="contain"><template data-app-role="prompt">提示</template><img alt="图" data-app-asset-ref="${artifactId}"><figcaption>图 1</figcaption></figure>`;
+    const runtime = { generation_started: true, phase: 'generating' };
+    expect(await saveContentWritingResult(appDb, member.context, projectId, { bodies: [{ nodeId: LEAVES[1]!, html: figure(kept.referencedElsewhere) }], runtime }, signature)).toEqual({ supersededImages: 0 });
+
+    const usage = async () =>
+      BigInt((await withTenant(appDb, member.context, (trx) => sql<{ n: string }>`SELECT files_org_usage_bytes(${member.orgId}::uuid) AS n`.execute(trx))).rows[0]!.n);
+    const before = await usage();
+    const result = await saveContentWritingResult(
+      appDb,
+      member.context,
+      projectId,
+      {
+        bodies: [{ nodeId: LEAVES[0]!, html: figure(kept.referenced) }],
+        runtime,
+        images: { artifactIds: [kept.referenced, dropped.mappedUnused, kept.otherProject], jobIds: [retried, current] },
+      },
+      signature,
+    );
+    expect(result).toEqual({ supersededImages: 3 });
+    const rows = await superuser.selectFrom('artifacts').select(['id', 'superseded_at']).where('id', 'in', [...Object.values(kept), ...Object.values(dropped)]).execute();
+    const superseded = new Set(rows.filter((row) => row.superseded_at !== null).map((row) => row.id));
+    expect(Object.values(dropped).every((id) => superseded.has(id))).toBe(true);
+    expect(Object.values(kept).some((id) => superseded.has(id))).toBe(false);
+    // 正文引用的是产物 id；作废之后、清理之前仍计入配额（迁移 0023）。
+    expect((await getSectionBody(appDb, member.context, projectId, LEAVES[0]!))!.imageArtifactIds).toEqual([kept.referenced]);
+    const droppedBytes = BigInt((await superuser.selectFrom('artifacts').select(sql<string>`sum(size_bytes)`.as('n')).where('id', 'in', Object.values(dropped)).executeTakeFirstOrThrow()).n);
+    expect(await usage()).toBe(before + BigInt(Buffer.byteLength(figure(kept.referenced))));
+
+    // 清理任务在替换窗口之后删除（先删对象、再删行），组织存储配额随之释放。
+    // 把替换时间推到窗口之前（测试用：只在这一事务中跳过守卫触发器，守卫只允许由空设为当前时间）。
+    await superuser.transaction().execute(async (trx) => {
+      await sql`SET LOCAL session_replication_role = replica`.execute(trx);
+      await trx.updateTable('artifacts').set({ superseded_at: new Date(Date.now() - 400 * 24 * 3600 * 1000) }).where('id', 'in', Object.values(dropped)).execute();
+    });
+    const afterSave = await usage();
+    const store = { ...memoryStore, list: async () => ({ objects: [], truncated: false }) };
+    await createCleaner({ db: appDb, objectStore: store, log: testLogger().log }).runBatch();
+    expect(await usage()).toBe(afterSave - droppedBytes);
+    expect(await superuser.selectFrom('artifacts').select('id').where('id', 'in', Object.values(dropped)).execute()).toEqual([]);
+    expect((await superuser.selectFrom('artifacts').select('id').where('id', 'in', Object.values(kept)).execute()).length).toBe(Object.keys(kept).length);
+    // 再次入库：已作废的不再计入，没有可作废的。
+    expect(
+      await saveContentWritingResult(appDb, member.context, projectId, { bodies: [{ nodeId: LEAVES[0]!, html: figure(kept.referenced) }], runtime, images: { artifactIds: [], jobIds: [current, retried] } }, signature),
+    ).toEqual({ supersededImages: 0 });
+  });
+
+  it('产物记下的任务（迁移 0049）：须是同一组织、同一项目的任务（AR006），必须属于项目，写入后不能改', async () => {
+    const member = await newOrg();
+    const projectId = await fixture(member);
+    const otherProject = await fixture(member);
+    const other = await newOrg();
+    const job = async (orgId: string, project: string, userId: string) => {
+      const id = randomUUID();
+      await superuser.insertInto('jobs').values({ id, org_id: orgId, project_id: project, user_id: userId, type: CONTENT_GENERATION_JOB_TYPE, status: 'queued' }).execute();
+      return id;
+    };
+    const own = await job(member.orgId, projectId, member.userId);
+    const write = (jobId: string, project: string | null = projectId) =>
+      writeArtifact(appDb, member.context, memoryStore, { kind: 'image', name: 'a.png', mime: 'image/png', projectId: project, jobId }, Buffer.from('png'));
+    const ok = await write(own);
+    expect((await superuser.selectFrom('artifacts').select('job_id').where('id', '=', ok.id).executeTakeFirstOrThrow()).job_id).toBe(own);
+    await expect(write(await job(member.orgId, otherProject, member.userId))).rejects.toMatchObject({ code: 'AR006' });
+    await expect(write(await job(other.orgId, await fixture(other), other.userId))).rejects.toMatchObject({ code: 'AR006' });
+    await expect(write(randomUUID())).rejects.toMatchObject({ code: 'AR006' });
+    await expect(write(own, null)).rejects.toThrow(TypeError);
+    // 应用角色不能改（没有这一列的 UPDATE 授权）。
+    await expect(withTenant(appDb, member.context, (trx) => trx.updateTable('artifacts').set({ job_id: null } as never).where('id', '=', ok.id).execute())).rejects.toMatchObject({ code: '42501' });
   });
 
   it('写作材料（8.10c1）：选用的模板（默认系统模板“标准投标”）与引用的知识库文档（引用顺序、完整 Markdown、全部条目）；其他组织读不到', async () => {

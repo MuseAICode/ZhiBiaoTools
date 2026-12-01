@@ -845,6 +845,7 @@ describe('回滚 0044', () => {
     await expect(superuser.updateTable('jobs').set({ pause_reason: 'waiting_for_choice' }).where('id', '=', jobId).execute()).rejects.toThrow(/jobs_pause_reason_check/);
     const migrator = connect(testDb.ownerConfig);
     try {
+      expect((await migrateDown(migrator)).results?.map((result) => result.migrationName)).toEqual(['0049_artifact_job']);
       expect((await migrateDown(migrator)).results?.map((result) => result.migrationName)).toEqual(['0048_default_image_model']);
       expect((await migrateDown(migrator)).results?.map((result) => result.migrationName)).toEqual(['0047_agent_tool_requests']);
       expect((await migrateDown(migrator)).results?.map((result) => result.migrationName)).toEqual(['0046_technical_plan_section_bodies']);

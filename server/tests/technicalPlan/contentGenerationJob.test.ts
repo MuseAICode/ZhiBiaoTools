@@ -30,6 +30,7 @@ const fake = vi.hoisted(() => ({
   writingSignature: null as string | null,
   writingError: null as unknown,
   writingSaved: [] as { input: any; signature: string }[],
+  supersededImages: 0,
   model: { provider: 'openai', model: 'gpt-test' } as unknown,
   signatureAfterPlanning: null as string | null,
 }));
@@ -61,7 +62,7 @@ vi.mock('../../src/technicalPlan/store.ts', async (importOriginal) => {
       if (fake.writingError) throw fake.writingError;
       if (signature !== (fake.writingSignature ?? fake.signature)) return false;
       fake.writingSaved.push({ input: structuredClone(input), signature });
-      return true;
+      return { supersededImages: fake.supersededImages };
     },
   };
 });
@@ -103,6 +104,7 @@ vi.mock('../../src/agent/continuation.ts', async (importOriginal) => {
 const { createTechnicalPlanJobs, CONTENT_GENERATION_JOB_TYPE } = await import('../../src/technicalPlan/jobs.ts');
 const { CONTENT_PLANNING_JSON_SCHEMA, validateContentPlanningOutput } = await import('../../src/technicalPlan/contentPlanning.ts');
 const writingStage = await import('../../src/technicalPlan/contentWritingStage.ts');
+const { CONTENT_IMAGE_NOT_GENERATED_MESSAGE } = await import('../../src/technicalPlan/contentImageArtifacts.ts');
 const imageProtectionModule = await import('../../src/technicalPlan/contentImageProtection.ts');
 const writingModule = await import('../../src/technicalPlan/contentWriting.ts');
 
@@ -582,6 +584,7 @@ beforeEach(() => {
   fake.writingSignature = null;
   fake.writingError = null;
   fake.writingSaved = [];
+  fake.supersededImages = 0;
   fake.model = { provider: 'openai', model: 'gpt-test' };
   fake.signatureAfterPlanning = null;
 });
@@ -857,6 +860,12 @@ describe('正文生成：续跑、会话与输入变化', () => {
       { signature: 'sig-1', writing: { ...writing, saved: false } },
       { signature: 'sig-1', writing: { ...writing, generate: { attempts: { a: -1 }, warmups: 0 } } },
       { signature: 'sig-1', writing: { ...writing, protection: { active: 'yes' } } },
+      // 8.10d5b：配图产物的对应关系、生成次数与参与写作的任务。
+      { signature: 'sig-1', writing: { ...writing, images: { assets: { '图片/a.png': '00000000-0000-4000-8000-00000000a001' } } } },
+      { signature: 'sig-1', writing: { ...writing, imageGeneration: { attempts: { a: 1 } } } },
+      { signature: 'sig-1', writing: { ...writing, jobIds: 'job-1' } },
+      { signature: 'sig-1', writing: { ...writing, jobIds: [''] } },
+      { signature: 'sig-1', writing: { ...writing, jobIds: Array.from({ length: writingStage.CONTENT_WRITING_JOBS_MAX + 1 }, (_, index) => `job-${index}`) } },
     ]) {
       const broken = await runServer(fakeAgent().agent, { checkpoint: { task } });
       expect(broken.error).toMatchObject({ code: 'TECHNICAL_PLAN_FAILED' });
@@ -989,7 +998,9 @@ describe('正文写作阶段（8.10c3c1）', () => {
     ...overrides,
   });
   const writingStageOf = (record: FakeRun) => record.stages.find((stage) => stage.stage === 'generating')!;
-  const INITIAL_WRITING = { generate: { attempts: {}, warmups: 0 }, protection: { active: false } };
+  const INITIAL_WRITING = { generate: { attempts: {}, warmups: 0 }, protection: { active: false }, images: { assets: {} }, imageGeneration: { attempts: {} }, jobIds: ['job-1'] };
+  /** 8.10d5b 之前的检查点没有配图产物的三项：续跑时按空的补上，本任务加入参与写作的任务。 */
+  const IMAGE_DEFAULTS = { images: { assets: {} }, imageGeneration: { attempts: {} }, jobIds: ['job-1'] };
   /** 各节按 sectionHtml 写出时的图片保护记录文件（8.10d4）。 */
   const imageRecordFile = (ids: readonly string[], html: (index: number) => string = (index) => sectionHtml(index + 1)) =>
     imageProtectionModule
@@ -1084,6 +1095,37 @@ describe('正文写作阶段（8.10c3c1）', () => {
     const total = words.reduce((sum, section) => sum + section.words, 0);
     expect(server.logs.at(-1)).toBe(`正文写作完成，6 个小节的正文已保存，共 ${total} 字。`);
     expect(record.checkpoints.explicit.at(-1)).toMatchObject({ task: { writing: { saved: true } }, progress: 85 });
+    // 8.10d5b：作废的范围是本任务记下的配图产物（这里没有）与参与写作的任务创建的图片；作废了配图时写一条日志。
+    expect(saved.input.images).toEqual({ artifactIds: [], jobIds: ['job-1'] });
+    fake.supersededImages = 2;
+    const again = await runServer(fakeAgent({ output: planningOutput(AI_LEAVES), writing: 'validate', writingFiles: files }).agent);
+    expect(again.logs.slice(-2)).toEqual([`正文写作完成，6 个小节的正文已保存，共 ${total} 字。`, '本次生成、未被正文引用的 2 张配图已作废。']);
+  });
+
+  it('配图产物（8.10d5b）：正文引用的工作区图片不是配图工具写入的为阻塞问题（不交给修复子任务）；对应关系中有的不报', async () => {
+    const IMAGE = `图片/${'2'.repeat(8)}-2222-4222-8222-${'2'.repeat(12)}.png`;
+    const withImage = `<!-- app:block -->\n<p id="s_p001">正文</p>\n<!-- app:block -->\n<figure id="s_f001" data-app-generation="aiImage" data-app-size="wide" data-app-fit="contain"><template data-app-role="prompt">提示</template><img alt="系统架构" data-app-asset-ref="${IMAGE}"><figcaption>图 1</figcaption></figure>`;
+    const writingFiles = { ...writtenFiles([LEAF(1), LEAF(2)], { [contentSectionFile(LEAF(2))]: withImage }), [IMAGE]: 'png' };
+    const writing = { targetIds: [LEAF(1), LEAF(2)], planningHandoff: true, localRegeneration: false, generate: { attempts: {}, warmups: 0 }, protection: { active: false } };
+    const checkpoint = (images: Record<string, string>) => ({
+      agent: {},
+      task: { signature: 'sig-1', planningTargetIds: [], planned: true, targetIds: [LEAF(1), LEAF(2)], writing: { ...writing, images: { assets: images } } },
+    });
+    const unbound = fakeAgent({ resumed: true, promptedStage: 'generating', writing: 'validate', writingFiles });
+    expect((await runServer(unbound.agent, { checkpoint: checkpoint({}) })).error).toMatchObject({ code: 'AGENT_SUBMISSION_FAILED' });
+    const issues = unbound.record.reports.at(-1)!.issues;
+    const listed = JSON.parse(unbound.record.files.find((file) => file.path === '程序清单/提交校验问题.json')!.content).issues;
+    const notGenerated = listed.filter((issue: { type: string }) => issue.type === 'image-ref');
+    expect(notGenerated).toEqual([
+      expect.objectContaining({ section_id: LEAF(2), severity: 'blocking', fixable: false, message: `${CONTENT_IMAGE_NOT_GENERATED_MESSAGE}：${IMAGE}` }),
+    ]);
+    expect(issues.map((issue) => issue.message)).toContain(writingStage.CONTENT_NO_IMAGE_MESSAGE);
+    const bound = fakeAgent({ resumed: true, promptedStage: 'generating', writing: 'validate', writingFiles });
+    expect((await runServer(bound.agent, { checkpoint: checkpoint({ [IMAGE]: '00000000-0000-4000-8000-00000000a002' }) })).error).toMatchObject({ code: 'AGENT_SUBMISSION_FAILED' });
+    const boundListed = JSON.parse(bound.record.files.find((file) => file.path === '程序清单/提交校验问题.json')!.content).issues;
+    expect(boundListed.filter((issue: { type: string }) => issue.type === 'image-ref')).toEqual([]);
+    expect(boundListed.map((issue: { message: string }) => issue.message)).toEqual([writingStage.CONTENT_NO_IMAGE_MESSAGE]);
+    expect(fake.writingSaved).toEqual([]);
   });
 
   it('提交不通过：修复说明按完整问题清单给出，小节问题写进 程序清单/提交校验问题.json；无图时小节中的 img 为阻塞问题；不入库', async () => {
@@ -1121,7 +1163,7 @@ describe('正文写作阶段（8.10c3c1）', () => {
     expect(record.written).toEqual([]);
     expect(fake.runtimes).toEqual([]);
     expect(record.checkpoints.explicit).toEqual([]);
-    expect((record.checkpoints.after as any).writing).toEqual(writing);
+    expect((record.checkpoints.after as any).writing).toEqual({ ...writing, ...IMAGE_DEFAULTS });
     // 保护已进入：修复说明不再建议重新生成。
     expect(record.repairs[0]).not.toContain('regenerate');
     expect(server.logs.some((line) => line.startsWith('正文 Agent 开始写作'))).toBe(false);
@@ -1269,6 +1311,10 @@ describe('正文写作中失败后重试（8.10c3c2）', () => {
     localRegeneration: false,
     generate: { attempts: { [LEAF(1)]: 1, [LEAF(2)]: 1 }, warmups: 1 },
     protection: { active: false },
+    // 8.10d5b：失败任务记下的配图产物与生成次数沿用，本任务加入参与写作的任务。
+    images: { assets: { [`图片/${'1'.repeat(8)}-1111-4111-8111-${'1'.repeat(12)}.png`]: '00000000-0000-4000-8000-00000000a001' } },
+    imageGeneration: { attempts: { ['a'.repeat(32)]: 2 } },
+    jobIds: [FAILED],
   };
   const failedTask = (overrides: Record<string, unknown> = {}) => ({ signature: 'sig-1', planningTargetIds: AI_LEAVES, planned: true, targetIds: AI_LEAVES, writing, ...overrides });
   const retrySource = (task: Record<string, unknown> = failedTask()) => ({ jobId: FAILED, regenerate: false, state: structuredClone(SOURCE), task });
@@ -1306,10 +1352,11 @@ describe('正文写作中失败后重试（8.10c3c2）', () => {
     expect(startLogs.length).toBeGreaterThan(3);
     expect(desktopRun.logs.slice(0, startLogs.length)).toEqual(startLogs);
     expect(server.logs.some((line) => line.startsWith('正文 Agent 开始') || line.includes('编排'))).toBe(false);
-    // 写作状态沿用（generate-sections 的计数、交接方式），提交通过后入库。
-    expect((record.checkpoints.after as any).writing).toEqual(writing);
+    // 写作状态沿用（generate-sections 的计数、交接方式、配图产物），本任务加入参与写作的任务；提交通过后入库，作废的范围含失败任务。
+    expect((record.checkpoints.after as any).writing).toEqual({ ...writing, jobIds: [FAILED, 'job-1'] });
     expect(fake.writingSaved).toHaveLength(1);
     expect(fake.writingSaved[0]!.input.bodies.map((body: { nodeId: string }) => body.nodeId)).toEqual(AI_LEAVES);
+    expect(fake.writingSaved[0]!.input.images).toEqual({ artifactIds: ['00000000-0000-4000-8000-00000000a001'], jobIds: [FAILED, 'job-1'] });
     expect(record.checkpoints.explicit.at(-1)).toMatchObject({ task: { planned: true, targetIds: AI_LEAVES, writing: { saved: true } }, progress: 85 });
     expect(record.workspace.get('任务/正文生成.json')).toBe('{}');
   });
