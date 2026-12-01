@@ -161,6 +161,7 @@ const APP_FUNCTIONS = [
   'cleanup_delete_projects',
   'cleanup_delete_template_preview_requests',
   'cleanup_file_candidates',
+  'cleanup_supersede_job_images',
   'cleanup_unreferenced_keys',
   'credential_library_guard',
   'export_templates_guard',

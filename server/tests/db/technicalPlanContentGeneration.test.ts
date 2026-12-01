@@ -595,6 +595,81 @@ describe('Store', () => {
     ).toEqual({ supersededImages: 0 });
   });
 
+  it('清理任务作废遗留的任务图片（#141 决定 1）：没有正文引用、创建它的任务已结束超过 7 天、项目中已没有可续用它的重试时标为已被替换，替换窗口后删除并释放配额；其他的不动', async () => {
+    const member = await newOrg();
+    const projectId = await fixture(member);
+    const quiet = await fixture(member);
+    const DAY = 24 * 3600 * 1000;
+    let created = Date.now() - 100 * DAY;
+    // 任务按创建顺序登记（最近一个正文生成任务决定能否重试）。
+    const job = async (project: string, status: 'queued' | 'succeeded' | 'failed' | 'cancelled', finishedDaysAgo = 10, type = CONTENT_GENERATION_JOB_TYPE) => {
+      const id = randomUUID();
+      created += DAY;
+      await superuser
+        .insertInto('jobs')
+        .values({
+          id, org_id: member.orgId, project_id: project, user_id: member.userId, type, status, created_at: new Date(created),
+          ...(status === 'queued' ? {} : { finished_at: new Date(Date.now() - finishedDaysAgo * DAY) }),
+          ...(status === 'failed' ? { error_code: 'X', error_message: 'x' } : {}),
+        } as never)
+        .execute();
+      return id;
+    };
+    const image = async (jobId: string | null, project = projectId) =>
+      (await writeArtifact(appDb, member.context, memoryStore, { kind: 'image', name: 'content-image-001.png', mime: 'image/png', projectId: project, jobId }, Buffer.alloc(64, 2))).id;
+    const supersededOf = async (ids: string[]) =>
+      new Set((await superuser.selectFrom('artifacts').select(['id', 'superseded_at']).where('id', 'in', ids).execute()).filter((row) => row.superseded_at).map((row) => row.id));
+    const store = { ...memoryStore, list: async () => ({ objects: [], truncated: false }) };
+    const cleaner = createCleaner({ db: appDb, objectStore: store, log: testLogger().log });
+
+    // 项目 1：最近一个正文生成任务失败（可能可以重试）时全部保留。
+    const failedOld = await job(projectId, 'failed');
+    const failedImage = await image(failedOld);
+    const recent = await job(projectId, 'cancelled', 1);
+    const recentImage = await image(recent);
+    const deletedJob = await job(projectId, 'cancelled');
+    const deletedJobImage = await image(deletedJob);
+    await superuser.deleteFrom('jobs').where('id', '=', deletedJob).execute(); // 任务记录已被清理（按已结束处理）
+    const otherType = await job(projectId, 'succeeded', 10, 'technical-plan-outline-generation');
+    const otherTypeImage = await image(otherType);
+    const referencedJob = await job(projectId, 'cancelled');
+    const referenced = await image(referencedJob);
+    const noJob = await image(null);
+    await job(projectId, 'failed'); // 最近一个正文生成任务失败
+    const signature = await contentGenerationInputSignature(appDb, member.context, projectId);
+    const figure = `<!-- app:block -->\n<figure id="s_f001" data-app-generation="aiImage" data-app-size="wide" data-app-fit="contain"><template data-app-role="prompt">提示</template><img alt="图" data-app-asset-ref="${referenced}"><figcaption>图 1</figcaption></figure>`;
+    expect(await saveContentWritingResult(appDb, member.context, projectId, { bodies: [{ nodeId: LEAVES[0]!, html: figure }], runtime: {} }, signature)).toEqual({ supersededImages: 0 });
+    const all = [failedImage, recentImage, deletedJobImage, otherTypeImage, referenced, noJob];
+    await cleaner.runBatch();
+    expect(await supersededOf(all)).toEqual(new Set());
+
+    // 之后有未结束的正文生成任务时仍保留；最近一个正文生成任务结束且不是失败后，满足条件的才作废。
+    const active = await job(projectId, 'queued');
+    await cleaner.runBatch();
+    expect(await supersededOf(all)).toEqual(new Set());
+    await superuser.updateTable('jobs').set({ status: 'cancelled', finished_at: new Date() } as never).where('id', '=', active).execute();
+    const results = await cleaner.runBatch();
+    expect(results.find((result) => result.category === 'job_images')).toMatchObject({ deleted: 3, failed: 0 });
+    // 结束超过 7 天、任务记录已删除、其他类型任务创建的被作废；结束不满 7 天、被正文引用、不是任务创建的保留。
+    expect(await supersededOf(all)).toEqual(new Set([failedImage, deletedJobImage, otherTypeImage]));
+
+    // 项目 2：没有正文生成任务，结束超过 7 天的任务遗留的图片作废。
+    const quietImage = await image(await job(quiet, 'succeeded', 8, 'technical-plan-outline-generation'), quiet);
+    await cleaner.runBatch();
+    expect(await supersededOf([quietImage])).toEqual(new Set([quietImage]));
+
+    // 替换窗口之后删除，组织存储配额随之释放。
+    const usage = async () =>
+      BigInt((await withTenant(appDb, member.context, (trx) => sql<{ n: string }>`SELECT files_org_usage_bytes(${member.orgId}::uuid) AS n`.execute(trx))).rows[0]!.n);
+    const before = await usage();
+    await superuser.transaction().execute(async (trx) => {
+      await sql`SET LOCAL session_replication_role = replica`.execute(trx);
+      await trx.updateTable('artifacts').set({ superseded_at: new Date(Date.now() - 400 * DAY) }).where('id', 'in', [failedImage, deletedJobImage, otherTypeImage, quietImage]).execute();
+    });
+    await cleaner.runBatch();
+    expect(await usage()).toBe(before - 4n * 64n);
+  });
+
   it('产物记下的任务（迁移 0049）：须是同一组织、同一项目的任务（AR006），必须属于项目，写入后不能改', async () => {
     const member = await newOrg();
     const projectId = await fixture(member);

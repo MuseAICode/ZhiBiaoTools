@@ -42,7 +42,7 @@ const MARKDOWN = 'text/markdown; charset=utf-8';
 /** 计费相关的表：清理角色对它们不能有任何权限（决定事项第 9 项）。 */
 const BILLING_TABLES = ['billing_ledger', 'org_balances', 'model_prices', 'usage_records', 'provider_credentials', 'platform_models'];
 /** 清理角色有权限的表（其余一律没有）。 */
-const CLEANUP_TABLES = ['agent_workspace_snapshots', 'artifacts', 'files', 'job_events', 'jobs', 'projects', 'template_preview_requests'];
+const CLEANUP_TABLES = ['agent_workspace_snapshots', 'artifacts', 'files', 'job_events', 'jobs', 'projects', 'technical_plan_section_images', 'template_preview_requests'];
 const TABLE_PRIVILEGES = ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'];
 const COLUMN_PRIVILEGES = ['SELECT', 'INSERT', 'UPDATE', 'REFERENCES'];
 const CLEANUP_FUNCTIONS = [
@@ -56,6 +56,7 @@ const CLEANUP_FUNCTIONS = [
   'cleanup_delete_projects',
   'cleanup_delete_template_preview_requests',
   'cleanup_file_candidates',
+  'cleanup_supersede_job_images',
   'cleanup_unreferenced_keys',
 ];
 
@@ -373,7 +374,7 @@ describe('角色与权限', () => {
     expect([...new Set(policies.rows.map((row) => row.tablename))]).toEqual(CLEANUP_TABLES);
   });
 
-  it('除 files、artifacts、projects、jobs、job_events、template_preview_requests、agent_workspace_snapshots 外，对任何表都没有权限；对这七张表只有 SELECT（列级）和 DELETE', async () => {
+  it('除 files、artifacts、projects、jobs、job_events、template_preview_requests、agent_workspace_snapshots、technical_plan_section_images 外，对任何表都没有权限；前七张表只有 SELECT（列级）和 DELETE，artifacts 另有 superseded_at 的 UPDATE（0049），technical_plan_section_images 只有 SELECT（列级，0049）', async () => {
     const { rows } = await sql<{ relname: string; privileges: string[] }>`
       SELECT c.relname,
         array(SELECT p FROM unnest(${TABLE_PRIVILEGES}::text[]) p WHERE has_table_privilege(${CLEANUP_ROLE}, c.oid, p)
@@ -384,7 +385,16 @@ describe('角色与权限', () => {
     const granted = rows.filter((row) => row.privileges.length > 0);
     expect(granted.map((row) => row.relname)).toEqual(CLEANUP_TABLES);
     // 在 JS 中排序：CI 的数据库按 en_US 排序规则比较字符串，与本机的 C 排序不同。
-    for (const row of granted) expect([...row.privileges].sort(), row.relname).toEqual(['DELETE', 'column SELECT']);
+    const expected: Record<string, string[]> = {
+      artifacts: ['DELETE', 'column SELECT', 'column UPDATE'],
+      technical_plan_section_images: ['column SELECT'],
+    };
+    for (const row of granted) expect([...row.privileges].sort(), row.relname).toEqual(expected[row.relname] ?? ['DELETE', 'column SELECT']);
+    // artifacts 的 UPDATE 只有 superseded_at 一列（遗留的任务图片标为已被替换，迁移 0049）。
+    const { rows: updatable } = await sql<{ attname: string }>`
+      SELECT a.attname FROM pg_attribute a WHERE a.attrelid = 'public.artifacts'::regclass AND a.attnum > 0 AND NOT a.attisdropped
+        AND has_column_privilege(${CLEANUP_ROLE}, 'public.artifacts'::regclass, a.attname, 'UPDATE')`.execute(superuser);
+    expect(updatable.map((row) => row.attname)).toEqual(['superseded_at']);
   });
 
   it('以清理角色直接读写计费表一律被拒绝', async () => {

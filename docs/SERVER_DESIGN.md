@@ -1113,6 +1113,7 @@ Agent 在写作阶段写完全部正文与配图后调用 `check-word-count` 统
 - **入库**：提交校验读到的同一份正文中，每个 img 的 `data-app-asset-ref` 按解析器给出的原文位置换成对应的产物 id（`bindContentImageArtifacts`，其余字符不变，含 `<template>` 中的 img），再经 8.10a 的白名单与 `writeSectionBody` 入库（引用必须是本项目已完成、未被替换的图片产物）。
 - **作废**（#136 用户决定）：`saveContentWritingResult` 在写入正文的同一事务中（项目锁内）把本项目中没有被任何小节引用的图片产物标为已被替换（`sectionBodies.ts` 的 `supersedeUnreferencedImages`）。范围是对应关系中的产物与 `jobIds` 中的任务创建的图片——后者包括 worker 在图片已入库、检查点尚未保存时崩溃遗留、不在对应关系中的图片，以及经网关入库的 AI 图片。已被替换的产物由清理任务在替换窗口之后删除（先删对象、再删行），组织存储配额随之释放（迁移 0023 起已被替换的产物在删除之前仍计入）。
 - **产物记下创建它的任务**（迁移 `0049_artifact_job`）：对应关系随检查点保存，崩溃时会丢失最近一条提示词期间的记录；产物行在写对象之前登记，`artifacts.job_id` 在同一行写入，不会丢失。`storeImagesAsPng`（AI 生图与正文配图的转图结果共用）写入任务 id；触发器 `artifacts_job_check` 要求它是同一组织、同一项目的任务（AR006），应用角色没有这一列的 UPDATE 授权。不设外键：清理任务按保留期删除已结束的任务，而已完成的产物不能再改（ON DELETE SET NULL 会被 0008 的守卫拒绝）。作废同时要求同一项目、`image`、已完成、未被替换、没有小节引用，所以任务 id 只缩小范围，不会作废别处在用的图片。
+- **清理任务作废遗留的任务图片**（#141 用户决定 1）：失败后既不重试、也不再生成的任务创建的图片不在任何一次入库的范围中。清理任务每批先执行 `cleanup_supersede_job_images`（迁移 0049，属主 `bidtools_cleanup`，与 0024 的清理函数相同的 SECURITY DEFINER 写法；类别 `job_images`），把满足以下全部条件的图片标为已被替换，之后与其他已被替换的产物一样在替换窗口后删除、释放配额：任务写入的图片（`job_id` 非空、`image`、已完成、未被替换）；没有任何小节正文引用；创建它的任务已结束超过 7 天（任务记录已被删除的按已结束处理）；项目中没有未结束的正文生成任务，且最近一个正文生成任务不是失败——失败的正文生成可以重试、重试接续失败任务的写作状态与配图，这里不在数据库中重算会话与签名，按“可能可以重试”保守保留。清理角色新增的权限：`artifacts` 的 `SELECT (job_id)`、`UPDATE (superseded_at)` 与只放行上述条件的 UPDATE 策略，`jobs` 的 `SELECT (org_id, project_id, type, created_at)`，`technical_plan_section_images` 的 `SELECT (org_id, artifact_id)` 与只读策略。
 
 ## 8. 部署架构
 

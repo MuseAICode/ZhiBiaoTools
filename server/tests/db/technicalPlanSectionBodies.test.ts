@@ -15,7 +15,7 @@ import { ORG_STORAGE_QUOTA_BYTES } from '../../src/db/migrations/0006_files.ts';
 import { MAX_ARTIFACT_BYTES } from '../../src/db/migrations/0008_artifacts.ts';
 import { TECHNICAL_PLAN_SECTION_BODY_TABLES, TECHNICAL_PLAN_SECTION_HTML_MAX_BYTES } from '../../src/db/migrations/0046_technical_plan_section_bodies.ts';
 import { migrateToLatest } from '../../src/db/migrator.ts';
-import { APP_ROLE, STORAGE_ROLE } from '../../src/db/roles.ts';
+import { APP_ROLE, CLEANUP_ROLE, STORAGE_ROLE } from '../../src/db/roles.ts';
 import type { Database } from '../../src/db/schema.ts';
 import { withTenant, type TenantContext } from '../../src/db/tenant.ts';
 import type { ObjectStore } from '../../src/files/objectStore.ts';
@@ -223,6 +223,8 @@ describe('隔离模板', () => {
       },
       // 配图引用的产物属于项目，挡住项目的物理删除（清理任务先删产物，配图行随产物删除）。
       onProjectDelete: 'restrict',
+      // 迁移 0049：清理函数的属主判断“图片有没有正文引用”，只有只读策略。
+      definerRoles: [CLEANUP_ROLE],
     },
     env,
   );

@@ -68,6 +68,11 @@ export interface ProjectTableSpec {
    * 必须显式列出；模板同样检查不能登录、没有 BYPASSRLS，且对本表只有 SELECT 和 DELETE 策略。
    */
   cleanupRoles?: readonly string[];
+  /**
+   * 清理角色在本表上的策略命令（pg_policy.polcmd），默认只有 SELECT（r）与 DELETE（d）。artifacts 另有只放行遗留任务图片的
+   * UPDATE（w，迁移 0049：标为已被替换）。必须显式列出。
+   */
+  cleanupPolicyCommands?: readonly ('r' | 'd' | 'w')[];
   /** org_id 为空、所有组织只读的系统行。只用于组织级表。 */
   systemRows?: SystemRowsSpec;
   /** 模板建的项目的 kind（策略只允许某一种项目时声明），默认 technical-plan。只用于项目级表。 */
@@ -206,7 +211,7 @@ export function describeProjectTable(spec: ProjectTableSpec, env: ProjectTableEn
         const commands = await sql<{ polcmd: string }>`
           SELECT DISTINCT p.polcmd FROM pg_policy p WHERE p.polrelid = ${table}::regclass AND ${role}::regrole = ANY (p.polroles)
           ORDER BY 1`.execute(env.admin());
-        expect(commands.rows, role).toEqual([{ polcmd: 'd' }, { polcmd: 'r' }]);
+        expect(commands.rows, role).toEqual([...(spec.cleanupPolicyCommands ?? ['d', 'r'])].sort().map((polcmd) => ({ polcmd })));
       }
     });
 
