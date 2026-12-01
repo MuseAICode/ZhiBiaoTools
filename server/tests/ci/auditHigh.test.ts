@@ -2,10 +2,10 @@
 // 其他 high/critical 仍使 CI 失败，到期后恢复拦截。下面的 picomatch 链是曾经豁免过的公告（已撤回）的真实形状，仅作测试样例；
 // 脚本自带的 AUDIT_ALLOWLIST 当前为空。
 import { describe, expect, it } from 'vitest';
-import { evaluateAudit, type AuditReport, type AllowEntry } from '../../scripts/ci-audit-high.mjs';
+import { AUDIT_ALLOWLIST, AUDIT_SCOPES, evaluateAudit, parseArgs, type AuditReport, type AllowEntry } from '../../scripts/ci-audit-high.mjs';
 
 const PICO = 'GHSA-fc5q-39xc-vjpf';
-const ALLOW: AllowEntry[] = [{ id: PICO, until: '2026-12-02', reason: 'test' }];
+const ALLOW: AllowEntry[] = [{ id: PICO, until: '2026-12-02', scopes: ['server'], reason: 'test' }];
 const BEFORE = new Date('2026-11-18T00:00:00Z');
 const AFTER = new Date('2026-12-02T00:00:00Z');
 
@@ -79,5 +79,67 @@ describe('ci-audit-high：带到期日的公告豁免', () => {
     const result = evaluateAudit(picomatchChainAudit(), BEFORE, []);
     expect(result.ok).toBe(false);
     expect(result.blocking.map((a) => a.id)).toEqual([PICO]);
+  });
+});
+
+// GHSA-ghv9-86vm-4v8m（cross-spawn，critical）：client（只拦截 critical）与 agent 沙箱（拦截 high）两处的临时豁免。
+const CROSS_SPAWN = 'GHSA-ghv9-86vm-4v8m';
+/** 还原 client 的 npm audit 形状：cross-spawn 带 critical 根公告，pi-coding-agent 以字符串引用它；另有 moderate。 */
+function crossSpawnAudit(): AuditReport {
+  return {
+    vulnerabilities: {
+      'cross-spawn': { severity: 'critical', via: [{ url: `https://github.com/advisories/${CROSS_SPAWN}`, severity: 'critical', title: 'cross-spawn: Command injection on Windows' }] },
+      '@earendil-works/pi-coding-agent': { severity: 'critical', via: ['cross-spawn'] },
+      'fast-uri': { severity: 'moderate', via: [{ url: 'https://github.com/advisories/GHSA-w74x-v6f9-j3xg', severity: 'moderate', title: 'fast-uri' }] },
+    },
+  };
+}
+
+describe('ci-audit-high：审计位置与拦截级别', () => {
+  const NOW = new Date('2026-12-01T00:00:00Z');
+  const EXPIRY = new Date('2026-12-12T00:00:00Z');
+
+  it('白名单中的 cross-spawn 一项只在 client 与 agent 沙箱生效，到期日 2026-12-12', () => {
+    const entry = AUDIT_ALLOWLIST.find((item) => item.id === CROSS_SPAWN)!;
+    expect(entry).toMatchObject({ until: '2026-12-12', scopes: ['client', 'server/sandbox/agent'] });
+    expect(AUDIT_ALLOWLIST.every((item) => item.scopes.length > 0 && item.scopes.every((scope) => AUDIT_SCOPES.includes(scope)))).toBe(true);
+  });
+
+  it('client（--level=critical）与 agent 沙箱（--level=high）：到期前放行，到期当天起恢复拦截', () => {
+    for (const options of [{ scope: 'client', level: 'critical' as const }, { scope: 'server/sandbox/agent', level: 'high' as const }]) {
+      const before = evaluateAudit(crossSpawnAudit(), NOW, AUDIT_ALLOWLIST, options);
+      expect(before.ok, options.scope).toBe(true);
+      expect(before.active.map((a) => a.id)).toEqual([CROSS_SPAWN]);
+      expect(before.highPackages).toEqual(['@earendil-works/pi-coding-agent', 'cross-spawn']);
+      const after = evaluateAudit(crossSpawnAudit(), EXPIRY, AUDIT_ALLOWLIST, options);
+      expect(after.ok, options.scope).toBe(false);
+      expect(after.blocking.map((a) => a.id)).toEqual([CROSS_SPAWN]);
+      expect(after.expired.map((e) => e.id)).toEqual([CROSS_SPAWN]);
+    }
+  });
+
+  it('不在列出的位置（server 根依赖与其他位置）不放行同一编号；picomatch 的豁免也不进入 client', () => {
+    expect(evaluateAudit(crossSpawnAudit(), NOW, AUDIT_ALLOWLIST, { scope: 'server' }).blocking.map((a) => a.id)).toEqual([CROSS_SPAWN]);
+    const pico = evaluateAudit(picomatchChainAudit(), new Date('2026-11-18T00:00:00Z'), ALLOW, { scope: 'client', level: 'high' });
+    expect(pico.ok).toBe(false);
+    expect(pico.expired).toEqual([]);
+    // 没有列出位置的项不放行任何位置。
+    const unscoped = [{ id: CROSS_SPAWN, until: '2027-01-01' }] as unknown as AllowEntry[];
+    expect(evaluateAudit(crossSpawnAudit(), NOW, unscoped, { scope: 'client', level: 'critical' }).ok).toBe(false);
+  });
+
+  it('--level=critical 只拦截 critical：high 不影响；--level=high 拦截两者', () => {
+    const highOnly: AuditReport = { vulnerabilities: { x: { severity: 'high', via: [{ url: 'https://github.com/advisories/GHSA-xxxx-yyyy-zzzz', severity: 'high', title: 'x' }] } } };
+    expect(evaluateAudit(highOnly, NOW, [], { scope: 'client', level: 'critical' })).toMatchObject({ ok: true, highPackages: [] });
+    expect(evaluateAudit(highOnly, NOW, [], { scope: 'client', level: 'high' }).ok).toBe(false);
+    expect(() => evaluateAudit(highOnly, NOW, [], { level: 'toString' as never })).toThrow(TypeError);
+  });
+
+  it('命令行参数：--scope 必须是已登记的位置，--level 只能是 high 或 critical', () => {
+    expect(parseArgs(['--scope=client', '--level=critical'])).toEqual({ scope: 'client', level: 'critical' });
+    expect(parseArgs(['--scope=server/sandbox/agent'])).toEqual({ scope: 'server/sandbox/agent', level: 'high' });
+    for (const argv of [[], ['--scope=server/sandbox/parse'], ['--scope=client', '--level=moderate'], ['--scope=client', '--level=toString'], ['--scope=client', 'extra']]) {
+      expect(parseArgs(argv), argv.join(' ')).toBeNull();
+    }
   });
 });
