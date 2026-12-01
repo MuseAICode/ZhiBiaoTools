@@ -80,7 +80,7 @@ function pgErrorCode(error: unknown): unknown {
 export const TASK_COST_LIMIT_CODE = 'TASK_COST_LIMIT';
 export const TASK_COST_LIMIT_MESSAGE = '本任务的费用已达到上限，任务将暂停，由发起人或组织管理员确认后可以继续';
 
-/** 把数据库抛出的计费错误（迁移 0003_billing ~ 0005_platform_models、0022_job_billing、0033_agent_job_budgets 中的 SQLSTATE）转成给用户看的 AppError，其他错误原样抛出。 */
+/** 把数据库抛出的计费错误（迁移 0003_billing ~ 0005_platform_models、0022_job_billing、0033_agent_job_budgets、0048_default_image_model 中的 SQLSTATE）转成给用户看的 AppError，其他错误原样抛出。 */
 export function toBillingError(error: unknown): unknown {
   switch (pgErrorCode(error)) {
     case 'BL001':
@@ -114,6 +114,8 @@ export function toBillingError(error: unknown): unknown {
       return new AppError(409, 'JOB_NOT_RUNNING', '任务不在执行中，不能调用模型', { cause: error });
     case 'BL016':
       return new AppError(409, TASK_COST_LIMIT_CODE, TASK_COST_LIMIT_MESSAGE, { cause: error });
+    case 'BL017':
+      return new AppError(400, 'AI_MODEL_NOT_IMAGE', '只能把生图模型指定为默认生图模型', { cause: error });
     case '22023':
       return new AppError(400, 'BAD_REQUEST', '请求不合法', { cause: error });
     case '42501':

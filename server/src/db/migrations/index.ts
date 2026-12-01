@@ -48,6 +48,7 @@ import * as jobPauseSelection from './0044_job_pause_selection.ts';
 import * as aiImageGeneration from './0045_ai_image_generation.ts';
 import * as technicalPlanSectionBodies from './0046_technical_plan_section_bodies.ts';
 import * as agentToolRequests from './0047_agent_tool_requests.ts';
+import * as defaultImageModel from './0048_default_image_model.ts';
 
 export const migrations: Readonly<Record<string, Migration>> = Object.freeze({
   '0001_identity': identity,
@@ -97,4 +98,5 @@ export const migrations: Readonly<Record<string, Migration>> = Object.freeze({
   '0045_ai_image_generation': aiImageGeneration,
   '0046_technical_plan_section_bodies': technicalPlanSectionBodies,
   '0047_agent_tool_requests': agentToolRequests,
+  '0048_default_image_model': defaultImageModel,
 });
