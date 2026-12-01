@@ -22,7 +22,7 @@ import {
 } from '../billing/ledger.ts';
 import { API_KEY_PATTERN, BASE_URL_MAX_LENGTH, listCredentialStatus, normalizeBaseUrl, putCredential, type CredentialStatus } from '../ai/credentials.ts';
 import type { KeyWrapper } from '../ai/keyring.ts';
-import { listModels, registerImageModel, registerModel, setModelEnabled, type PlatformModel } from '../ai/models.ts';
+import { clearDefaultImageModel, listModels, registerImageModel, registerModel, setDefaultImageModel, setModelEnabled, type PlatformModel } from '../ai/models.ts';
 import { isValidAgentTaskLimits } from '../agent/budget.ts';
 import { deleteAgentLimitOverride, listAgentLimitOverrides, setAgentLimitOverride, type AgentLimitOverride } from '../agent/limitOverrides.ts';
 import { JOB_TYPE_PATTERN } from '../db/migrations/0021_jobs.ts';
@@ -99,6 +99,7 @@ function modelResponse(model: PlatformModel) {
     provider: model.provider,
     model: model.model,
     kind: model.kind,
+    isDefaultImage: model.isDefaultImage,
     isFree: model.isFree,
     enabled: model.enabled,
     status: model.status,
@@ -545,6 +546,39 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminRoute
       return { model: { ...model, updatedAt: model.updatedAt.toISOString() } };
     },
   );
+
+  // 平台默认生图模型（8.10d5a，#137 用户决定）：正文配图的 AI 图用它生成，组织级的选择以后再做。指定等于让各组织开始按它的价格
+  // 产生生图费用（免费模型则由平台承担上游费用），与启用一样要求重新输入密码；取消是收紧方向，不要求。
+  app.put<{ Body: { modelId: string; password: string } }>(
+    '/ai/default-image-model',
+    {
+      schema: {
+        body: {
+          type: 'object',
+          properties: { modelId: UUID_SCHEMA, password: STEP_UP_PASSWORD_SCHEMA },
+          required: ['modelId', 'password'],
+          additionalProperties: false,
+        },
+      },
+    },
+    async (request, reply) => {
+      await verifyStepUp(request, reply, request.body.password);
+      const context = tenantOf(request);
+      const model = await setDefaultImageModel(db, context, request.body.modelId.toLowerCase());
+      request.log.info(
+        { ai: { action: 'default_image_model_set', modelId: model.id, provider: model.provider, model: model.model, operator: context.userId } },
+        'ai default image model set',
+      );
+      return { model: { ...model, updatedAt: model.updatedAt.toISOString() } };
+    },
+  );
+
+  app.delete('/ai/default-image-model', async (request) => {
+    const context = tenantOf(request);
+    const modelId = await clearDefaultImageModel(db, context);
+    request.log.info({ ai: { action: 'default_image_model_clear', modelId, operator: context.userId } }, 'ai default image model cleared');
+    return { modelId };
+  });
 
   // Agent 任务上限按组织覆盖（8.3c）：列出已登记的 Agent 任务类型及起步值，以及该组织的覆盖值。
   app.get<{ Params: { orgId: string } }>(

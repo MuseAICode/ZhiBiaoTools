@@ -1403,6 +1403,17 @@ Agent 在写作阶段写完全部正文与配图后调用 `check-word-count` 统
 - **任务接口**：`JobAi.generateImages`（`src/jobs/definitions.ts`）：余额不足、达到任务费用上限时的暂停与文本调用相同；生图不计入 Agent 的轮数（轮数只计模型调用路由的请求）；需要主密钥、对象存储与 sandbox-runner，任务必须属于项目。Agent 经业务工具生图随 8.10 接入。
 - **管理接口**：`POST /api/admin/ai/models` 新增 `kind`；`POST /api/admin/billing/image-prices`（规则同 `/billing/prices`：二次验证、金额为整数字符串、生效时间不早于当前）；`PUT /api/admin/ai/credentials/:provider` 新增 `kind`（`text_model` / `image_model`）；模型列表带 `kind` 与 `imagePrice`，状态按价格形状判断。
 
+### 10.13 实现（路线图 8.10d5a）：平台默认生图模型
+
+按 #137 用户决定（第一版由平台管理员在模型白名单中指定一个默认生图模型，须已登记、启用、有价格；组织级的选择以后再做）实现，迁移 0048（`0048_default_image_model`），代码在 `src/ai/models.ts`、`src/jobs/chat.ts`、`src/routes/admin.ts`：
+
+- **数据**：`platform_models.is_default_image`（默认 false）。部分唯一索引 `platform_models_default_image_key` 保证至多一个默认模型，CHECK `platform_models_default_image_kind` 保证只能是生图模型；不新增表、不改 RLS 策略、不新增角色，`bidtools_billing` 的列级 UPDATE 授权加上该列，应用角色仍只读。
+- **指定**：`ai_admin_set_default_image_model(模型 id)`（平台管理员，SECURITY DEFINER，属主 `bidtools_billing`）：模型不存在 `BL014`（404 `AI_MODEL_NOT_FOUND`）、不是生图模型 `BL017`（400 `AI_MODEL_NOT_IMAGE`）；再经 `ai_model_price_for(null, …, 'image')` 按**平台默认价**检查可调用（已停用 `BL012`、未定价或零价格未标记免费 `BL002`、免费标记与价格矛盾 `BL013`；组织专属价不参与）；通过后取消原来的默认模型并指定新的，指定为当前默认模型时不变。不能指定时原来的默认模型不变。指定与取消以事务级咨询锁串行化，并发指定不会撞上唯一索引。
+- **取消**：`ai_admin_clear_default_image_model()` 返回被取消的模型 id（没有时为 null）。
+- **之后的变化**：指定之后停用模型或价格失效不会自动取消；任务照常取默认模型，由网关的白名单检查拒绝调用（8.10d3b：该图失败、任务日志写明是平台配置原因）。停用仍可用于紧急下线。
+- **管理接口**：`PUT /api/admin/ai/default-image-model`（`{ modelId, password }`，要求重新输入密码：指定等于让各组织开始按它的价格产生生图费用，免费模型则由平台承担上游费用）；`DELETE /api/admin/ai/default-image-model`（收紧方向，不要求密码）；`GET /api/admin/ai/models` 的每个模型新增 `isDefaultImage`。两个写接口都写操作日志（操作人、模型 id，不含其他内容）。
+- **任务中的读取**：`resolveDefaultImageModel(db, tenant)` 返回 `{ provider, model }` 或 null，只读取指定、不检查是否可调用；8.10d5c 在写作阶段把它交给 `generate-section-images` 的 `imageModel`。
+
 ## 11. 合规待确认事项
 
 服务器在境外（香港）、面向中国大陆用户，并由平台统一提供 AI，下列事项**上线前必须完成**确认和落实，已同步加入路线图第 9 步的上线检查。本节只列需要确认的问题，不是法律意见，结论需由熟悉中国大陆数据合规和生成式 AI 监管的律师给出；确认结果写回本节，并按结论修改相关设计。

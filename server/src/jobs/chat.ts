@@ -32,6 +32,17 @@ export async function resolveJobModel(db: Kysely<Database>, context: TenantConte
 }
 
 /**
+ * 平台默认生图模型（迁移 0048；#137 用户决定：第一版由平台管理员指定，组织级的选择以后再做），没有指定时为 null。
+ * 只读取指定，不检查是否已启用、有价格：调用时由网关的白名单检查拒绝（8.10d3b：该图失败，任务日志写明是平台配置原因）。
+ */
+export async function resolveDefaultImageModel(db: Kysely<Database>, context: TenantContext): Promise<JobModel | null> {
+  const row = await withTenant(db, context, (trx) =>
+    trx.selectFrom('platform_models').select(['provider', 'model']).where('is_default_image', '=', true).where('kind', '=', 'image').executeTakeFirst(),
+  );
+  return row ? { provider: row.provider, model: row.model } : null;
+}
+
+/**
  * 组织设置的文本模型并发上限（org_settings.concurrency_limit，没有设置时为默认值；桌面版 aiConfig.concurrency_limit）。只用于任务日志：
  * 实际的并发另受平台上限（AI_CONCURRENCY_MAX）限制，由 AI 网关执行。
  */

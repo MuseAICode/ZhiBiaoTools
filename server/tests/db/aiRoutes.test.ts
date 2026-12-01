@@ -1,5 +1,5 @@
 // AI 接口端到端测试（真实数据库 + 本机模拟服务商）：POST /api/ai/chat（JSON 与 SSE）、用户断开时中止上游请求、
-// 平台管理员的凭据接口、模型白名单接口和带上游成本的定价接口，以及响应、日志中都不出现 API Key。
+// 平台管理员的凭据接口、模型白名单接口、默认生图模型接口（8.10d5a）和带上游成本的定价接口，以及响应、日志中都不出现 API Key。
 import { randomBytes, randomUUID } from 'node:crypto';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -12,6 +12,7 @@ import { buildApp } from '../../src/app.ts';
 import { DEFAULT_AUTH_RATE_LIMITS, type AuthRateLimitSettings } from '../../src/auth/rateLimit.ts';
 import { creditOrganization } from '../../src/billing/ledger.ts';
 import { createDatabase, type DatabaseHandle } from '../../src/db/database.ts';
+import { resolveDefaultImageModel } from '../../src/jobs/chat.ts';
 import { migrateToLatest } from '../../src/db/migrator.ts';
 import { sseChunk, startMockProvider, streamCompletion, type MockProvider } from '../ai/mockProvider.ts';
 import { createLogCapture, fastHasher, sameSiteHeaders, testConfig } from '../helpers.ts';
@@ -54,7 +55,7 @@ async function createApp(wrapper: KeyWrapper | null = keyWrapper) {
   return { instance, capture };
 }
 
-function send(target: FastifyInstance, method: 'POST' | 'PUT' | 'GET', url: string, cookie: string | null, payload?: object): Promise<LightMyRequestResponse> {
+function send(target: FastifyInstance, method: 'POST' | 'PUT' | 'GET' | 'DELETE', url: string, cookie: string | null, payload?: object): Promise<LightMyRequestResponse> {
   return target.inject({
     method,
     url,
@@ -621,5 +622,177 @@ describe('生图的管理接口（8.9）', () => {
   it('凭据与模型的类别只接受白名单中的取值', async () => {
     expect((await send(app, 'PUT', '/api/admin/ai/credentials/qwen', adminCookie, { kind: 'video_model', baseUrl: provider.baseUrl, apiKey: API_KEY, password: ADMIN_PASSWORD })).statusCode).toBe(400);
     expect((await send(app, 'POST', '/api/admin/ai/models', adminCookie, { provider: 'qwen', model: 'x-video', kind: 'video', isFree: false, password: ADMIN_PASSWORD })).statusCode).toBe(400);
+  });
+});
+
+describe('平台默认生图模型（8.10d5a）', () => {
+  /** 登记、按需启用并定价一个生图模型，返回模型 id。 */
+  async function imageModel(options: { enabled?: boolean; price?: string | null; isFree?: boolean } = {}) {
+    const model = `img-default-${randomUUID().slice(0, 8)}`;
+    const registered = await send(app, 'POST', '/api/admin/ai/models', adminCookie, { provider: 'qwen', model, kind: 'image', isFree: options.isFree ?? false, password: ADMIN_PASSWORD });
+    expect(registered.statusCode, registered.body).toBe(201);
+    const { id } = registered.json().model;
+    if (options.enabled ?? true) await send(app, 'POST', `/api/admin/ai/models/${id}/enable`, adminCookie, { password: ADMIN_PASSWORD });
+    const price = options.price === undefined ? '2000' : options.price;
+    if (price !== null) {
+      const response = await send(app, 'POST', '/api/admin/billing/image-prices', adminCookie, { provider: 'qwen', model, imagePrice: price, password: ADMIN_PASSWORD });
+      expect(response.statusCode, response.body).toBe(201);
+    }
+    return { id: id as string, model };
+  }
+
+  const setDefault = (modelId: string, password = ADMIN_PASSWORD, cookie = adminCookie) =>
+    send(app, 'PUT', '/api/admin/ai/default-image-model', cookie, { modelId, password });
+
+  async function defaults(): Promise<string[]> {
+    return (await superuser.selectFrom('platform_models').select('id').where('is_default_image', '=', true).execute()).map((row: { id: string }) => row.id);
+  }
+
+  async function resolveAs(orgId: string, userId: string) {
+    const appDb = connect(testDb.appConfig);
+    try {
+      return await resolveDefaultImageModel(appDb as never, { orgId, userId, role: 'owner' });
+    } finally {
+      await appDb.destroy();
+    }
+  }
+
+  beforeEach(async () => {
+    await send(app, 'DELETE', '/api/admin/ai/default-image-model', adminCookie);
+  });
+
+  it('指定 → 改为其他模型 → 取消；列表标出默认模型，任务按组织读取到平台默认值', async () => {
+    expect(await resolveAs(customer.orgId, customer.userId)).toBeNull();
+    const first = await imageModel();
+    const set = await setDefault(first.id);
+    expect(set.statusCode, set.body).toBe(200);
+    expect(set.headers['cache-control']).toBe('no-store');
+    expect(set.json().model).toMatchObject({ id: first.id, provider: 'qwen', model: first.model });
+    expect(logs.text()).toContain('ai default image model set');
+    expect(await defaults()).toEqual([first.id]);
+    expect(await resolveAs(customer.orgId, customer.userId)).toEqual({ provider: 'qwen', model: first.model });
+    const list = (await send(app, 'GET', '/api/admin/ai/models', adminCookie)).json().models;
+    expect(list).toContainEqual(expect.objectContaining({ id: first.id, isDefaultImage: true }));
+    expect(list.filter((model: { isDefaultImage: boolean }) => model.isDefaultImage)).toHaveLength(1);
+
+    // 再次指定同一个模型不变；指定另一个时原来的同时取消。
+    expect((await setDefault(first.id)).statusCode).toBe(200);
+    expect(await defaults()).toEqual([first.id]);
+    const second = await imageModel();
+    expect((await setDefault(second.id)).statusCode).toBe(200);
+    expect(await defaults()).toEqual([second.id]);
+    expect(await resolveAs(customer.orgId, customer.userId)).toEqual({ provider: 'qwen', model: second.model });
+
+    const cleared = await send(app, 'DELETE', '/api/admin/ai/default-image-model', adminCookie);
+    expect(cleared.statusCode, cleared.body).toBe(200);
+    expect(cleared.json()).toEqual({ modelId: second.id });
+    expect(logs.text()).toContain('ai default image model cleared');
+    expect(await defaults()).toEqual([]);
+    expect(await resolveAs(customer.orgId, customer.userId)).toBeNull();
+    expect((await send(app, 'DELETE', '/api/admin/ai/default-image-model', adminCookie)).json()).toEqual({ modelId: null });
+  });
+
+  it('只能指定已登记、已启用、按平台默认价可调用的生图模型；不能指定时原来的默认模型不变', async () => {
+    const current = await imageModel();
+    expect((await setDefault(current.id)).statusCode).toBe(200);
+    const text = (await superuser.selectFrom('platform_models').select('id').where('model', '=', 'deepseek-chat').executeTakeFirstOrThrow()).id;
+    const cases: [string, string, number, string][] = [
+      ['不存在', randomUUID(), 404, 'AI_MODEL_NOT_FOUND'],
+      ['文本模型', text, 400, 'AI_MODEL_NOT_IMAGE'],
+      ['已停用', (await imageModel({ enabled: false })).id, 403, 'AI_MODEL_DISABLED'],
+      ['未定价', (await imageModel({ price: null })).id, 503, 'MODEL_PRICE_NOT_CONFIGURED'],
+      ['零价格未标记免费', (await imageModel({ price: '0' })).id, 503, 'MODEL_PRICE_NOT_CONFIGURED'],
+      ['免费标记与价格矛盾', (await imageModel({ isFree: true, price: '5' })).id, 503, 'AI_MODEL_PRICE_CONFLICT'],
+    ];
+    for (const [name, modelId, status, code] of cases) {
+      const response = await setDefault(modelId);
+      expect(response.statusCode, name).toBe(status);
+      expect(response.json().error.code, name).toBe(code);
+      expect(await defaults(), name).toEqual([current.id]);
+    }
+    // 组织专属价不参与：只有某个组织的价格时仍按未定价拒绝。
+    const orgOnly = await imageModel({ price: null });
+    await superuser.insertInto('model_prices').values({
+      org_id: customer.orgId, provider: 'qwen', model: orgOnly.model, input_price_per_mtok: '0', output_price_per_mtok: '0', image_price: '100',
+      effective_from: new Date(Date.now() - 86_400_000), created_at: new Date(Date.now() - 86_400_000), created_by: adminUser.userId,
+    }).execute();
+    expect((await setDefault(orgOnly.id)).json().error.code).toBe('MODEL_PRICE_NOT_CONFIGURED');
+    // 免费模型（显式标记、零价格）可以指定。
+    const free = await imageModel({ isFree: true, price: '0' });
+    expect((await setDefault(free.id)).statusCode).toBe(200);
+    expect(await defaults()).toEqual([free.id]);
+  });
+
+  it('指定后停用不自动取消：任务照常读取，由网关的白名单检查拒绝调用', async () => {
+    const model = await imageModel();
+    expect((await setDefault(model.id)).statusCode).toBe(200);
+    expect((await send(app, 'POST', `/api/admin/ai/models/${model.id}/disable`, adminCookie)).statusCode).toBe(200);
+    expect(await defaults()).toEqual([model.id]);
+    expect(await resolveAs(customer.orgId, customer.userId)).toEqual({ provider: 'qwen', model: model.model });
+    expect((await send(app, 'GET', '/api/admin/ai/models', adminCookie)).json().models).toContainEqual(
+      expect.objectContaining({ id: model.id, isDefaultImage: true, status: 'disabled' }),
+    );
+  });
+
+  it('普通用户不能指定或取消；指定要求重新输入密码，取消不要求；请求体只接受 modelId 与 password', async () => {
+    const model = await imageModel();
+    expect((await setDefault(model.id, USER_PASSWORD, userCookie)).statusCode).toBe(403);
+    expect((await send(app, 'PUT', '/api/admin/ai/default-image-model', null, { modelId: model.id, password: ADMIN_PASSWORD })).statusCode).toBe(401);
+    const wrong = await setDefault(model.id, 'wrong-password-123');
+    expect(wrong.statusCode).toBe(400);
+    expect(wrong.json().error.code).toBe('INVALID_PASSWORD');
+    expect(await defaults()).toEqual([]);
+    for (const body of [{ modelId: 'not-a-uuid', password: ADMIN_PASSWORD }, { modelId: model.id }, { modelId: model.id, password: ADMIN_PASSWORD, provider: 'qwen' }]) {
+      expect((await send(app, 'PUT', '/api/admin/ai/default-image-model', adminCookie, body)).statusCode).toBe(400);
+    }
+    expect(await defaults()).toEqual([]);
+
+    expect((await setDefault(model.id)).statusCode).toBe(200);
+    expect((await send(app, 'DELETE', '/api/admin/ai/default-image-model', userCookie)).statusCode).toBe(403);
+    expect(await defaults()).toEqual([model.id]);
+  });
+
+  it('数据库约束：至多一个、只能是生图模型；应用角色不能直接修改，函数要求平台管理员；并发指定串行执行、只留下一个', async () => {
+    const [a, b] = [await imageModel(), await imageModel()];
+    await superuser.updateTable('platform_models').set({ is_default_image: true }).where('id', '=', a.id).execute();
+    await expect(superuser.updateTable('platform_models').set({ is_default_image: true }).where('id', '=', b.id).execute())
+      .rejects.toMatchObject({ code: '23505', constraint: 'platform_models_default_image_key' });
+    await expect(superuser.updateTable('platform_models').set({ is_default_image: true }).where('model', '=', 'deepseek-chat').execute())
+      .rejects.toMatchObject({ code: '23514', constraint: 'platform_models_default_image_kind' });
+    await superuser.updateTable('platform_models').set({ is_default_image: false }).where('id', '=', a.id).execute();
+
+    const appDb = connect(testDb.appConfig);
+    try {
+      const { withTenant } = await import('../../src/db/tenant.ts');
+      const { sql } = await import('kysely');
+      const asAdmin = { orgId: adminUser.orgId, userId: adminUser.userId, role: 'owner' as const };
+      const asCustomer = { orgId: customer.orgId, userId: customer.userId, role: 'owner' as const };
+      await expect(withTenant(appDb as never, asAdmin, (trx) => trx.updateTable('platform_models').set({ is_default_image: true } as never).where('id', '=', a.id).execute()))
+        .rejects.toMatchObject({ code: '42501' });
+      await expect(withTenant(appDb as never, asCustomer, (trx) => sql`SELECT * FROM ai_admin_set_default_image_model(${a.id}::uuid)`.execute(trx)))
+        .rejects.toMatchObject({ code: '42501' });
+      await expect(withTenant(appDb as never, asCustomer, (trx) => sql`SELECT ai_admin_clear_default_image_model()`.execute(trx)))
+        .rejects.toMatchObject({ code: '42501' });
+      expect(await defaults()).toEqual([]);
+
+      // 并发指定：第一个事务指定 a 后未提交，第二个事务指定 b 时等待（咨询锁），第一个提交后第二个照常成功，只留下 b。
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      const first = withTenant(appDb as never, asAdmin, async (trx) => {
+        await sql`SELECT * FROM ai_admin_set_default_image_model(${a.id}::uuid)`.execute(trx);
+        await held;
+      });
+      const waiting = async () =>
+        (await sql<{ count: number }>`SELECT count(*)::int AS count FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`.execute(superuser)).rows[0]!.count;
+      const second = withTenant(appDb as never, asAdmin, (trx) => sql`SELECT * FROM ai_admin_set_default_image_model(${b.id}::uuid)`.execute(trx));
+      for (let i = 0; i < 500 && (await waiting()) === 0; i += 1) await new Promise((r) => setTimeout(r, 10));
+      expect(await waiting()).toBeGreaterThan(0);
+      release();
+      await first;
+      await expect(second).resolves.toBeDefined();
+      expect(await defaults()).toEqual([b.id]);
+    } finally {
+      await appDb.destroy();
+    }
   });
 });

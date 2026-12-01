@@ -285,6 +285,8 @@ export interface PlatformModelsTable {
   model: ColumnType<string, never, never>;
   /** 模型类别（迁移 0045）：text 文本模型，image 生图模型；登记后不能改。 */
   kind: ColumnType<PlatformModelKind, never, never>;
+  /** 平台默认生图模型（迁移 0048）：至多一行为 true，只能是生图模型；经 ai_admin_set_default_image_model / ai_admin_clear_default_image_model 修改。 */
+  is_default_image: ColumnType<boolean, never, never>;
   is_free: ColumnType<boolean, never, never>;
   enabled: ColumnType<boolean, never, never>;
   note: ColumnType<string | null, never, never>;
