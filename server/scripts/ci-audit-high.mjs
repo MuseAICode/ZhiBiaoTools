@@ -24,12 +24,7 @@ const LEVELS = Object.freeze({ high: new Set(['high', 'critical']), critical: ne
  * 到期后请删除该项或在修复后一并移除。
  */
 export const AUDIT_ALLOWLIST = Object.freeze([
-  Object.freeze({
-    id: 'GHSA-fc5q-39xc-vjpf',
-    until: '2026-12-02',
-    scopes: Object.freeze(['server']),
-    reason: 'picomatch ReDoS，仅经 vitest/vite 的开发依赖链间接引入（server 生产依赖树与运行时镜像不含，npm ls picomatch --omit=dev 为空）；尚无 >4.0.7 的修复版本。',
-  }),
+  // 曾登记的 GHSA-fc5q-39xc-vjpf（picomatch ReDoS）已于 2026-11-18 被公告方撤回（判定不是安全问题），npm audit 不再报告，已移除（#140）。
   Object.freeze({
     id: 'GHSA-ghv9-86vm-4v8m',
     until: '2026-12-12',

@@ -1,5 +1,6 @@
 // CI 审计门（server/scripts/ci-audit-high.mjs）的验证：带到期日的公告豁免只放行白名单中、未到期的 high/critical，
-// 其他 high/critical 仍使 CI 失败，到期后恢复拦截。这满足「只忽略 GHSA-fc5q-39xc-vjpf 一个编号、其余仍失败、有验证」。
+// 其他 high/critical 仍使 CI 失败，到期后恢复拦截。下面的 picomatch 链是曾经豁免过的公告（已撤回）的真实形状，仅作测试样例；
+// 脚本自带的 AUDIT_ALLOWLIST 当前为空。
 import { describe, expect, it } from 'vitest';
 import { AUDIT_ALLOWLIST, AUDIT_SCOPES, evaluateAudit, parseArgs, type AuditReport, type AllowEntry } from '../../scripts/ci-audit-high.mjs';
 
