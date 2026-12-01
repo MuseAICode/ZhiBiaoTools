@@ -14,14 +14,17 @@
 //
 // 与桌面版的差异：结果清单不是 JSON 时说明为固定文字（桌面版附 V8 的解析错误，其中可能带出文件片段）；问题超过
 // AGENT_SUBMISSION_MAX_ISSUES 条时只列前面的、末条说明未列出的条数（完整的小节问题仍在清单文件中），单条说明截到
-// AGENT_SUBMISSION_MAX_MESSAGE_CHARS。图片保护（图片块与开始时的记录比对，8.10d）、去表格后残留表格（8.10e）、一致性审计（8.10f）
-// 的问题随各阶段接入。
+// AGENT_SUBMISSION_MAX_MESSAGE_CHARS。去表格后残留表格（8.10e）、一致性审计（8.10f）的问题随各阶段接入。
+//
+// 图片保护（8.10d4）：保护开始后，每节的图片结构与开始时的记录比对（contentImageProtection.ts），不同时为 image-block 问题，附原始图片块
+// （与桌面版相同，在结构问题之后；Web 版另加的 restricted-html 问题仍在最后）。
 //
 // 问题说明可能含 Agent 写出的内容（图片的 alt、引用路径、元素 id、标签名），只当作纯文本交回同一个 Agent。本模块只检查文字，
 // 不读写工作区：文件由任务经 run.readFiles 读出后传入（8.10c3c 接入）。
 import { posix } from 'node:path';
 import { Ajv } from 'ajv';
 import { AGENT_SUBMISSION_MAX_ISSUES, AGENT_SUBMISSION_MAX_MESSAGE_CHARS, type AgentSubmissionReport } from '../agent/submission.ts';
+import { matchesContentImageRecord, type ContentImageRecord } from './contentImageProtection.ts';
 import { checkSectionHtml } from './contentSectionWriting.ts';
 import { CONTENT_RESULT_FILE, CONTENT_RESULT_JSON_SCHEMA, SUBMISSION_FIX_PARALLEL_THRESHOLD, SUBMISSION_FIX_TOOL } from './contentWriting.ts';
 import { elementAttributes, findHtmlStructureIssues } from './htmlStructure.ts';
@@ -62,8 +65,10 @@ export interface ContentManifestIssue {
   readonly message: string;
 }
 
-/** 小节问题的类型：前四种与桌面版相同，restricted-html 与 too-large 是 Web 版另加的。 */
-export type ContentSectionIssueType = 'missing' | 'content' | 'image-ref' | 'structure' | 'restricted-html' | 'too-large';
+/** 小节问题的类型：前五种与桌面版相同，restricted-html 与 too-large 是 Web 版另加的。 */
+export type ContentSectionIssueType = 'missing' | 'content' | 'image-ref' | 'structure' | 'image-block' | 'restricted-html' | 'too-large';
+/** 图片块与保护开始时不一致（与桌面版 inspectSectionArtifact 的说明相同）。 */
+export const CONTENT_IMAGE_BLOCK_MESSAGE = '图片块、图注、提示词、图片引用、数量、顺序或图片表格布局与图片保护开始时不一致';
 
 export interface ContentSectionIssue {
   readonly section_id: string;
@@ -73,6 +78,8 @@ export interface ContentSectionIssue {
   readonly type: ContentSectionIssueType;
   readonly severity: 'blocking';
   readonly message: string;
+  /** image-block 问题：保护开始时的原始图片块（供 Agent 原样恢复）。 */
+  readonly original_image_blocks?: readonly string[];
   /** 能否交给提交问题修复子任务处理（文件缺失、图片引用等由主 Agent 直接处理）。 */
   readonly fixable: boolean;
 }
@@ -88,7 +95,7 @@ export interface ContentSubmissionInspection {
 const resultAjv = new Ajv({ allErrors: true, strict: true });
 const validateResultManifest = resultAjv.compile(CONTENT_RESULT_JSON_SCHEMA);
 const IMAGE_PATH_MESSAGE = '图片或源码路径必须是当前工作区内使用正斜杠的相对路径';
-const SECTION_ISSUE_TYPES: ReadonlySet<string> = new Set<ContentSectionIssueType>(['missing', 'content', 'image-ref', 'structure', 'restricted-html', 'too-large']);
+const SECTION_ISSUE_TYPES: ReadonlySet<string> = new Set<ContentSectionIssueType>(['missing', 'content', 'image-ref', 'structure', 'image-block', 'restricted-html', 'too-large']);
 
 /**
  * 配图引用对应的工作区路径（桌面版 resolveImageWorkspaceFile 的检查，再按 path.join 的方式规范化）；不是工作区内使用正斜杠的
@@ -128,13 +135,14 @@ function sectionBase(section: ContentSubmissionTarget): Omit<ContentSectionSumma
 }
 
 /**
- * 检查一节的实际产物（与桌面版 inspectSectionArtifact 相同的顺序，未进入图片保护）。existingImages 为工作区中存在的图片文件
- * （contentImagePaths 给出的路径中，经 readFiles 确认是文件的那些）。
+ * 检查一节的实际产物（与桌面版 inspectSectionArtifact 相同的顺序）。existingImages 为工作区中存在的图片文件（contentImagePaths 给出的
+ * 路径中，经 readFiles 确认是文件的那些）；recordedImages 为保护开始时本节的图片记录（未进入保护时为 null，不比对）。
  */
 export function inspectContentSection(
   section: ContentSubmissionTarget,
   file: ContentSubmissionFile | undefined,
   existingImages: ReadonlySet<string>,
+  recordedImages: ContentImageRecord | null = null,
 ): { section: ContentSectionSummary; issues: ContentSectionIssue[] } {
   const base = sectionBase(section);
   const issue = (type: ContentSectionIssueType, message: string, fixable: boolean): ContentSectionIssue => ({ ...base, type, severity: 'blocking', message, fixable });
@@ -151,6 +159,9 @@ export function inspectContentSection(
   const reference = imageReferenceIssue(html, existingImages);
   if (reference !== null) issues.push(issue('image-ref', reference, false));
   for (const message of findHtmlStructureIssues(html)) issues.push(issue('structure', message, true));
+  if (recordedImages && !matchesContentImageRecord(html, recordedImages)) {
+    issues.push({ ...base, type: 'image-block', severity: 'blocking', message: CONTENT_IMAGE_BLOCK_MESSAGE, original_image_blocks: recordedImages.blocks, fixable: true });
+  }
   // Web 版：按入库的同一规则检查（见文件头）；空白正文已由 checkSectionHtml 报告。
   if (html.trim()) {
     try {
@@ -194,11 +205,13 @@ export function inspectContentSubmission(input: {
   readonly targets: readonly ContentSubmissionTarget[];
   readonly files: ReadonlyMap<string, ContentSubmissionFile>;
   readonly existingImages: ReadonlySet<string>;
+  /** 图片保护开始后各小节的记录（ContentImageProtection.recorded）；不给出时不比对。 */
+  readonly recordedImages?: (file: string) => ContentImageRecord | null;
 }): ContentSubmissionInspection {
   const issues: ContentSubmissionIssue[] = inspectManifest(input.targets, input.files.get(CONTENT_RESULT_FILE));
   const sections: ContentSectionSummary[] = [];
   for (const target of input.targets) {
-    const inspected = inspectContentSection(target, input.files.get(target.file), input.existingImages);
+    const inspected = inspectContentSection(target, input.files.get(target.file), input.existingImages, input.recordedImages?.(target.file) ?? null);
     sections.push(inspected.section);
     issues.push(...inspected.issues);
   }

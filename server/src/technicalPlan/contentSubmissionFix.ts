@@ -13,8 +13,9 @@
 // 与桌面版的差异（#130 说明）：
 // 1. 问题清单的读取：经 run.readFiles 读取（≤ 8 MiB）；清单不存在时说明相同，过大、不是 JSON 或没有 issues 数组时按固定说明交回 Agent
 //    （桌面版直接抛出 JSON 的解析错误）；清单只用来确定小节，其余内容不使用（清单在工作区中，Agent 可以改写）；
-// 2. 复查的规则：与 8.10c3a 的提交校验相同（含 Web 版另加的受限 HTML 检查、过大的小节）；图片块的比对（保护开始时的记录、原始图片块，
-//    桌面版 expectedImages）随 8.10d，残留数据表格（requireNoDataTables）随 8.10e；
+// 2. 复查的规则：与 8.10c3a 的提交校验相同（含 Web 版另加的受限 HTML 检查、过大的小节）；图片保护开始后另比对图片块（8.10d4，保护开始时的
+//    记录、原始图片块，桌面版 expectedImages：派发前与子会话结束后都按保护开始时的记录，未进入保护时不比对）；残留数据表格
+//    （requireNoDataTables）随 8.10e；
 // 3. 结果中各节的 facts（桌面版 inspectSectionArtifact 的 has_data_tables）不给出，随 8.10e；
 // 4. 结果的上限：长时工具的结果至多 AGENT_TOOL_REQUEST_RESULT_MAX_BYTES（迁移 0047），超过 CONTENT_SUBMISSION_FIX_RESULT_MAX_BYTES 时
 //    unresolved 改为只含小节、状态与截断的说明（完整的问题在下一次提交校验的清单中），仍超过时从末尾省略并给出省略数；
@@ -37,6 +38,7 @@ import {
   type ContentSectionEditJob,
   type ContentSectionEditResult,
 } from './contentSectionEditing.ts';
+import type { ContentImageProtection } from './contentImageProtection.ts';
 import { compactResults, type ContentSectionWritingMaterials } from './contentSectionWriting.ts';
 import { CONTENT_SUBMISSION_ISSUES_FILE, inspectContentSection, STRUCTURE_RULE, type ContentSectionIssue, type ContentSubmissionTarget } from './contentSubmission.ts';
 import { CONTENT_SECTION_READ_MAX_BYTES, readContentSectionFiles } from './contentWordCount.ts';
@@ -138,11 +140,17 @@ async function readIssueSectionIds(run: Pick<AgentRun, 'readFiles'>): Promise<st
   return ids;
 }
 
-/** 按最新文件检查若干小节（与提交校验相同的规则；8.10d 起另比对图片块）。 */
-async function checkSections(run: Pick<AgentRun, 'readFiles'>, sections: readonly ContentSubmissionTarget[]): Promise<Map<string, ContentSectionIssue[]>> {
+/** 按最新文件检查若干小节（与提交校验相同的规则；保护开始后另比对图片块）。 */
+async function checkSections(
+  run: Pick<AgentRun, 'readFiles'>,
+  sections: readonly ContentSubmissionTarget[],
+  protection: Pick<ContentImageProtection, 'recorded'> | undefined,
+): Promise<Map<string, ContentSectionIssue[]>> {
   if (!sections.length) return new Map();
   const { files, existingImages } = await readContentSectionFiles(run, sections);
-  return new Map(sections.map((section) => [section.id, inspectContentSection(section, files.get(section.file), existingImages).issues]));
+  return new Map(
+    sections.map((section) => [section.id, inspectContentSection(section, files.get(section.file), existingImages, protection?.recorded(section.file) ?? null).issues]),
+  );
 }
 
 export interface SubmissionFixOptions {
@@ -157,6 +165,8 @@ export interface SubmissionFixOptions {
   readonly activity: ContentSectionEditActivity;
   /** 本批的表格保留要求（桌面版 () => !requireNoDataTables；去表格阶段随 8.10e，此前保留原表格）。 */
   readonly preserveDataTables?: () => boolean;
+  /** 本任务的图片保护（与 check-word-count 共用）：保护开始后复查时比对图片块；不给出时不比对。 */
+  readonly protection?: Pick<ContentImageProtection, 'recorded'>;
 }
 
 /** 执行者一侧的执行函数（见文件头；写作阶段的提示词经 AgentPromptInput.longTools 给出，8.10c3c 接入）。 */
@@ -164,7 +174,7 @@ export function createSubmissionFixExecutor(options: SubmissionFixOptions): Agen
   const { run, materials, activity } = options;
   return async ({ signal }) => {
     const ids = (await readIssueSectionIds(run)).filter((id) => materials.targets.has(id));
-    const checked = await checkSections(run, ids.map((id) => materials.targets.get(id)!));
+    const checked = await checkSections(run, ids.map((id) => materials.targets.get(id)!), options.protection);
     const jobs: ContentSectionEditJob[] = [];
     const settled = new Map<string, SubmissionFixResult>();
     for (const id of ids) {
@@ -186,7 +196,7 @@ export function createSubmissionFixExecutor(options: SubmissionFixOptions): Agen
           instructions: SUBMISSION_FIX_INSTRUCTIONS,
           preserveDataTables: options.preserveDataTables?.() ?? true,
           preloadInput: true,
-          inspect: async (section) => ({ issues: (await checkSections(run, [section])).get(section.id)! }),
+          inspect: async (section) => ({ issues: (await checkSections(run, [section], options.protection)).get(section.id)! }),
           signal,
         })
       : { results: [], restored: [] };
