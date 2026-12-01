@@ -14,7 +14,12 @@ export interface AuditReport {
 export interface AllowEntry {
   id: string;
   until: string;
+  scopes: ReadonlyArray<string>;
   reason?: string;
+}
+export interface AuditOptions {
+  scope?: string;
+  level?: 'high' | 'critical';
 }
 export interface SevereAdvisory {
   id: string;
@@ -29,5 +34,7 @@ export interface AuditResult {
   blocking: SevereAdvisory[];
   highPackages: string[];
 }
+export const AUDIT_SCOPES: ReadonlyArray<string>;
 export const AUDIT_ALLOWLIST: ReadonlyArray<AllowEntry>;
-export function evaluateAudit(audit: AuditReport, now: Date, allowlist?: ReadonlyArray<AllowEntry>): AuditResult;
+export function evaluateAudit(audit: AuditReport, now: Date, allowlist?: ReadonlyArray<AllowEntry>, options?: AuditOptions): AuditResult;
+export function parseArgs(argv: ReadonlyArray<string>): { scope: string; level: 'high' | 'critical' } | null;
