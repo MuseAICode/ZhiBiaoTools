@@ -114,7 +114,11 @@ function collapseAttributes(node: Element): void {
   if (merged.size !== node.attrs.length) node.attrs = [...merged.values()];
 }
 
-function parseSection(html: string): ParentNode {
+/**
+ * 按 cheerio 的 load(html, null, false) 解析小节（CRLF 先换成 LF，属性按 htmlparser2 树合并）；序列化（parse5 的 serialize /
+ * serializeOuter）与桌面版的 $.html() 逐字相同。字数校正的图片块与表格占位（contentWordAdjust.ts）共用。
+ */
+export function parseSection(html: string): ParentNode {
   const root = parseFragment(String(html).replace(/\r\n/g, '\n'), { scriptingEnabled: true });
   for (const { node } of visitElements(root)) collapseAttributes(node);
   return root;
