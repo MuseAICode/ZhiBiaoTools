@@ -101,6 +101,11 @@ export const CONTENT_IMAGE_SOURCE_MAX_BYTES: Readonly<Record<'html' | 'mermaid',
 const ASSET_PATH = /^图片\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.png$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+/** 程序写入工作区的图片路径（`图片/<UUID>.png`）：只有这样的路径能记入对应关系。 */
+export function isContentImageAssetPath(path: string): boolean {
+  return ASSET_PATH.test(path);
+}
+
 /** 随 checkpoint 保存的对应关系（工作区路径 → 图片产物 id）。 */
 export interface ContentImageAssetsState {
   readonly assets: Readonly<Record<string, string>>;

@@ -6,8 +6,10 @@
 //   上一轮的任务文件与程序清单（桌面版 clearTaskArtifacts）；
 // - 材料（contentWriting.ts 的 buildContentWritingFiles，按已保存的编排、模板、全局事实与知识库由服务端生成）登记为受保护文件；工作区中
 //   已有的其他 AI 小节的正文登记为受保护文件（桌面版 listSectionFiles + baseline.setGroup），本轮目标的正文交给 Agent（解除登记）；
-// - 提示词（createContentWritingPrompt）启用 generate-sections、check-word-count、fix-submission-issues，三者都在 longTools 中由执行者
-//   执行：写作材料、目标与字数要求取服务端生成的材料，不读工作区的副本；图片保护（check-word-count 进入）与 generate-sections 共用；
+// - 提示词（createContentWritingPrompt）启用 generate-sections、check-word-count、fix-submission-issues 与五个配图工具（list-section-images、
+//   apply-section-images、generate-section-images、render-html-image、render-mermaid-image，8.10d5c），都在 longTools 中由执行者执行：
+//   写作材料、目标与字数要求取服务端生成的材料，不读工作区的副本；图片保护（check-word-count 进入）与各工具共用；入口的请求带上生成
+//   配置中的“HTML 配图版式优化”（配图工具桩的说明按它给出）；
 // - 提交校验（contentSubmission.ts 的 inspectContentSubmission，经 run.readFiles 读取）不通过时，修复提示词按最近一次检查的完整问题清单
 //   给出（contentSubmissionRepair），小节问题经 run.writeFiles 写进 程序清单/提交校验问题.json，fix-submission-issues 据此修复；
 // - 通过后各目标小节以**提交校验读到的同一份内容**经 8.10a 的白名单逐节入库（saveContentWritingResult：带输入签名，同一事务中写入正文与
@@ -17,20 +19,23 @@
 // - 图片保护（8.10d4）：check-word-count 进入保护时记录各目标小节的图片结构与原始图片块，写进 程序记录/图片保护记录.json 并登记为受保护
 //   文件（原件在 worker 的内存中，登记随检查点保存）；提交校验与 fix-submission-issues 的复查在保护开始后比对图片块。续跑后记录的原件
 //   不可用时按当前文件补建（桌面版“旧任务缺少记录时按当前文件补建”）；
-// - 配图（8.10c3c1 用户决定）：配图工具（8.10d）接入之前，写作材料与提示词按“无图”给出（编排中的配图标记保留），小节中出现 img 时
-//   按阻塞问题交回 Agent 删除；8.10d5c 接入时去掉；
+// - 配图（8.10d5c）：写作材料与提示词按生成配置给出配图要求（8.10c3c1 起的“无图”处理已去掉）。generate-section-images 的生图模型取
+//   平台的默认生图模型（8.10d5a 的 resolveDefaultImageModel，每次执行时读取）；没有指定或不可用时 AI 图逐张失败、交回 Agent，并在任务
+//   日志中写明是平台配置原因（8.10d3b）。生图与源码、正文的模型调用都经 context.ai，计入本任务的费用与轮数上限（8.3a）；
 // - 配图产物（8.10d5b，contentImageArtifacts.ts）：检查点另存工作区图片与图片产物的对应关系（ContentImageAssets）、generate-section-images
 //   的生成次数与参与本轮写作的任务（本任务与失败后重试所接续的任务）。提交校验另检查正文引用的工作区图片都有对应的产物；入库时把
 //   img 的 data-app-asset-ref 换成产物 id，并在同一事务中作废没有被任何小节引用的配图——对应关系中的，以及参与本轮写作的任务创建的
 //   （迁移 0049 的 job_id：含 worker 在图片已入库、检查点尚未保存时崩溃遗留的，与经网关入库的 AI 图，#136 用户决定），之后由清理任务
-//   删除、不再计入组织存储配额。配图工具与执行函数随 8.10d5c 接入，本项之前对应关系与计数为空。
+//   删除、不再计入组织存储配额。
+// - 从已保存的正文恢复对应关系（8.10d5c，#141 用户决定 2，contentImageArtifacts.ts 的 restoreContentImageAssets）：首次进入写作阶段时，
+//   工作区各 AI 小节引用的图片中内容与本项目已入库的配图完全相同的记入对应关系，未改动小节的配图直接复用、不重新生成、不重复收费。
 //
 // 日志只写阶段、节数与字数，不写正文、任务文件与模型输出。
 import type { AgentPromptTool } from '../agent/entry.ts';
 import type { AgentRun } from '../agent/execution.ts';
 import { jobModelUnavailableError } from '../agent/modelRejections.ts';
 import { AppError } from '../errors.ts';
-import { resolveJobModel } from '../jobs/chat.ts';
+import { resolveDefaultImageModel, resolveJobModel } from '../jobs/chat.ts';
 import { JobError, JobInterruptedError, JobStorageQuotaError, type JobContext } from '../jobs/definitions.ts';
 import {
   captureContentImageRecords,
@@ -45,10 +50,26 @@ import {
 } from './contentImageProtection.ts';
 import { CONTENT_PLANNING_STAGE, type ContentWordControl, type LeafContext, type StoredContentPlan } from './contentPlanning.ts';
 import { createContentSectionEditActivity } from './contentSectionEditing.ts';
-import { bindContentImageArtifacts, contentImageArtifactIssues } from './contentImageArtifacts.ts';
+import { bindContentImageArtifacts, contentImageArtifactIssues, restoreContentImageAssets } from './contentImageArtifacts.ts';
 import { createGenerateSectionsExecutor, GENERATE_SECTIONS_TOOL, parseGenerateSectionsState, type GenerateSectionsState } from './contentSectionGeneration.ts';
-import { parseGenerateSectionImagesState, type GenerateSectionImagesState } from './contentSectionImageGeneration.ts';
-import { createContentImageAssets, parseContentImageAssetsState, type ContentImageAssets, type ContentImageAssetsState } from './contentSectionImageRender.ts';
+import {
+  createGenerateSectionImagesExecutor,
+  GENERATE_SECTION_IMAGES_TOOL,
+  parseGenerateSectionImagesState,
+  type GenerateSectionImagesState,
+} from './contentSectionImageGeneration.ts';
+import {
+  createContentImageAssets,
+  createContentImageServices,
+  createRenderSectionImagesExecutor,
+  parseContentImageAssetsState,
+  RENDER_HTML_IMAGE_TOOL,
+  RENDER_MERMAID_IMAGE_TOOL,
+  type ContentImageAssets,
+  type ContentImageAssetsState,
+  type ContentImageServices,
+} from './contentSectionImageRender.ts';
+import { APPLY_SECTION_IMAGES_TOOL, createApplySectionImagesExecutor, createListSectionImagesExecutor, LIST_SECTION_IMAGES_TOOL } from './contentSectionImageTools.ts';
 import { contentSectionWritingMaterials } from './contentSectionWriting.ts';
 import {
   contentSubmissionRepair,
@@ -77,9 +98,8 @@ import {
   type ContentTaskFileKey,
   type ContentWritingFile,
 } from './contentWriting.ts';
-import { elementAttributes } from './htmlStructure.ts';
 import { SectionBodyRejectedError } from './sectionBodies.ts';
-import { readContentWritingSources, saveContentGenerationRuntime, saveContentWritingResult, type TechnicalPlanState } from './store.ts';
+import { listSavedSectionImages, readContentWritingSources, saveContentGenerationRuntime, saveContentWritingResult, type TechnicalPlanState } from './store.ts';
 
 export const CONTINUE_PROMPT = '继续之前的任务';
 /** 写作阶段的材料的受保护文件分组。 */
@@ -92,7 +112,7 @@ export const CONTENT_IMAGE_RECORD_GROUP = 'content-image-record';
 export const CONTENT_WRITING_STAGE_INDEX = 1;
 /** 结果清单至多读这么多字节。 */
 export const CONTENT_RESULT_READ_MAX_BYTES = 4 * 1024 * 1024;
-/** 与桌面版 planningTools + 写作阶段的业务工具相同（配图工具随 8.10d；顶层任务的 report-failure 即 request-termination）。 */
+/** 与桌面版 planningTools + 写作阶段的业务工具相同（顶层任务的 report-failure 即 request-termination）。 */
 export const CONTENT_WRITING_TOOLS: readonly AgentPromptTool[] = [
   'read',
   'write',
@@ -105,6 +125,11 @@ export const CONTENT_WRITING_TOOLS: readonly AgentPromptTool[] = [
   'ask-user',
   'request-termination',
   GENERATE_SECTIONS_TOOL,
+  LIST_SECTION_IMAGES_TOOL,
+  GENERATE_SECTION_IMAGES_TOOL,
+  RENDER_HTML_IMAGE_TOOL,
+  RENDER_MERMAID_IMAGE_TOOL,
+  APPLY_SECTION_IMAGES_TOOL,
   CHECK_WORD_COUNT_TOOL,
   SUBMISSION_FIX_TOOL,
 ];
@@ -122,9 +147,6 @@ export const CONTENT_TASK_ARTIFACT_FILES: readonly string[] = Object.freeze([
   // Web 版另加：上一轮的图片保护记录（桌面版存在工作区外的任务目录，8.10d4）。
   CONTENT_IMAGE_RECORD_FILE,
 ]);
-/** 配图工具（8.10d）接入之前的处理（8.10c3c1 用户决定）。 */
-export const CONTENT_IMAGES_UNAVAILABLE_LOG = '配图功能尚未开放，本次正文按无图生成（编排中的配图标记保留）。';
-export const CONTENT_NO_IMAGE_MESSAGE = '本次正文按无图生成（配图功能尚未开放），删除本节的 img 与图片块';
 /** 失败后重试的次数超过检查点能记下的任务数（见 ContentWritingState.jobIds）。 */
 export const CONTENT_RETRY_LIMIT_CODE = 'TECHNICAL_PLAN_CONTENT_RETRY_LIMIT';
 export const CONTENT_RETRY_LIMIT_MESSAGE = '正文生成的失败重试次数过多，请重新生成正文';
@@ -208,26 +230,6 @@ export function contentRuntimeAfterWriting(previous: Record<string, unknown> | n
   };
 }
 
-/** 无图时小节中的 img（见文件头的配图处理）：每节至多一条。 */
-export function contentNoImageIssues(targets: readonly ContentSubmissionTarget[], files: ReadonlyMap<string, ContentSubmissionFile>): ContentSectionIssue[] {
-  const issues: ContentSectionIssue[] = [];
-  for (const target of targets) {
-    const data = files.get(target.file)?.data;
-    if (!data || elementAttributes(data.toString('utf8'), 'img').length === 0) continue;
-    issues.push({
-      section_id: target.id,
-      ...(target.number !== undefined ? { number: target.number } : {}),
-      title: target.title,
-      file: target.file,
-      type: 'content',
-      severity: 'blocking',
-      message: CONTENT_NO_IMAGE_MESSAGE,
-      fixable: true,
-    });
-  }
-  return issues;
-}
-
 export interface ContentWritingStageInput {
   readonly context: JobContext<unknown>;
   readonly run: AgentRun;
@@ -239,6 +241,8 @@ export interface ContentWritingStageInput {
   readonly leaves: readonly LeafContext[];
   /** checkpoint 中任务自己的其他状态（签名、编排目标等），写检查点时原样带上。 */
   readonly taskState: Record<string, unknown>;
+  /** 配图的转图与入库（测试用替身；省略时为 render-html / render-mermaid 沙箱与图片产物）。 */
+  readonly imageServices?: ContentImageServices;
   /** 上次 checkpoint 中写作阶段的状态（首次进入写作阶段时为 null）。 */
   readonly writing: ContentWritingState | null;
   /** 首次进入写作阶段时的本轮目标（目录顺序）。 */
@@ -273,8 +277,7 @@ export async function runContentWritingStage(input: ContentWritingStageInput): P
     globalFacts: state.globalFacts,
     globalFactsMode: state.globalFactsMode,
     wordControl: input.wordControl,
-    // 配图工具接入之前按无图（见文件头）。
-    generationOptions: { ...options, imageQuantity: 0 },
+    generationOptions: options,
     requirement: '',
     template: sources.template,
     documentIds: state.referenceKnowledgeDocumentIds,
@@ -297,10 +300,14 @@ export async function runContentWritingStage(input: ContentWritingStageInput): P
     const planningHandoff = input.plannedInThisRun || run.stage === CONTENT_PLANNING_STAGE;
     const localRegeneration = !planningHandoff && run.session !== null;
     await context.log(`正文 Agent 开始写作，本次处理 ${targets.length} 个小节。`);
-    if (options.imageQuantity > 0) await context.log(CONTENT_IMAGES_UNAVAILABLE_LOG);
     if (localRegeneration) await run.removeFiles(CONTENT_TASK_ARTIFACT_FILES);
     await writeInputs();
     await protectOtherSections(run, leaves, new Set(targetIds), context.signal);
+    // 从已保存的正文恢复配图的对应关系（见文件头）。
+    const restoredAssets = createContentImageAssets();
+    const saved = await readForJob(() => listSavedSectionImages(db, tenant, projectId));
+    const restored = await restoreContentImageAssets(run, leaves.map(({ item }) => ({ file: contentSectionFile(item.id) })), saved, restoredAssets);
+    if (restored > 0) await context.log(`已从保存的正文中恢复 ${restored} 张配图，未改动的配图直接复用，不再重新生成。`);
     await saveContentGenerationRuntime(db, tenant, projectId, contentRuntimeForWriting(state.contentGenerationRuntime, new Date()));
     writing = {
       targetIds: [...targetIds],
@@ -308,7 +315,7 @@ export async function runContentWritingStage(input: ContentWritingStageInput): P
       localRegeneration,
       generate: { attempts: {}, warmups: 0 },
       protection: { active: false },
-      images: { assets: {} },
+      images: restoredAssets.state(),
       imageGeneration: { attempts: {} },
       jobIds: [context.jobId],
     };
@@ -333,7 +340,19 @@ export async function runContentWritingStage(input: ContentWritingStageInput): P
     records: await loadImageRecords(run, writing.protection.active, submissionTargets, context.signal),
     persist: (content) => writeImageRecord(run, content, context.signal),
   });
+  const imageModel = await resolveDefaultImageModel(db, tenant);
   const assets = createContentImageAssets(writing.images);
+  const imageTargets = submissionTargets.map((target) => ({ id: target.id, file: target.file }));
+  const imageServices = input.imageServices ?? createContentImageServices({ ...context, projectId }, { htmlImageOptimization: options.htmlImageOptimization });
+  const imageBatch = { run, targets: imageTargets, protection, assets, services: imageServices };
+  const imageGenerator = createGenerateSectionImagesExecutor({
+    ...imageBatch,
+    ai: context.ai,
+    model,
+    imageModel,
+    state: writing.imageGeneration,
+    log: (message, data) => context.log(message, data),
+  });
   const activity = createContentSectionEditActivity();
   const savedIds = new Set<string>();
   const generator = createGenerateSectionsExecutor({
@@ -349,8 +368,13 @@ export async function runContentWritingStage(input: ContentWritingStageInput): P
       await context.setProgress(15 + Math.floor((65 * savedIds.size) / Math.max(targets.length, 1)));
     },
   });
-  // generate-section-images 的计数随 8.10d5c 接入执行函数后取它的 state()，之前原样保存。
-  const current = (): ContentWritingState => ({ ...writing!, generate: generator.state(), protection: protection.state(), images: assets.state() });
+  const current = (): ContentWritingState => ({
+    ...writing!,
+    generate: generator.state(),
+    protection: protection.state(),
+    images: assets.state(),
+    imageGeneration: imageGenerator.state(),
+  });
 
   // 最近一次提交校验（修复提示词用完整的问题清单，入库用它读到的内容）。
   const checked: { last: { issues: readonly ContentSubmissionIssue[]; files: ReadonlyMap<string, ContentSubmissionFile> } | null } = { last: null };
@@ -370,6 +394,7 @@ export async function runContentWritingStage(input: ContentWritingStageInput): P
           localRegeneration: writing.localRegeneration,
         }),
     tools: CONTENT_WRITING_TOOLS,
+    htmlImageOptimization: options.htmlImageOptimization,
     jsonSchemas: { [CONTENT_RESULT_FILE]: CONTENT_RESULT_JSON_SCHEMA, ...contentTaskFileSchemas() },
     outputFile: CONTENT_RESULT_FILE,
     // 与桌面版 max_retries 1 + buildRetryPrompt 相同：写作阶段的执行失败续接原任务一次。
@@ -377,6 +402,11 @@ export async function runContentWritingStage(input: ContentWritingStageInput): P
     retryPrompt: () => CONTINUE_PROMPT,
     longTools: {
       [GENERATE_SECTIONS_TOOL]: generator.execute,
+      [LIST_SECTION_IMAGES_TOOL]: createListSectionImagesExecutor({ run, targets: imageTargets, protection }),
+      [GENERATE_SECTION_IMAGES_TOOL]: imageGenerator.execute,
+      [RENDER_HTML_IMAGE_TOOL]: createRenderSectionImagesExecutor({ ...imageBatch, kind: 'html' }),
+      [RENDER_MERMAID_IMAGE_TOOL]: createRenderSectionImagesExecutor({ ...imageBatch, kind: 'mermaid' }),
+      [APPLY_SECTION_IMAGES_TOOL]: createApplySectionImagesExecutor({ run, targets: imageTargets, protection }),
       [CHECK_WORD_COUNT_TOOL]: createCheckWordCountExecutor({ run, targets: submissionTargets, wordControl: materials.decisions.word_control, protection }),
       [SUBMISSION_FIX_TOOL]: createSubmissionFixExecutor({ run, materials, activity, protection }),
     },
@@ -430,7 +460,7 @@ export async function runContentWritingStage(input: ContentWritingStageInput): P
   await run.checkpoint({ ...input.taskState, writing: { ...finished, saved: true } }, 85);
 }
 
-/** 读取结果清单与各目标小节并检查（提交校验；保护开始后比对图片块；引用的图片须有对应的产物；无图时另检查 img）。 */
+/** 读取结果清单与各目标小节并检查（提交校验；保护开始后比对图片块；引用的图片须有对应的产物）。 */
 async function inspectWriting(
   run: Pick<AgentRun, 'readFiles'>,
   targets: readonly ContentSubmissionTarget[],
@@ -447,7 +477,6 @@ async function inspectWriting(
     issues: [
       ...inspection.issues,
       ...contentImageArtifactIssues(targets, all, existingImages, (path) => assets.artifactId(path)),
-      ...contentNoImageIssues(targets, all),
     ],
     files: all,
   };

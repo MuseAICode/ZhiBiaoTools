@@ -245,6 +245,8 @@ export interface AgentPromptInput {
   /** 本条提示词之内至多的轮数；省略时为入口的上限。 */
   readonly maxTurns?: number;
   readonly jsonSchemas?: Readonly<Record<string, unknown>>;
+  /** 生成配置中的“HTML 配图版式优化”（8.10d5c）：写进入口的请求，只影响配图工具桩的说明。 */
+  readonly htmlImageOptimization?: boolean;
   /**
    * 本条提示词执行期间由执行者执行的长时业务工具（8.10c2b1，src/agent/toolRequests.ts）：工具名 → 执行函数。工具名须是任务类型
    * 登记的 agentTools；Agent 调用这些工具时内部入口只登记请求并等待，执行者认领、执行并写下结果。执行函数抛出
@@ -796,6 +798,7 @@ async function openAgentRun(
             maxTurns,
             model,
             ...(input.jsonSchemas !== undefined ? { jsonSchemas: input.jsonSchemas } : {}),
+            ...(input.htmlImageOptimization === true ? { htmlImageOptimization: true } : {}),
           },
           allowedTools,
           { signal: execSignal },
@@ -1163,13 +1166,16 @@ async function openAgentRun(
     }
 
     function promptInput(stage: AgentPromptInput, text: string, first: boolean): AgentPromptInput {
-      const { stage: name, tools, maxTurns, jsonSchemas, stageIndex } = stage;
+      const { stage: name, tools, maxTurns, jsonSchemas, htmlImageOptimization, longTools, stageIndex } = stage;
       return {
         stage: name,
         prompt: text,
         tools,
         ...(maxTurns !== undefined ? { maxTurns } : {}),
         ...(jsonSchemas !== undefined ? { jsonSchemas } : {}),
+        ...(htmlImageOptimization === true ? { htmlImageOptimization: true } : {}),
+        // 长时工具（8.10c2b1）随每条提示词交给 prompt（8.10d5c 修正：之前没有传，阶段中的长时工具不会被执行者认领）。
+        ...(longTools !== undefined ? { longTools } : {}),
         ...(first && stageIndex !== undefined ? { stageIndex } : {}),
       };
     }

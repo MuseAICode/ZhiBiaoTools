@@ -44,6 +44,7 @@ import {
   saveContentPlans,
   saveContentWritingResult,
   getSectionBody,
+  listSavedSectionImages,
   saveContentSections,
   saveDocumentParse,
   saveGeneratedOutline,
@@ -55,6 +56,8 @@ import {
 import { fastHasher, sameSiteHeaders, testConfig } from '../helpers.ts';
 import { connect, createTestDatabase, type TestDatabase } from './harness.ts';
 import { testLogger } from './jobFixtures.ts';
+import { restoreContentImageAssets } from '../../src/technicalPlan/contentImageArtifacts.ts';
+import { createContentImageAssets } from '../../src/technicalPlan/contentSectionImageRender.ts';
 
 const PASSWORD = 'quiet-harbor-maple-91';
 
@@ -595,6 +598,71 @@ describe('Store', () => {
     ).toEqual({ supersededImages: 0 });
   });
 
+  it('从已保存的正文恢复配图（8.10d5c，#141 决定 2）：只列本项目正文正在引用的、已完成未被替换的 PNG 图片（同一内容取 id 最小的），工作区中内容相同的按路径恢复，内容不同的不恢复；其他组织读不到', async () => {
+    const member = await newOrg();
+    const projectId = await fixture(member);
+    const otherProject = await fixture(member);
+    const image = async (data: Buffer, project = projectId, mime = 'image/png') =>
+      (await writeArtifact(appDb, member.context, memoryStore, { kind: 'image', name: 'content-image-001.png', mime, projectId: project }, data)).id;
+    const [pngA, pngB, unreferenced, replaced, elsewhere] = [Buffer.alloc(201, 1), Buffer.alloc(202, 2), Buffer.alloc(203, 3), Buffer.alloc(204, 4), Buffer.alloc(205, 5)];
+    const a1 = await image(pngA);
+    const a2 = await image(pngA); // 同一内容的第二个产物
+    const b = await image(pngB);
+    await image(unreferenced);
+    const old = await image(replaced);
+    const other = await image(elsewhere, otherProject);
+    const figures = (...ids: string[]) =>
+      ids
+        .map((id, index) => `<!-- app:block -->\n<figure id="s_f00${index + 1}" data-app-generation="aiImage" data-app-size="wide" data-app-fit="contain"><template data-app-role="prompt">提示</template><img alt="图" data-app-asset-ref="${id}"><figcaption>图 ${index + 1}</figcaption></figure>`)
+        .join('\n');
+    const runtime = { generation_started: true, phase: 'generating' };
+    const save = async (project: string, bodies: { nodeId: string; html: string }[]) =>
+      saveContentWritingResult(appDb, member.context, project, { bodies, runtime }, await contentGenerationInputSignature(appDb, member.context, project));
+    await save(projectId, [{ nodeId: LEAVES[0]!, html: figures(a1, a2, old) }, { nodeId: LEAVES[1]!, html: figures(b) }]);
+    // 再次入库不再引用 old：被替换（writeSectionBody），不再列出。
+    await save(projectId, [{ nodeId: LEAVES[0]!, html: figures(a1, a2) }]);
+    await save(otherProject, [{ nodeId: LEAVES[0]!, html: figures(other) }]);
+
+    const digest = (data: Buffer) => createHash('sha256').update(data).digest('hex');
+    const saved = await listSavedSectionImages(appDb, member.context, projectId);
+    expect(saved).toEqual(
+      [
+        { artifactId: [a1, a2].sort()[0]!, sha256: digest(pngA), size: pngA.length },
+        { artifactId: b, sha256: digest(pngB), size: pngB.length },
+      ].sort((x, y) => (x.artifactId < y.artifactId ? -1 : 1)),
+    );
+    const outsider = await newOrg();
+    expect(await listSavedSectionImages(appDb, outsider.context, projectId)).toEqual([]);
+
+    // 工作区：两节引用四张图——与 A、B 相同的恢复，改动过的、与未被引用的产物相同的不恢复。
+    const path = (n: number) => `图片/0000000${n}-0000-4000-8000-000000000000.png`;
+    const workspace = new Map<string, Buffer>([
+      ['正文/a.html', Buffer.from(`<img data-app-asset-ref="${path(1)}"><img data-app-asset-ref="./${path(2)}">`)],
+      ['正文/b.html', Buffer.from(`<img data-app-asset-ref="${path(3)}"><img data-app-asset-ref="${path(4)}"><img data-app-asset-ref="图片/其他.png">`)],
+      [path(1), pngA],
+      [path(2), pngB],
+      [path(3), Buffer.concat([pngA.subarray(1), Buffer.from([9])])],
+      [path(4), unreferenced],
+    ]);
+    const run = {
+      async readFiles(paths: readonly string[], options: { maxFileBytes?: number } = {}) {
+        return new Map(
+          paths
+            .filter((item) => workspace.has(item))
+            .map((item) => {
+              const data = workspace.get(item)!;
+              return [item, { size: data.length, data: options.maxFileBytes !== undefined && data.length > options.maxFileBytes ? null : data }] as const;
+            }),
+        );
+      },
+    };
+    const assets = createContentImageAssets();
+    expect(await restoreContentImageAssets(run, [{ file: '正文/a.html' }, { file: '正文/b.html' }], saved, assets)).toBe(2);
+    expect(assets.state()).toEqual({ assets: { [path(1)]: saved.find((item) => item.sha256 === digest(pngA))!.artifactId, [path(2)]: b } });
+    // 已在对应关系中的不变、不重复恢复。
+    expect(await restoreContentImageAssets(run, [{ file: '正文/a.html' }], saved, assets)).toBe(0);
+  });
+
   it('清理任务作废遗留的任务图片（#141 决定 1）：没有正文引用、创建它的任务已结束超过 7 天、项目中已没有可续用它的重试时标为已被替换，替换窗口后删除并释放配额；其他的不动', async () => {
     const member = await newOrg();
     const projectId = await fixture(member);
@@ -775,9 +843,9 @@ describe('任务', () => {
       expect(body!.html).toBe(`<!-- app:block -->\n<p id="s_p001">第 ${index + 1} 节说明施工组织安排。</p>`);
       expect(words[id]).toBeGreaterThan(0);
     }
-    // 配图开放之前按无图写作（编排中的配图标记保留）。
-    expect(JSON.parse(record.files.get('正文编排决策.json')!).image_layout_quota.total_groups).toBe(0);
-    expect(logs).toContain('配图功能尚未开放，本次正文按无图生成（编排中的配图标记保留）。');
+    // 配图按生成配置给出（8.10d5c 起不再按无图）。
+    expect(JSON.parse(record.files.get('正文编排决策.json')!).image_layout_quota.total_groups).toBe(1);
+    expect(logs.some((line) => line.includes('配图功能尚未开放'))).toBe(false);
     expect(record.prompts).toHaveLength(2);
     expect(record.prompts[1]).toContain('基础编排已由程序处理并保存');
     expect(state.contentGenerationTask).toMatchObject({ id: jobId, type: 'content-generation', status: 'failed', error: { code: 'TECHNICAL_PLAN_CONTENT_STAGE_UNAVAILABLE' } });

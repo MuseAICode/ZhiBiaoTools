@@ -1115,6 +1115,14 @@ Agent 在写作阶段写完全部正文与配图后调用 `check-word-count` 统
 - **产物记下创建它的任务**（迁移 `0049_artifact_job`）：对应关系随检查点保存，崩溃时会丢失最近一条提示词期间的记录；产物行在写对象之前登记，`artifacts.job_id` 在同一行写入，不会丢失。`storeImagesAsPng`（AI 生图与正文配图的转图结果共用）写入任务 id；触发器 `artifacts_job_check` 要求它是同一组织、同一项目的任务（AR006），应用角色没有这一列的 UPDATE 授权。不设外键：清理任务按保留期删除已结束的任务，而已完成的产物不能再改（ON DELETE SET NULL 会被 0008 的守卫拒绝）。作废同时要求同一项目、`image`、已完成、未被替换、没有小节引用，所以任务 id 只缩小范围，不会作废别处在用的图片。
 - **清理任务作废遗留的任务图片**（#141 用户决定 1）：失败后既不重试、也不再生成的任务创建的图片不在任何一次入库的范围中。清理任务每批先执行 `cleanup_supersede_job_images`（迁移 0049，属主 `bidtools_cleanup`，与 0024 的清理函数相同的 SECURITY DEFINER 写法；类别 `job_images`），把满足以下全部条件的图片标为已被替换，之后与其他已被替换的产物一样在替换窗口后删除、释放配额：任务写入的图片（`job_id` 非空、`image`、已完成、未被替换）；没有任何小节正文引用；创建它的任务已结束超过 7 天（任务记录已被删除的按已结束处理）；项目中没有未结束的正文生成任务，且最近一个正文生成任务不是失败——失败的正文生成可以重试、重试接续失败任务的写作状态与配图，这里不在数据库中重算会话与签名，按“可能可以重试”保守保留。清理角色新增的权限：`artifacts` 的 `SELECT (job_id)`、`UPDATE (superseded_at)` 与只放行上述条件的 UPDATE 策略，`jobs` 的 `SELECT (org_id, project_id, type, created_at)`，`technical_plan_section_images` 的 `SELECT (org_id, artifact_id)` 与只读策略。
 
+### 7.58 实现（路线图 8.10d5c）：配图接入写作阶段
+
+- **工具与材料**：写作阶段（`contentWritingStage.ts`）开放五个配图工具（`list-section-images`、`generate-section-images`、`render-html-image`、`render-mermaid-image`、`apply-section-images`），执行函数在 `longTools` 中，目标小节取服务端材料，图片保护（7.56）、对应关系（7.54、7.57）与提交校验共用；写作材料按生成配置给出配图要求，去掉 8.10c3c1 起的无图处理。转图与入库为 `createContentImageServices`（版式检查按生成配置的“HTML 配图版式优化”）；检查点保存 `generate-section-images` 的生成次数。
+- **生图模型与计量**：`generate-section-images` 的生图模型取平台默认值（10.13 的 `resolveDefaultImageModel`，任务开始与续跑时读取），未指定或不可用时 AI 图逐张失败、交回 Agent，任务日志写明平台配置原因（7.55）。正文、配图源码与生图都经同一个 `context.ai`：每次调用（含生图）先经 `beginAgentTurn` 计入任务的轮数，费用上限在冻结时检查（文本 0033、生图 0045）。
+- **入口协议**：prompt 请求增加可选的 `htmlImageOptimization`（布尔值，省略为 false），只决定 `render-html-image` 与 `generate-section-images` 两个桩的说明是否提到 `needs_repair`；`runStage` 把阶段的长时工具与该字段随每条提示词交给 `prompt`（修正：之前没有传长时工具）。
+- **从已保存的正文恢复对应关系**：首次进入写作阶段时，读出本项目各小节正文正在引用的、已完成未被替换的 PNG 图片产物（`listSavedSectionImages`：产物 id、内容 SHA-256 与大小），再读工作区各 AI 小节正文引用的 `图片/<UUID>.png`（不在对应关系中的，按 `readFiles` 的上限分批），内容与大小相同的按工作区路径记入对应关系（`restoreContentImageAssets`）。未改动的配图因此通过提交校验、被生成工具按已有图片跳过，入库时换回同一个产物 id，不重新调用模型、不重复收费；内容不同的仍按 7.57 的阻塞问题交回 Agent。恢复的产物与其他对应关系中的产物一样，最终没有被引用时在入库时作废。
+- **注入样本**：配图源文件（Agent 写的 HTML / Mermaid）中的脚本与外部引用经转图工具在 render-html（禁用脚本、离线上下文、断网，7.36）与 render-mermaid（锁定设置、CSP、断网，7.37）沙箱中不执行、不发请求，有允许脚本 / 放宽页面并联网的对照组；提示词与图注中的标签按受限 HTML 白名单整节拒绝或拆成纯文字，img / figure 属性中的远程地址与事件属性被清除。
+
 ## 8. 部署架构
 
 ### 8.0 部署位置（已决定，第 9 节第 13、14 项）

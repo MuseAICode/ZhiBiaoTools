@@ -31,6 +31,10 @@ const fake = vi.hoisted(() => ({
   writingError: null as unknown,
   writingSaved: [] as { input: any; signature: string }[],
   supersededImages: 0,
+  /** 本项目已随正文入库的配图（8.10d5c，listSavedSectionImages）。 */
+  savedImages: [] as { artifactId: string; sha256: string; size: number }[],
+  /** 平台的默认生图模型（8.10d5c，resolveDefaultImageModel）。 */
+  imageModel: { provider: 'openai', model: 'image-test' } as unknown,
   model: { provider: 'openai', model: 'gpt-test' } as unknown,
   signatureAfterPlanning: null as string | null,
 }));
@@ -64,6 +68,7 @@ vi.mock('../../src/technicalPlan/store.ts', async (importOriginal) => {
       fake.writingSaved.push({ input: structuredClone(input), signature });
       return { supersededImages: fake.supersededImages };
     },
+    listSavedSectionImages: async () => structuredClone(fake.savedImages),
   };
 });
 
@@ -77,6 +82,7 @@ vi.mock('../../src/jobs/chat.ts', async (importOriginal) => {
       if (fake.model instanceof Error) throw fake.model;
       return structuredClone(fake.model);
     },
+    resolveDefaultImageModel: async () => structuredClone(fake.imageModel),
   };
 });
 
@@ -492,9 +498,8 @@ function fakeAgent(
 /** 基础编排阶段的放入（不含写作阶段的分组）。 */
 const planningWrites = (record: FakeRun) => record.written.filter((item) => item.group.startsWith('content-planning'));
 const planningReleases = (record: FakeRun) => record.released.filter((item) => item.group.startsWith('content-planning'));
-/** 编排阶段的日志（去掉 Web 版写作阶段开始时的两条，桌面版没有）。 */
-const planningLogs = (logs: readonly string[]) =>
-  logs.filter((line) => !line.startsWith('正文 Agent 开始写作') && line !== writingStage.CONTENT_IMAGES_UNAVAILABLE_LOG);
+/** 编排阶段的日志（去掉 Web 版写作阶段开始时的一条，桌面版没有）。 */
+const planningLogs = (logs: readonly string[]) => logs.filter((line) => !line.startsWith('正文 Agent 开始写作'));
 
 const job = createTechnicalPlanJobs().find((item) => item.type === CONTENT_GENERATION_JOB_TYPE)! as JobTypeDefinition<any>;
 
@@ -586,6 +591,8 @@ beforeEach(() => {
   fake.writingSaved = [];
   fake.supersededImages = 0;
   fake.model = { provider: 'openai', model: 'gpt-test' };
+  fake.savedImages = [];
+  fake.imageModel = { provider: 'openai', model: 'image-test' };
   fake.signatureAfterPlanning = null;
 });
 
@@ -1007,7 +1014,7 @@ describe('正文写作阶段（8.10c3c1）', () => {
       .serializeContentImageRecords(imageProtectionModule.captureContentImageRecords(new Map(ids.map((id, index) => [contentSectionFile(id), html(index)]))))!
       .toString('utf8');
 
-  it('编排交接：材料按已保存的编排由服务端生成（配图开放之前按无图）并登记保护，提示词带编排交接，三个长时工具、Schema、运行进度与检查点', async () => {
+  it('编排交接：材料按已保存的编排与生成配置（含配图要求）由服务端生成并登记保护，提示词带编排交接，八个长时工具、版式优化、Schema、运行进度与检查点', async () => {
     const { agent, record } = fakeAgent({ output: planningOutput(AI_LEAVES) });
     const server = await runServer(agent);
     expect(server.error).toMatchObject(WRITING_REACHED);
@@ -1021,7 +1028,7 @@ describe('正文写作阶段（8.10c3c1）', () => {
       globalFacts: fake.state.globalFacts,
       globalFactsMode: 'fabricate',
       wordControl: { minimumWords: 30000, maximumWords: 50000, sectionWords: 3000 },
-      generationOptions: { ...OPTIONS, imageQuantity: 0 } as never,
+      generationOptions: OPTIONS as never,
       requirement: '',
       template: TEMPLATE,
       documentIds: ['doc-1'],
@@ -1031,9 +1038,9 @@ describe('正文写作阶段（8.10c3c1）', () => {
     expect(inputs.options).toMatchObject({ replace: true });
     expect(inputs.files).toEqual(expected);
     const decisions = JSON.parse(inputs.files.find((file) => file.path === CONTENT_WRITING_INPUT_FILES.decisions)!.content);
-    expect(decisions.image_layout_quota.total_groups).toBe(0);
-    expect(decisions.image_requirements.startsWith('无图')).toBe(true);
-    // 编排中的配图标记保留。
+    // 8.10d5c：配图要求按生成配置给出（不再按无图）。
+    expect(decisions.image_layout_quota.total_groups).toBe(3);
+    expect(decisions.image_requirements.startsWith('配图：')).toBe(true);
     expect(decisions.targets.filter((target: any) => target.content_plan.image_needed).length).toBe(3);
     // 工作区中没有其他小节：保护分组为空，本轮目标解除登记。
     expect(record.written.find((item) => item.group === 'content-sections')!.files).toEqual([]);
@@ -1051,7 +1058,20 @@ describe('正文写作阶段（8.10c3c1）', () => {
       }),
     );
     expect(stage.tools).toEqual(writingStage.CONTENT_WRITING_TOOLS);
-    expect(Object.keys(stage.longTools!).sort()).toEqual(['check-word-count', 'fix-submission-issues', 'generate-sections']);
+    expect(stage.tools).toEqual(expect.arrayContaining(['list-section-images', 'generate-section-images', 'render-html-image', 'render-mermaid-image', 'apply-section-images']));
+    expect(Object.keys(stage.longTools!).sort()).toEqual([
+      'apply-section-images',
+      'check-word-count',
+      'fix-submission-issues',
+      'generate-section-images',
+      'generate-sections',
+      'list-section-images',
+      'render-html-image',
+      'render-mermaid-image',
+    ]);
+    // 每个长时工具都是本阶段开放的工具。
+    expect(Object.keys(stage.longTools!).every((name) => stage.tools.includes(name as never))).toBe(true);
+    expect(stage.htmlImageOptimization).toBe(false);
     expect(Object.keys(stage.jsonSchemas!)).toEqual(['正文生成结果.json', ...Object.keys(writingModule.contentTaskFileSchemas())]);
     expect(stage.outputFile).toBe('正文生成结果.json');
     expect(stage.maxExecutionRetries).toBe(1);
@@ -1069,12 +1089,15 @@ describe('正文写作阶段（8.10c3c1）', () => {
       progress: 15,
     });
     expect(server.logs).toContain('正文 Agent 开始写作，本次处理 6 个小节。');
-    expect(server.logs).toContain(writingStage.CONTENT_IMAGES_UNAVAILABLE_LOG);
+    expect(server.logs.some((line) => line.includes('配图功能尚未开放'))).toBe(false);
     expect(record.removed).toEqual([]);
-    // 无图设置时不写配图的日志。
-    fake.state = baseState({ contentGenerationOptions: { ...OPTIONS, imageQuantity: 0 } });
-    const second = await runServer(fakeAgent({ output: planningOutput(AI_LEAVES) }).agent);
-    expect(second.logs).not.toContain(writingStage.CONTENT_IMAGES_UNAVAILABLE_LOG);
+    // 无图设置时配图要求为无图；“HTML 配图版式优化”开启时写进入口的请求。
+    fake.state = baseState({ contentGenerationOptions: { ...OPTIONS, imageQuantity: 0, htmlImageOptimization: true } });
+    const second = fakeAgent({ output: planningOutput(AI_LEAVES) });
+    await runServer(second.agent);
+    const secondInputs = second.record.written.find((item) => item.group === 'content-writing-inputs')!;
+    expect(JSON.parse(secondInputs.files.find((file) => file.path === CONTENT_WRITING_INPUT_FILES.decisions)!.content).image_requirements.startsWith('无图')).toBe(true);
+    expect(writingStageOf(second.record).htmlImageOptimization).toBe(true);
   });
 
   it('提交通过：以提交校验读到的内容逐节入库（带签名），运行进度写入各节字数，正文保存后以固定错误结束', async () => {
@@ -1119,16 +1142,17 @@ describe('正文写作阶段（8.10c3c1）', () => {
     expect(notGenerated).toEqual([
       expect.objectContaining({ section_id: LEAF(2), severity: 'blocking', fixable: false, message: `${CONTENT_IMAGE_NOT_GENERATED_MESSAGE}：${IMAGE}` }),
     ]);
-    expect(issues.map((issue) => issue.message)).toContain(writingStage.CONTENT_NO_IMAGE_MESSAGE);
+    expect(issues.some((issue) => issue.message.includes('无图'))).toBe(false);
     const bound = fakeAgent({ resumed: true, promptedStage: 'generating', writing: 'validate', writingFiles });
-    expect((await runServer(bound.agent, { checkpoint: checkpoint({ [IMAGE]: '00000000-0000-4000-8000-00000000a002' }) })).error).toMatchObject({ code: 'AGENT_SUBMISSION_FAILED' });
-    const boundListed = JSON.parse(bound.record.files.find((file) => file.path === '程序清单/提交校验问题.json')!.content).issues;
-    expect(boundListed.filter((issue: { type: string }) => issue.type === 'image-ref')).toEqual([]);
-    expect(boundListed.map((issue: { message: string }) => issue.message)).toEqual([writingStage.CONTENT_NO_IMAGE_MESSAGE]);
-    expect(fake.writingSaved).toEqual([]);
+    // 对应关系中有的不报，配图开放后（8.10d5c）带图的小节可以入库，引用换成产物 id。
+    expect((await runServer(bound.agent, { checkpoint: checkpoint({ [IMAGE]: '00000000-0000-4000-8000-00000000a002' }) })).error).toMatchObject(STAGE_UNAVAILABLE);
+    expect(bound.record.reports.at(-1)!.issues).toEqual([]);
+    expect(fake.writingSaved).toHaveLength(1);
+    expect(fake.writingSaved[0]!.input.bodies[1].html).toContain('data-app-asset-ref="00000000-0000-4000-8000-00000000a002"');
+    expect(fake.writingSaved[0]!.input.images.artifactIds).toEqual(['00000000-0000-4000-8000-00000000a002']);
   });
 
-  it('提交不通过：修复说明按完整问题清单给出，小节问题写进 程序清单/提交校验问题.json；无图时小节中的 img 为阻塞问题；不入库', async () => {
+  it('提交不通过：修复说明按完整问题清单给出，小节问题写进 程序清单/提交校验问题.json；不入库', async () => {
     const withImage = '<!-- app:block -->\n<p id="s_p001">正文</p>\n<!-- app:block -->\n<figure id="s_f001"><img alt="系统架构"></figure>';
     const { agent, record } = fakeAgent({
       output: planningOutput(AI_LEAVES),
@@ -1138,16 +1162,14 @@ describe('正文写作阶段（8.10c3c1）', () => {
     const server = await runServer(agent);
     expect(server.error).toMatchObject({ code: 'AGENT_SUBMISSION_FAILED' });
     const messages = record.reports.at(-1)!.issues.map((issue) => issue.message);
-    expect(messages).toContain(writingStage.CONTENT_NO_IMAGE_MESSAGE);
+    expect(messages.some((message) => message.includes('无图'))).toBe(false);
     expect(messages).toContain('图片尚未生成或未填写 data-app-asset-ref：系统架构');
     const issuesFile = record.files.find((file) => file.path === '程序清单/提交校验问题.json')!;
     const listed = JSON.parse(issuesFile.content).issues;
     expect(listed.every((issue: { section_id: string }) => issue.section_id === LEAF(2))).toBe(true);
-    expect(listed.map((issue: { message: string }) => issue.message)).toEqual(expect.arrayContaining([writingStage.CONTENT_NO_IMAGE_MESSAGE]));
+    expect(listed.map((issue: { message: string }) => issue.message)).toEqual(expect.arrayContaining(['图片尚未生成或未填写 data-app-asset-ref：系统架构']));
     expect(record.repairs[0]).toContain('完整小节问题见 程序清单/提交校验问题.json');
     expect(fake.writingSaved).toEqual([]);
-    // 无图检查只看 img。
-    expect(writingStage.contentNoImageIssues([{ id: 'a', title: 't', file: 'a.html' }], new Map([['a.html', { size: 1, data: Buffer.from(sectionHtml(1)) }]]))).toEqual([]);
   });
 
   it('续跑（写作要求已发出）：只发“继续之前的任务”，不重新准备；generate-sections 的计数与图片保护沿用 checkpoint；原件不可用时重新放入材料', async () => {
@@ -1249,6 +1271,104 @@ describe('正文写作阶段（8.10c3c1）', () => {
     expect(stage.prompt.startsWith('本次为目录变更后的局部生成任务')).toBe(true);
     expect(stage.prompt).not.toContain('基础编排已由程序处理并保存');
     expect((record.checkpoints.explicit[1]!.task as any).writing).toMatchObject({ targetIds: [LEAF(5), LEAF(6)], planningHandoff: false, localRegeneration: true });
+  });
+
+  describe('从已保存的正文恢复配图的对应关系（8.10d5c，#141 用户决定 2）', () => {
+    const { createHash } = require('node:crypto') as typeof import('node:crypto');
+    const sha = (content: string) => createHash('sha256').update(content, 'utf8').digest('hex');
+    const OLD = `图片/${'a'.repeat(8)}-aaaa-4aaa-8aaa-${'a'.repeat(12)}.png`;
+    const CHANGED = `图片/${'b'.repeat(8)}-bbbb-4bbb-8bbb-${'b'.repeat(12)}.png`;
+    const OLD_ARTIFACT = '00000000-0000-4000-8000-0000000000a1';
+    const CHANGED_ARTIFACT = '00000000-0000-4000-8000-0000000000b1';
+    const figure = (path: string, index: number) =>
+      `<!-- app:block -->\n<figure id="s_f00${index}" data-app-generation="aiImage" data-app-size="wide" data-app-fit="contain"><template data-app-role="prompt">现场</template><img alt="现场${index}" data-app-asset-ref="${path}"><figcaption>图 ${index}</figcaption></figure>`;
+    const withImages = (...paths: string[]) => `<!-- app:block -->\n<p id="s_p001">第 5 节说明施工组织安排与责任分工。</p>\n${paths.map((path, index) => figure(path, index + 1)).join('\n')}`;
+
+    /** 目录变更后的局部生成：LEAF(1)～LEAF(4) 已入库，本轮目标 LEAF(5)、LEAF(6)；LEAF(5) 的正文是上一次任务写入、已随正文入库的。 */
+    function localRegeneration(targetHtml: string, workspaceImages: Record<string, string>) {
+      const done = [LEAF(1), LEAF(2), LEAF(3), LEAF(4)];
+      const sections = Object.fromEntries(done.map((id) => [id, { id, title: 't', status: 'success', content: '', error: null }]));
+      const plan = { writing_focus: '重点', target_words: 1000, image_suitability_score: 1, knowledge: { item_ids: [] }, table: { needed: false, purpose: '' } };
+      const plans = Object.fromEntries(AI_LEAVES.map((id) => [id, { plan_version: 6, plan, table_requirement: 'light' }]));
+      const runtime = { generation_started: true, section_words: Object.fromEntries(done.map((id) => [id, 100])), pending_item_ids: [LEAF(5), LEAF(6)] };
+      fake.state = baseState({ contentGenerationSections: sections, contentGenerationPlans: plans, contentGenerationRuntime: runtime });
+      fake.continuable = { jobId: 'job-0', state: { version: 1, session: 's.jsonl', snapshot: 'snap-1' } };
+      const files = { [contentSectionFile(LEAF(5))]: targetHtml, ...workspaceImages };
+      return fakeAgent({ files, writing: 'validate', writingFiles: { ...writtenFiles([LEAF(5), LEAF(6)]), [contentSectionFile(LEAF(5))]: targetHtml } });
+    }
+
+    it('内容与已入库的配图相同的恢复到对应关系：提交校验通过、入库换回同一个产物 id，generate-section-images 跳过该图、不调用模型', async () => {
+      fake.savedImages = [{ artifactId: OLD_ARTIFACT, sha256: sha('old-png'), size: Buffer.byteLength('old-png') }];
+      const chat = vi.fn();
+      const generateImages = vi.fn();
+      const { agent, record } = localRegeneration(withImages(OLD), { [OLD]: 'old-png' });
+      const server = await runServer(agent, { ai: { chat, generateImages } });
+      expect(server.error).toMatchObject(STAGE_UNAVAILABLE);
+      expect(server.logs).toContain('已从保存的正文中恢复 1 张配图，未改动的配图直接复用，不再重新生成。');
+      // 首次进入写作的检查点已带上恢复的对应关系（续跑与失败后重试沿用）。
+      expect((record.checkpoints.explicit[1]!.task as any).writing.images).toEqual({ assets: { [OLD]: OLD_ARTIFACT } });
+      expect(record.reports.at(-1)!.issues).toEqual([]);
+      const saved = fake.writingSaved[0]!.input;
+      expect(saved.bodies[0].html).toContain(`data-app-asset-ref="${OLD_ARTIFACT}"`);
+      expect(saved.bodies[0].html).not.toContain(OLD);
+      expect(saved.images.artifactIds).toEqual([OLD_ARTIFACT]);
+      // 再次提交生成该图：已有有效图片，跳过；不调用生图或文本模型（不重复收费）。
+      record.workspace.set('任务/配图生成.json', JSON.stringify({ images: [{ image_id: `${LEAF(5)}/s_f001`, kind: 'ai', prompt: '现场', size: '1536x1024', style: 'realistic_photo' }] }));
+      const result = await writingStageOf(record).longTools!['generate-section-images']!({ requestId: 'r1', args: {}, signal: new AbortController().signal });
+      expect(result).toMatchObject({ total: 1, applied: 0, skipped: 1 });
+      expect(generateImages).not.toHaveBeenCalled();
+      expect(chat).not.toHaveBeenCalled();
+      expect((writingStageOf(record).checkpointAfterPrompt!() as any).writing.imageGeneration).toEqual({ attempts: {} });
+    });
+
+    it('内容被改动的不恢复（仍要求重新生成）；对照：没有已入库的配图时同一张图按阻塞问题交回 Agent', async () => {
+      fake.savedImages = [
+        { artifactId: OLD_ARTIFACT, sha256: sha('old-png'), size: Buffer.byteLength('old-png') },
+        { artifactId: CHANGED_ARTIFACT, sha256: sha('original-png'), size: Buffer.byteLength('original-png') },
+      ];
+      const changed = localRegeneration(withImages(OLD, CHANGED), { [OLD]: 'old-png', [CHANGED]: 'tampered-png' });
+      expect((await runServer(changed.agent)).error).toMatchObject({ code: 'AGENT_SUBMISSION_FAILED' });
+      expect((changed.record.checkpoints.explicit[1]!.task as any).writing.images).toEqual({ assets: { [OLD]: OLD_ARTIFACT } });
+      const listed = JSON.parse(changed.record.files.find((file) => file.path === '程序清单/提交校验问题.json')!.content).issues;
+      expect(listed.filter((issue: { type: string }) => issue.type === 'image-ref').map((issue: { message: string }) => issue.message)).toEqual([`${CONTENT_IMAGE_NOT_GENERATED_MESSAGE}：${CHANGED}`]);
+      expect(fake.writingSaved).toEqual([]);
+
+      // 对照：没有已入库的配图时不恢复，同一张未改动的图片也要重新生成。
+      fake.savedImages = [];
+      const control = localRegeneration(withImages(OLD), { [OLD]: 'old-png' });
+      expect((await runServer(control.agent)).error).toMatchObject({ code: 'AGENT_SUBMISSION_FAILED' });
+      expect((control.record.checkpoints.explicit[1]!.task as any).writing.images).toEqual({ assets: {} });
+      expect(control.record.reports.at(-1)!.issues.map((issue) => issue.message)).toContain(`${CONTENT_IMAGE_NOT_GENERATED_MESSAGE}：${OLD}`);
+      expect(fake.writingSaved).toEqual([]);
+    });
+  });
+
+  it('generate-section-images 用平台的默认生图模型：未指定时 AI 图逐张失败并在任务日志写明平台配置原因；生图达到任务上限时整个工具抛出（任务暂停）', async () => {
+    const { JobTaskLimitError } = await import('../../src/jobs/definitions.ts');
+    const pendingFigure = `<!-- app:block -->\n<p id="s_p001">第 2 节说明施工组织安排与责任分工。</p>\n<!-- app:block -->\n<figure id="s_f001" data-app-generation="aiImage" data-app-size="wide" data-app-fit="contain"><template data-app-role="prompt">现场</template><img alt="现场"><figcaption>图 1</figcaption></figure>`;
+    const task = JSON.stringify({ images: [{ image_id: `${LEAF(2)}/s_f001`, kind: 'ai', prompt: '现场', size: '1536x1024', style: 'realistic_photo' }] });
+    const files = { [contentSectionFile(LEAF(2))]: pendingFigure, '任务/配图生成.json': task };
+    const call = (record: FakeRun) => writingStageOf(record).longTools!['generate-section-images']!({ requestId: 'r1', args: {}, signal: new AbortController().signal });
+
+    fake.imageModel = null;
+    const generateImages = vi.fn();
+    const missing = fakeAgent({ output: planningOutput(AI_LEAVES), files });
+    const server = await runServer(missing.agent, { ai: { chat: vi.fn(), generateImages } });
+    const result = (await call(missing.record)) as { unresolved: { status: string; error: string }[] };
+    expect(result.unresolved).toEqual([expect.objectContaining({ status: 'error', error: '平台尚未配置生图模型，AI 图片暂不能生成' })]);
+    expect(generateImages).not.toHaveBeenCalled();
+    expect(server.logs.at(-1)).toMatch(/^AI 配图有 1 张未能生成：.*这是平台配置原因，不是本任务的问题/);
+
+    // 指定了默认生图模型：按它调用（同一任务、带步骤键）；网关报告达到任务上限时不按单张失败，整个工具抛出、任务暂停。
+    fake.imageModel = { provider: 'qwen', model: 'image-default' };
+    const limited = vi.fn(async () => {
+      throw new JobTaskLimitError('task_turn_limit');
+    });
+    const capped = fakeAgent({ output: planningOutput(AI_LEAVES), files });
+    await runServer(capped.agent, { ai: { chat: vi.fn(), generateImages: limited } });
+    await expect(call(capped.record)).rejects.toBeInstanceOf(JobTaskLimitError);
+    expect(limited).toHaveBeenCalledTimes(1);
+    expect((limited.mock.calls[0] as unknown[])[0]).toMatchObject({ provider: 'qwen', model: 'image-default', count: 1, stepKey: expect.stringMatching(/^content-image:[0-9a-f]{32}:1$/) });
   });
 
   it('模型未选择时暂停；编排保存后输入变化、入库时签名不符时失败；超出存储配额时暂停', async () => {

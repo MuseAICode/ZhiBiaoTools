@@ -339,8 +339,8 @@ const validPrompt = {
   maxTurns: 20,
   model: { contextWindow: 128_000, maxOutputTokens: 8_192 },
 };
-/** parseRequest 的结果：没有预置 Schema 时 jsonSchemas 为 {}（8.6c2a）。 */
-const parsedPrompt = (value: Record<string, unknown>) => ({ jsonSchemas: {}, ...value });
+/** parseRequest 的结果：没有预置 Schema 时 jsonSchemas 为 {}（8.6c2a），没有给出 HTML 配图版式优化时为 false（8.10d5c）。 */
+const parsedPrompt = (value: Record<string, unknown>) => ({ jsonSchemas: {}, htmlImageOptimization: false, ...value });
 const promptOk = (fields: Record<string, unknown> = {}) => `${JSON.stringify({ version: 1, ok: true, action: 'prompt', session: SESSION, turns: 3, stopReason: 'stop', ...fields })}\n`;
 
 describe('prompt 请求（8.6b）', () => {
@@ -384,6 +384,12 @@ describe('prompt 请求（8.6b）', () => {
     for (const tools of [[...NATIVE_TOOLS, 'ask-user', 'report-failure'], [...NATIVE_TOOLS, 'ask-user', 'request-termination'], ['request-termination']]) {
       expect(parseRequest(request({ ...validPrompt, tools }))).toMatchObject({ tools });
     }
+  });
+
+  it('HTML 配图版式优化（8.10d5c）：可以省略（为 false），给出时必须是布尔值', () => {
+    expect(parseRequest(request(validPrompt))).toMatchObject({ htmlImageOptimization: false });
+    expect(parseRequest(request({ ...validPrompt, htmlImageOptimization: true }))).toEqual(parsedPrompt({ ...validPrompt, htmlImageOptimization: true }));
+    expect(parseRequest(request({ ...validPrompt, htmlImageOptimization: false }))).toEqual(parsedPrompt(validPrompt));
   });
 
   it('本地工具 json-validation 与预置 Schema（8.6c2a）', () => {
@@ -439,6 +445,8 @@ describe('prompt 请求（8.6b）', () => {
     ['输出上限过大', { model: { contextWindow: 2_000_000, maxOutputTokens: MAX_OUTPUT_TOKENS_RANGE.max + 1 } }],
     ['输出上限大于上下文长度', { model: { contextWindow: 8_192, maxOutputTokens: 16_384 } }],
     ['模型不是对象', { model: [128_000, 8_192] }],
+    ['HTML 配图版式优化不是布尔值', { htmlImageOptimization: 'true' }],
+    ['HTML 配图版式优化为 null', { htmlImageOptimization: null }],
     ['预置 Schema 而没有启用 json-validation', { jsonSchemas: { 'a.json': true } }],
     ['预置 Schema 为空对象而没有启用 json-validation', { jsonSchemas: {} }],
     ['预置 Schema 不是对象', { tools: ['json-validation'], jsonSchemas: [['a.json', true]] }],
@@ -504,6 +512,9 @@ describe('prompt 请求（8.6b）', () => {
       expect(parseRequest(encodeAgentEntryRequest(withSchemas))).toMatchObject({ tools: ['read', 'json-validation'], jsonSchemas });
       expect(JSON.parse(encodeAgentEntryRequest({ ...withSchemas, jsonSchemas: {} }).toString('utf8'))).not.toHaveProperty('jsonSchemas');
       expect(JSON.parse(encodeAgentEntryRequest(promptRequest).toString('utf8'))).not.toHaveProperty('jsonSchemas');
+      // HTML 配图版式优化（8.10d5c）：只在为 true 时编码，入口解析出相同的值。
+      expect(parseRequest(encodeAgentEntryRequest({ ...promptRequest, htmlImageOptimization: true }))).toMatchObject({ htmlImageOptimization: true });
+      expect(JSON.parse(encodeAgentEntryRequest({ ...promptRequest, htmlImageOptimization: false }).toString('utf8'))).not.toHaveProperty('htmlImageOptimization');
       const calls: unknown[] = [];
       const sandbox: SandboxRef = { id: 'sandbox', template: 'agent', jobId: 'job', expiresAt: new Date() };
       const driver = {

@@ -17,7 +17,7 @@
 // 模型调用（6.4）：任务经 context.ai 调用 AI 网关（在 worker 进程中运行），用量记到本任务；余额不足以冻结时
 // 任务退出、暂停为 paused / insufficient_balance，经 notifier 推送（job 事件的 pauseReason），充值后由用户继续。
 // 每次调用带步骤键（6.4a）：结果与结算同一事务保存，续跑时同一步骤直接取回，不重复调用、不重复扣费。
-// Agent 任务（8.3a）：每次调用先计入一轮（beginAgentTurn），达到费用或轮数上限时任务退出（JobTaskLimitError）、
+// Agent 任务（8.3a）：每次调用（文本与生图，生图自 8.10d5c）先计入一轮（beginAgentTurn），达到费用或轮数上限时任务退出（JobTaskLimitError）、
 // 暂停为 paused / task_cost_limit 或 task_turn_limit，由发起人或组织管理员确认继续（8.3b）。
 // Agent 任务的组织配额（8.3d，src/agent/quota.ts）：同一组织同时运行的 Agent 任务已满时认领延后（同组织并发已满的做法）；
 // 执行中每次续租时检查当日运行时长，用完即中止、暂停为 paused / agent_daily_runtime。
@@ -282,6 +282,8 @@ export function createJobRunner(options: JobRunnerOptions): JobRunner {
           projectId: job.projectId,
         };
         try {
+          // 生图同样计入 Agent 任务的轮数（8.10d5c：生图与文本调用计入同一任务的费用与轮数上限；费用上限由冻结时检查，0045）。
+          if (definition.agentLimits) await beginAgentTurn(db, turnRef);
           return await imageGateway.generate(
             tenant,
             { ...request, source: 'job', jobId: job.id, jobType: job.type },

@@ -94,6 +94,8 @@ export interface AgentPromptRequest {
   model: { contextWindow: number; maxOutputTokens: number };
   /** json-validation 为指定文件预置的 Schema（工作区相对路径 → JSON Schema）；省略或为空时不预置。 */
   jsonSchemas?: Readonly<Record<string, unknown>>;
+  /** 生成配置中的“HTML 配图版式优化”（8.10d5c）：只影响配图工具桩的说明；省略或 false 时不写进请求。 */
+  htmlImageOptimization?: boolean;
 }
 /** 压缩已有会话的上下文（8.6d2）。 */
 export interface AgentCompactRequest {
@@ -184,7 +186,7 @@ function compactFields(request: AgentCompactRequest): Record<string, unknown> {
 }
 
 function promptFields(request: AgentPromptRequest): Record<string, unknown> {
-  const { prompt, session, tools, maxTurns, model, jsonSchemas } = request;
+  const { prompt, session, tools, maxTurns, model, jsonSchemas, htmlImageOptimization } = request;
   if (typeof prompt !== 'string' || prompt.trim() === '' || prompt.length > AGENT_PROMPT_MAX_CHARS) throw new TypeError('invalid agent prompt');
   if (session !== null && !AGENT_SESSION_FILE_PATTERN.test(session)) throw new TypeError('invalid agent session file');
   const known: readonly string[] = [...AGENT_NATIVE_TOOLS, ...AGENT_LOCAL_TOOLS, ...AGENT_BUSINESS_TOOLS];
@@ -199,6 +201,7 @@ function promptFields(request: AgentPromptRequest): Record<string, unknown> {
     maxTurns,
     model: limits,
     ...jsonSchemasField(jsonSchemas, tools),
+    ...(htmlImageOptimization === true ? { htmlImageOptimization: true } : {}),
   };
 }
 

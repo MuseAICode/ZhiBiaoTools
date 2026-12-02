@@ -16,6 +16,7 @@ import { beginAgentTurn, findAgentJobBudget, markAgentBudgetExhausted, AGENT_TAS
 import { putCredential } from '../../src/ai/credentials.ts';
 import { inputTokenUpperBound } from '../../src/ai/estimate.ts';
 import { createAiGateway } from '../../src/ai/gateway.ts';
+import type { AiImageGateway } from '../../src/ai/images.ts';
 import { createFileKeyWrapper } from '../../src/ai/keyring.ts';
 import { creditOrganization } from '../../src/billing/ledger.ts';
 import { beginUsage, settleUsage } from '../../src/billing/usage.ts';
@@ -101,11 +102,27 @@ function agentType(type: string, limits: AgentTaskLimits): JobTypeDefinition<Loo
   };
 }
 
+/** 文本与生图交替调用（8.10d5c）：偶数步生图、奇数步文本，steps 为 null 时永不停止。 */
+function mixedAgentType(type: string, limits: AgentTaskLimits): JobTypeDefinition<LoopParams> {
+  return {
+    ...agentType(type, limits),
+    async run(context: JobContext<LoopParams>) {
+      const start = typeof context.checkpoint?.step === 'number' ? context.checkpoint.step : 0;
+      for (let step = start; context.params.steps === null || step < context.params.steps; step += 1) {
+        if (step % 2 === 0) await context.ai.generateImages!({ provider: 'qwen', model: 'wanx-v1', prompt: '图', count: 1, stepKey: `image:${step}` });
+        else await context.ai.chat({ provider: 'deepseek', model: 'deepseek-chat', messages: MESSAGES, maxOutputTokens: MAX_OUTPUT, stepKey: `loop:${step}` });
+        await context.saveCheckpoint({ step: step + 1 });
+      }
+    },
+  };
+}
+
 const LIMITS = { costLimit: 1_000_000n, turnLimit: 3 } satisfies AgentTaskLimits;
 const registry: JobTypeRegistry = createJobTypeRegistry([
   agentType('test-agent-turns', LIMITS),
   agentType('test-agent-cost', { costLimit: 3n * CHARGE + GATEWAY_HOLD - 1n, turnLimit: 1000 }),
   agentType('test-agent-roomy', AGENT_TASK_LIMITS.outline),
+  mixedAgentType('test-agent-mixed', LIMITS),
   { type: 'test-plain', queue: 'ai', resumable: true, parseParams: parseLoop, run: async () => {} },
 ]);
 
@@ -119,7 +136,7 @@ function service(): JobServiceDependencies {
   return { db: appDb, registry, dispatcher: newDispatcher(), log: logs.log };
 }
 
-async function startRunner(): Promise<JobRunner> {
+async function startRunner(imageGateway?: AiImageGateway): Promise<JobRunner> {
   const gateway = createAiGateway({
     db: appDb,
     keyWrapper,
@@ -138,6 +155,7 @@ async function startRunner(): Promise<JobRunner> {
     reconcileIntervalMs: 600_000,
     deferDelayMs: 200,
     gateway,
+    ...(imageGateway ? { imageGateway } : {}),
   });
   runners.push(runner);
   await runner.start();
@@ -492,6 +510,42 @@ describe('执行者：达到上限即暂停（假模型永不停止）', () => {
       data: { reason: 'task_turn_limit', billedAmount: row.billed_amount, costLimit: LIMITS.costLimit.toString(), turnLimit: 3, turnsUsed: 3 },
     });
     expect(events.at(-1)!.message).toContain('调用次数已达到上限');
+  });
+
+  it('生图与文本调用计入同一任务的轮数（8.10d5c）：交替调用 3 次后暂停为 task_turn_limit，生图与文本合计只调用 3 次', async () => {
+    const images: string[] = [];
+    const imageGateway: AiImageGateway = {
+      async generate(_context, request) {
+        images.push(request.stepKey!);
+        return { requestId: 'r', images: [], failures: [], reused: false, billing: { status: 'billed', amount: 0n, images: 0 } };
+      },
+    };
+    await startRunner(imageGateway);
+    const ctx = await newMember();
+    const job = await enqueueJob(service(), ctx, { type: 'test-agent-mixed', params: { steps: null }, projectId: await newProject(ctx) });
+    const row = await waitForStatus(job.id, 'paused');
+    expect(row.pause_reason).toBe('task_turn_limit');
+    expect(images).toEqual(['image:0', 'image:2']);
+    expect(provider.requests).toHaveLength(1);
+    expect(await budgetRow(job.id)).toMatchObject({ turns_used: LIMITS.turnLimit, exhausted_reason: 'task_turn_limit' });
+  });
+
+  it('生图达到费用上限（网关冻结时检查，0045）：任务暂停为 task_cost_limit，之后不再调用', async () => {
+    let calls = 0;
+    const imageGateway: AiImageGateway = {
+      async generate() {
+        calls += 1;
+        throw new AppError(409, 'TASK_COST_LIMIT', '本任务的费用已达到上限');
+      },
+    };
+    await startRunner(imageGateway);
+    const ctx = await newMember();
+    const job = await enqueueJob(service(), ctx, { type: 'test-agent-mixed', params: { steps: null }, projectId: await newProject(ctx) });
+    const row = await waitForStatus(job.id, 'paused');
+    expect(row.pause_reason).toBe('task_cost_limit');
+    expect(calls).toBe(1);
+    expect(provider.requests).toHaveLength(0);
+    expect((await budgetRow(job.id))!.exhausted_reason).toBe('task_cost_limit');
   });
 
   it('费用上限：已扣费 ≤ 上限，暂停为 task_cost_limit', async () => {

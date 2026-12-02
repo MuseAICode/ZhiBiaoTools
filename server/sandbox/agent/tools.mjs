@@ -472,7 +472,7 @@ export function modelToolName(name) {
  * - call(name, args, signal)：调用 worker 一侧的工具，返回 result，失败抛 ToolCallError（默认经 callBusinessTool）；
  * - end(code)：结束 Pi 会话，入口报告 code（REPORTED_FAILURE、TOKEN_INVALID、RUN_ENDED）；
  * - workspaceDir：工作区（generate-sections 的说明按其中是否有知识库索引给出）。
- * - htmlImageOptimization：生成配置中的“HTML 配图版式优化”（render-html-image、generate-section-images 的说明按它给出；入口的请求随 8.10d5 带上，之前为 false）。
+ * - htmlImageOptimization：生成配置中的“HTML 配图版式优化”（render-html-image、generate-section-images 的说明按它给出；入口的请求带上，8.10d5c）。
  * fatal 的 ToolCallError 由这里转成 end(code)，再作为工具错误交给模型（会话随即结束）。
  */
 export function createBusinessToolStubs({ Type, names, call, end, workspaceDir = '/workspace', htmlImageOptimization = false }) {
