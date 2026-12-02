@@ -1606,6 +1606,31 @@ describe('长时业务工具（8.10c2b1）', () => {
     ]);
   });
 
+  it('runStage 把长时工具与“HTML 配图版式优化”交给每条提示词（8.10d5c 修正：之前 runStage 没有传长时工具）', async () => {
+    const results: AgentToolRequestResult[] = [];
+    let value: unknown;
+    const { job } = await startLong(async (call, index) => {
+      if (index === 0) results.push(await callLongTool(call, { items: ['1.1'] }));
+      call.workspace.set('结果/目录.json', Buffer.from('{"ok":true}'));
+      return { ok: true };
+    }, async (run) => {
+      value = (await run.runStage({
+        ...PROMPT,
+        outputFile: '结果/目录.json',
+        htmlImageOptimization: true,
+        longTools: { [LONG_TOOL]: async ({ args }) => ({ generated: args.items }) },
+        validate: async () => ({ value: 'ok', issues: [] }),
+      })).value;
+      // 省略或为 false 时不写进入口的请求。
+      await run.prompt({ ...PROMPT, htmlImageOptimization: false });
+    });
+    await waitStatus(job.id, 'succeeded', '任务成功');
+    expect(value).toBe('ok');
+    expect(results).toEqual([{ outcome: 'succeeded', result: { generated: ['1.1'] } }]);
+    expect(fake.state.calls[0]!.request.htmlImageOptimization).toBe(true);
+    expect(Object.hasOwn(fake.state.calls[1]!.request, 'htmlImageOptimization')).toBe(false);
+  });
+
   it('执行函数的其他错误：中止入口，任务按该错误结束；Agent 只得到固定说明', async () => {
     const results: AgentToolRequestResult[] = [];
     const { job } = await startLong(async (call) => {

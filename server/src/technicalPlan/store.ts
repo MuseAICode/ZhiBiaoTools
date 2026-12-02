@@ -2777,3 +2777,48 @@ export async function readGlobalFactsKnowledgeItems(
   );
   return rows.map((row) => ({ documentId: row.document_id, itemId: row.item_id, title: row.title, resume: row.resume, content: row.content }));
 }
+
+/** 本项目已随正文入库的一张配图（8.10d5c，从已保存的正文恢复对应关系）。 */
+export interface SavedSectionImage {
+  readonly artifactId: string;
+  /** PNG 内容的 SHA-256（十六进制）。 */
+  readonly sha256: string;
+  readonly size: number;
+}
+
+/**
+ * 本项目各小节正文引用的配图（technical_plan_section_images）中已完成、未被替换、有内容摘要的 PNG 图片产物（8.10d5c）。写作阶段据此把
+ * 工作区中内容完全相同的 `图片/<UUID>.png` 恢复到对应关系中，复用之前生成的图片（#141 用户决定 2）。同一内容有多个产物时取 id 最小的。
+ */
+export async function listSavedSectionImages(db: Kysely<Database>, context: TenantContext, projectId: string): Promise<SavedSectionImage[]> {
+  const rows = await withTenant(db, context, (trx) =>
+    trx
+      .selectFrom('artifacts as a')
+      .select(['a.id', 'a.sha256', 'a.size_bytes'])
+      .where('a.project_id', '=', projectId)
+      .where('a.kind', '=', 'image')
+      .where('a.mime', '=', 'image/png')
+      .where('a.status', '=', 'ready')
+      .where('a.superseded_at', 'is', null)
+      .where('a.sha256', 'is not', null)
+      .where(({ exists, selectFrom }) =>
+        exists(
+          selectFrom('technical_plan_section_images as i')
+            .select(sql.lit(1).as('one'))
+            .where('i.project_id', '=', projectId)
+            .whereRef('i.artifact_id', '=', 'a.id'),
+        ),
+      )
+      .orderBy('a.id')
+      .execute(),
+  );
+  const seen = new Set<string>();
+  const images: SavedSectionImage[] = [];
+  for (const row of rows) {
+    const sha256 = row.sha256!.toString('hex');
+    if (seen.has(sha256)) continue;
+    seen.add(sha256);
+    images.push({ artifactId: row.id, sha256, size: Number(row.size_bytes) });
+  }
+  return images;
+}

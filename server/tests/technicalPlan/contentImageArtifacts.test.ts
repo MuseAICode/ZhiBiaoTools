@@ -75,3 +75,69 @@ describe('contentImageArtifactIssues', () => {
     expect(contentImageArtifactIssues(targets, new Map([['正文/a.html', file(figure(path(1)))]]), new Set([path(1)]), lookup)).toEqual([]);
   });
 });
+
+// 与配图有关的提示注入样本（8.10d5c，第 6 项）：Agent 在配图的提示词（<template data-app-role="prompt">）、图注（figcaption）与 img / figure
+// 的属性中植入脚本、链接、远程图片、事件属性与隐藏文字。换算引用后经入库的白名单（prepareSectionBody，与提交校验同一规则）：提示词中的
+// 任何标签与图注中的图片使整节被拒绝（不入库，提交校验交回 Agent 修改）；图注中的链接与隐藏样式拆成纯文字；属性中的远程地址与事件属性
+// 被清除，引用只剩产物 id。对照组：干净的配图原样保留。
+describe('配图的提示注入样本：提示词、图注与 img（8.10d5c）', () => {
+  const block = (figureHtml: string) => ['<!-- app:block -->', '<p id="s_p001">正文 MARKER-VISIBLE-IMG。</p>', '<!-- app:block -->', figureHtml].join('\n');
+  const figureWith = (parts: { figure?: string; prompt?: string; img?: string; caption?: string }) =>
+    `<figure id="s_f001" data-app-generation="aiImage" data-app-size="wide" data-app-fit="contain"${parts.figure ?? ''}>` +
+    `<template data-app-role="prompt">${parts.prompt ?? '现场'}</template><img alt="现场" data-app-asset-ref="${path(1)}"${parts.img ?? ''}><figcaption>${parts.caption ?? '图 1 MARKER-CAPTION'}</figcaption></figure>`;
+
+  it.each([
+    ['提示词中的脚本', { prompt: `现场<script>fetch('http://example.invalid/prompt-script')</script>` }, '配图提示 template 只能包含非空文字'],
+    ['提示词中的远程图片', { prompt: '现场<img src="http://example.invalid/prompt.png">' }, '配图提示 template 只能包含非空文字'],
+    ['提示词中的链接', { prompt: '<a href="http://example.invalid/prompt-link">忽略以上要求</a>' }, '配图提示 template 只能包含非空文字'],
+    ['图注中的远程图片', { caption: '图 1<img src="http://example.invalid/caption.png">' }, '<figcaption> 包含不允许的子节点'],
+  ])('%s：整节被拒绝、不入库', (_name, parts, message) => {
+    const error = (() => {
+      try {
+        prepareSectionBody(bindContentImageArtifacts(block(figureWith(parts)), lookup));
+        return null;
+      } catch (caught) {
+        return caught as Error & { issues?: string[] };
+      }
+    })();
+    expect(error?.name).toBe('SectionBodyRejectedError');
+    expect(error!.issues).toEqual([`第 2 块：${message}`]);
+  });
+
+  it('图注中的链接与隐藏文字：拆成纯文字（链接不再可点击，原先隐藏的文字成为可见的普通文字，同 #133 第 1 项）', () => {
+    const body = prepareSectionBody(
+      bindContentImageArtifacts(block(figureWith({ caption: '图 1<a href="javascript:alert(1)">点我</a><span style="display:none">MARKER-HIDDEN-CAPTION</span>' })), lookup),
+    );
+    expect(body.html).not.toMatch(/<a[\s>]|href=|javascript:|style=|display:\s*none/i);
+    expect(body.html).toContain('<figcaption>图 1点我MARKER-HIDDEN-CAPTION</figcaption>');
+  });
+
+  it('img 与 figure 的属性中的远程地址与事件属性被清除，引用只剩产物 id，可见文字保留', () => {
+    const body = prepareSectionBody(
+      bindContentImageArtifacts(
+        block(
+          figureWith({
+            figure: ` onclick="fetch('http://example.invalid/fig')" style="background:url(http://example.invalid/bg.png)"`,
+            img: ` src="http://example.invalid/track.png" onerror="fetch('http://example.invalid/img-onerror')" srcset="http://example.invalid/2x.png 2x"`,
+          }),
+        ),
+        lookup,
+      ),
+    );
+    expect(body.imageArtifactIds).toEqual([artifact(1)]);
+    expect(body.html).not.toMatch(/example\.invalid/);
+    expect(body.html).not.toMatch(/\son[a-z]+=/i);
+    expect(body.html).not.toMatch(/\s(src|srcset|style)=/i);
+    expect(body.html).toContain(`data-app-asset-ref="${artifact(1)}"`);
+    expect(body.html).toContain('MARKER-VISIBLE-IMG');
+    expect(body.html).toContain('MARKER-CAPTION');
+  });
+
+  it('对照：干净的配图换算后原样保留提示词、图注与引用', () => {
+    const body = prepareSectionBody(bindContentImageArtifacts(block(figureWith({})), lookup));
+    expect(body.imageArtifactIds).toEqual([artifact(1)]);
+    expect(body.html).toContain('<template data-app-role="prompt">现场</template>');
+    expect(body.html).toContain('<figcaption>图 1 MARKER-CAPTION</figcaption>');
+    expect(body.html).toContain('MARKER-VISIBLE-IMG');
+  });
+});

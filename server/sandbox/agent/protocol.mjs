@@ -17,6 +17,8 @@
 //   让 Agent 正常工作，不算控制（沙箱内的命令可以绕过入口直接调用工具接口，#91 确认）。
 //   本地工具（8.6c2a，LOCAL_TOOLS）在沙箱内执行、不经 worker：json-validation（jsonValidation.mjs）供 Agent 自查工作区中的 JSON 文件，
 //   worker 可在 jsonSchemas 中为指定文件预置 Schema（只在 json-validation 启用时可以给出）；结果提交时平台另按固定规则校验。
+//   htmlImageOptimization（8.10d5c，可省略、默认 false）是生成配置中的“HTML 配图版式优化”，只影响 render-html-image 与
+//   generate-section-images 两个桩的说明（是否提到 needs_repair），不改变任何权限或执行。
 // - compact（8.6d2）：先同样确认令牌，再压缩已有会话的上下文（Pi 的 session.compact，压缩指令由 worker 给出，与桌面版的阶段交接
 //   压缩相同），返回会话文件名与是否真的压缩了（compacted = false：会话太短或刚压缩过，Pi 认为无需压缩）。不注册任何工具。
 //   Agent 的回复全文不经标准输出（结果至多 16 KiB）：worker 从工作区的会话文件中取回（src/agent/assistantText.ts）。
@@ -166,7 +168,11 @@ const PROMPT_KEYS = Object.freeze(['version', 'action', 'token', 'prompt', 'sess
 function parsePromptFields(value) {
   // jsonSchemas 可以省略（等于没有预置），给出时 tools 中必须有 json-validation。
   const hasSchemas = Object.hasOwn(value, 'jsonSchemas');
-  if (!hasExactKeys(value, hasSchemas ? [...PROMPT_KEYS, 'jsonSchemas'] : PROMPT_KEYS)) throw new EntryError('BAD_REQUEST');
+  // htmlImageOptimization（8.10d5c）可以省略（等于 false），给出时必须是布尔值；只影响配图工具桩的说明。
+  const hasOptimization = Object.hasOwn(value, 'htmlImageOptimization');
+  const keys = [...PROMPT_KEYS, ...(hasSchemas ? ['jsonSchemas'] : []), ...(hasOptimization ? ['htmlImageOptimization'] : [])];
+  if (!hasExactKeys(value, keys)) throw new EntryError('BAD_REQUEST');
+  if (hasOptimization && typeof value.htmlImageOptimization !== 'boolean') throw new EntryError('BAD_REQUEST');
   const { prompt, session, tools, maxTurns, model } = value;
   if (typeof prompt !== 'string' || prompt.trim() === '' || prompt.length > MAX_PROMPT_CHARS) throw new EntryError('BAD_REQUEST');
   if (session !== null && (typeof session !== 'string' || !SESSION_FILE_PATTERN.test(session))) throw new EntryError('BAD_REQUEST');
@@ -183,6 +189,7 @@ function parsePromptFields(value) {
     maxTurns,
     model: limits,
     jsonSchemas: hasSchemas ? parseJsonSchemas(value.jsonSchemas) : {},
+    htmlImageOptimization: hasOptimization ? value.htmlImageOptimization : false,
   };
 }
 

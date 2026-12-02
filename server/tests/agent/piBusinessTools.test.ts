@@ -151,8 +151,9 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-const prompt = (tools: RequestTool[]) => {
+const prompt = (tools: RequestTool[], extra: { htmlImageOptimization?: boolean } = {}) => {
   const request: PromptRequest = {
+    ...extra,
     version: 1,
     action: 'prompt',
     token: TOKEN,
@@ -185,6 +186,18 @@ describe('业务工具的桩（真实 Pi）', () => {
     expect(await prompt(['read'])).toMatchObject({ stopReason: 'stop' });
     expect(chatCalls[0]!.tools?.map((tool) => tool.name)).toEqual(['read']);
     expect(toolCalls).toEqual([]);
+  });
+
+  it('HTML 配图版式优化（8.10d5c）：请求中为 true 时 render-html-image 与 generate-section-images 的说明提到 needs_repair，省略时不提', async () => {
+    const IMAGE_TOOLS = ['generate-section-images', 'render-html-image'] as RequestTool[];
+    const descriptions = () => chatCalls.at(-1)!.tools!.filter((tool) => IMAGE_TOOLS.includes(tool.name as RequestTool)).map((tool) => tool.description);
+    replies = [{ content: '完成' }];
+    await prompt(IMAGE_TOOLS, { htmlImageOptimization: true });
+    expect(descriptions()).toHaveLength(2);
+    for (const description of descriptions()) expect(description).toContain('needs_repair');
+    replies = [{ content: '完成' }];
+    await prompt(IMAGE_TOOLS);
+    for (const description of descriptions()) expect(description).not.toContain('needs_repair');
   });
 
   it('ask-user：请求通过工具路由的 schema，令牌只在 Authorization 中；pending 由桩以相同参数再次调用，回答交给模型', async () => {
