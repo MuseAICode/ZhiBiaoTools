@@ -1,0 +1,2003 @@
+{
+  "tool": {
+    "name": "remove-section-tables",
+    "label": "去除数据表格",
+    "description": "仅在去表格阶段调用：程序找出本轮目标小节中的全部数据表格，逐表转换为段落或列表并核对数值后写回，图片表格保留；返回处理结果和保留表格的小节原因。本阶段只调用本工具，并在本次调用上设置 task_complete=true。",
+    "stage_tools": [
+      "remove-section-tables",
+      "report-failure"
+    ]
+  },
+  "hasData": [
+    {
+      "name": "没有表格",
+      "html": "<!-- app:block -->\n<p id=\"p1\">文字</p>",
+      "expected": false
+    },
+    {
+      "name": "只有图片表格",
+      "html": "<!-- app:block -->\n<table data-app-preset=\"imageText\"><tbody><tr><td><figure id=\"f1\"><img alt=\"图\" data-app-asset-ref=\"图片/a.png\"><template>提示</template></figure></td><td>说明 5 项</td></tr></tbody></table>",
+      "expected": false
+    },
+    {
+      "name": "数据表格",
+      "html": "<!-- app:block -->\n<p id=\"p1\">文字</p>\n<!-- app:block -->\n<table id=\"t1\"><tbody><tr><td>参数</td><td>数值</td></tr><tr><td>工期</td><td>180 天</td></tr><tr><td>质保</td><td>24 个月</td></tr></tbody></table>",
+      "expected": true
+    },
+    {
+      "name": "template 中的数据表格",
+      "html": "<p>前<template><table><tr><td>1</td></tr></table></template></p>",
+      "expected": true
+    },
+    {
+      "name": "图片表格中嵌套数据表格",
+      "html": "<table data-app-preset=\"fourImages\"><tr><td><table><tr><td>1</td></tr></table></td></tr></table>",
+      "expected": true
+    },
+    {
+      "name": "其他版式按数据表格",
+      "html": "<table data-app-preset=\"ImageText\"><tr><td>1</td></tr></table>",
+      "expected": true
+    },
+    {
+      "name": "空",
+      "html": "",
+      "expected": false
+    }
+  ],
+  "scan": [
+    {
+      "name": "顶层数据表格与前文",
+      "html": "<!-- app:block -->\n<p id=\"p1\">本节说明，见下表。</p>\n<!-- app:block -->\n<table id=\"t1\"><tbody><tr><td>参数</td><td>数值</td></tr><tr><td>工期</td><td>180 天</td></tr><tr><td>质保</td><td>24 个月</td></tr></tbody></table>",
+      "expected": {
+        "tables": [
+          {
+            "id": "t1",
+            "source": "<table id=\"t1\"><tbody><tr><td>参数</td><td>数值</td></tr><tr><td>工期</td><td>180 天</td></tr><tr><td>质保</td><td>24 个月</td></tr></tbody></table>",
+            "preceding": "本节说明，见下表。"
+          }
+        ],
+        "skipped": []
+      }
+    },
+    {
+      "name": "第一个元素是表格",
+      "html": "<!-- app:block -->\n<table id=\"t1\"><tbody><tr><td>参数</td><td>数值</td></tr><tr><td>工期</td><td>180 天</td></tr><tr><td>质保</td><td>24 个月</td></tr></tbody></table>\n<!-- app:block -->\n<p id=\"p1\">后文</p>",
+      "expected": {
+        "tables": [
+          {
+            "id": "t1",
+            "source": "<table id=\"t1\"><tbody><tr><td>参数</td><td>数值</td></tr><tr><td>工期</td><td>180 天</td></tr><tr><td>质保</td><td>24 个月</td></tr></tbody></table>",
+            "preceding": ""
+          }
+        ],
+        "skipped": []
+      }
+    },
+    {
+      "name": "没有 id",
+      "html": "<!-- app:block -->\n<p id=\"p1\">前</p>\n<!-- app:block -->\n<table><tbody><tr><td>设备</td><td>台数</td></tr><tr><td>挖掘机</td><td>3</td></tr></tbody></table>",
+      "expected": {
+        "tables": [
+          {
+            "id": "",
+            "source": "<table><tbody><tr><td>设备</td><td>台数</td></tr><tr><td>挖掘机</td><td>3</td></tr></tbody></table>",
+            "preceding": "前"
+          }
+        ],
+        "skipped": []
+      }
+    },
+    {
+      "name": "图片表格保留",
+      "html": "<!-- app:block -->\n<p id=\"p1\">前</p>\n<!-- app:block -->\n<table data-app-preset=\"imageText\"><tbody><tr><td><figure id=\"f1\"><img alt=\"图\" data-app-asset-ref=\"图片/a.png\"><template>提示</template></figure></td><td>说明 5 项</td></tr></tbody></table>",
+      "expected": {
+        "tables": [],
+        "skipped": []
+      }
+    },
+    {
+      "name": "图片表格中嵌套数据表格",
+      "html": "<!-- app:block -->\n<table data-app-preset=\"threeImages\"><tr><td><table id=\"in\"><tr><td>1</td></tr></table></td></tr></table>",
+      "expected": {
+        "tables": [],
+        "skipped": [
+          "表格不在顶层"
+        ]
+      }
+    },
+    {
+      "name": "单元格内含图片",
+      "html": "<!-- app:block -->\n<table id=\"tf\"><tr><td><figure><img alt=\"x\"></figure></td><td>2</td></tr></table>",
+      "expected": {
+        "tables": [],
+        "skipped": [
+          "表格单元格内含图片"
+        ]
+      }
+    },
+    {
+      "name": "单元格内的 img",
+      "html": "<!-- app:block -->\n<table id=\"ti\"><tr><td><img alt=\"x\"></td></tr></table>",
+      "expected": {
+        "tables": [],
+        "skipped": [
+          "表格单元格内含图片"
+        ]
+      }
+    },
+    {
+      "name": "不在顶层",
+      "html": "<!-- app:block -->\n<div><table id=\"d\"><tr><td>1</td></tr></table></div>\n<!-- app:block -->\n<ul><li>项<table><tr><td>2</td></tr></table></li></ul>",
+      "expected": {
+        "tables": [],
+        "skipped": [
+          "表格不在顶层",
+          "表格不在顶层"
+        ]
+      }
+    },
+    {
+      "name": "template 中的表格",
+      "html": "<!-- app:block -->\n<p id=\"p1\">前<template><table><tr><td>提示</td></tr></table></template>后</p>",
+      "expected": {
+        "tables": [],
+        "skipped": [
+          "表格不在顶层"
+        ]
+      }
+    },
+    {
+      "name": "前文较长与嵌套",
+      "html": "<!-- app:block -->\n<ul id=\"u1\"><li>甲<strong>乙</strong></li><li>前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文</li></ul>\n<!-- app:block -->\n<table id=\"t2\"><tbody><tr><td>人员</td><td>人数</td></tr><tr><td>项目经理</td><td>1</td></tr><tr><td>技术员</td><td>12</td></tr></tbody></table>",
+      "expected": {
+        "tables": [
+          {
+            "id": "t2",
+            "source": "<table id=\"t2\"><tbody><tr><td>人员</td><td>人数</td></tr><tr><td>项目经理</td><td>1</td></tr><tr><td>技术员</td><td>12</td></tr></tbody></table>",
+            "preceding": "前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文前文"
+          }
+        ],
+        "skipped": []
+      }
+    },
+    {
+      "name": "前一个元素是表格",
+      "html": "<!-- app:block -->\n<table id=\"t1\"><tbody><tr><td>参数</td><td>数值</td></tr><tr><td>工期</td><td>180 天</td></tr><tr><td>质保</td><td>24 个月</td></tr></tbody></table>\n<!-- app:block -->\n<table id=\"t2\"><tbody><tr><td>人员</td><td>人数</td></tr><tr><td>项目经理</td><td>1</td></tr><tr><td>技术员</td><td>12</td></tr></tbody></table>",
+      "expected": {
+        "tables": [
+          {
+            "id": "t1",
+            "source": "<table id=\"t1\"><tbody><tr><td>参数</td><td>数值</td></tr><tr><td>工期</td><td>180 天</td></tr><tr><td>质保</td><td>24 个月</td></tr></tbody></table>",
+            "preceding": ""
+          },
+          {
+            "id": "t2",
+            "source": "<table id=\"t2\"><tbody><tr><td>人员</td><td>人数</td></tr><tr><td>项目经理</td><td>1</td></tr><tr><td>技术员</td><td>12</td></tr></tbody></table>",
+            "preceding": "参数 数值 工期 180 天 质保 24 个月"
+          }
+        ],
+        "skipped": []
+      }
+    },
+    {
+      "name": "CRLF 与实体",
+      "html": "<!-- app:block -->\r\n<p id=\"p1\">a&amp;b&nbsp;c</p>\r\n<!-- app:block -->\r\n<table id=\"t\"><tr><td>x&lt;1</td></tr></table>\r\n",
+      "expected": {
+        "tables": [
+          {
+            "id": "t",
+            "source": "<table id=\"t\"><tr><td>x&lt;1</td></tr></table>",
+            "preceding": "a&b c"
+          }
+        ],
+        "skipped": []
+      }
+    },
+    {
+      "name": "大写标签与属性",
+      "html": "<P ID=\"p1\">文</P><TABLE ID=\"T1\"><TR><TD>1</TD></TR></TABLE>",
+      "expected": {
+        "tables": [
+          {
+            "id": "T1",
+            "source": "<TABLE ID=\"T1\"><TR><TD>1</TD></TR></TABLE>",
+            "preceding": "文"
+          }
+        ],
+        "skipped": []
+      }
+    },
+    {
+      "name": "未闭合的表格",
+      "html": "<!-- app:block -->\n<p id=\"p1\">前</p>\n<!-- app:block -->\n<table id=\"u\"><tr><td>1",
+      "expected": {
+        "tables": [
+          {
+            "id": "u",
+            "source": "<table id=\"u\"><tr><td>1",
+            "preceding": "前"
+          }
+        ],
+        "skipped": []
+      }
+    },
+    {
+      "name": "表格中的段落被移出",
+      "html": "<table id=\"fp\"><tr><td>1</td></tr><p>表外文字</p></table><p id=\"p2\">后</p>",
+      "expected": {
+        "tables": [
+          {
+            "id": "fp",
+            "source": "<table id=\"fp\"><tr><td>1</td></tr><p>表外文字</p></table>",
+            "preceding": "表外文字"
+          }
+        ],
+        "skipped": []
+      }
+    },
+    {
+      "name": "标题与表头",
+      "html": "<!-- app:block -->\n<table id=\"th\"><caption>表 1 主要参数</caption><thead><tr><th>项</th><th>值</th></tr></thead><tbody><tr><td>温度</td><td>22 ℃</td></tr></tbody></table>",
+      "expected": {
+        "tables": [
+          {
+            "id": "th",
+            "source": "<table id=\"th\"><caption>表 1 主要参数</caption><thead><tr><th>项</th><th>值</th></tr></thead><tbody><tr><td>温度</td><td>22 ℃</td></tr></tbody></table>",
+            "preceding": ""
+          }
+        ],
+        "skipped": []
+      }
+    },
+    {
+      "name": "多个顶层表格与顶层文字",
+      "html": "前置文字<!-- app:block -->\n<table id=\"t1\"><tbody><tr><td>参数</td><td>数值</td></tr><tr><td>工期</td><td>180 天</td></tr><tr><td>质保</td><td>24 个月</td></tr></tbody></table>中间文字<!-- app:block -->\n<table><tbody><tr><td>设备</td><td>台数</td></tr><tr><td>挖掘机</td><td>3</td></tr></tbody></table><!-- app:block -->\n<table data-app-preset=\"imageText\"><tbody><tr><td><figure id=\"f1\"><img alt=\"图\" data-app-asset-ref=\"图片/a.png\"><template>提示</template></figure></td><td>说明 5 项</td></tr></tbody></table>",
+      "expected": {
+        "tables": [
+          {
+            "id": "t1",
+            "source": "<table id=\"t1\"><tbody><tr><td>参数</td><td>数值</td></tr><tr><td>工期</td><td>180 天</td></tr><tr><td>质保</td><td>24 个月</td></tr></tbody></table>",
+            "preceding": ""
+          },
+          {
+            "id": "",
+            "source": "<table><tbody><tr><td>设备</td><td>台数</td></tr><tr><td>挖掘机</td><td>3</td></tr></tbody></table>",
+            "preceding": "参数 数值 工期 180 天 质保 24 个月"
+          }
+        ],
+        "skipped": []
+      }
+    },
+    {
+      "name": "空",
+      "html": "",
+      "expected": {
+        "tables": [],
+        "skipped": []
+      }
+    }
+  ],
+  "numbers": [
+    {
+      "name": "相邻单元格不粘连",
+      "html": "<table><tr><td>10</td><td>20</td></tr></table>",
+      "expected": [
+        "10",
+        "20"
+      ]
+    },
+    {
+      "name": "全角与千分位",
+      "html": "<p>１２．５％，1,234,567 元，12,34 与 1,2345，３，０００</p>",
+      "expected": [
+        "12.5%",
+        "1234567",
+        "12",
+        "34",
+        "1",
+        "2345",
+        "3",
+        "000"
+      ]
+    },
+    {
+      "name": "小数、百分比与重复",
+      "html": "<p>3.14 与 3.14，95% 与 95，.5 与 5.</p>",
+      "expected": [
+        "3.14",
+        "95%",
+        "95",
+        "5"
+      ]
+    },
+    {
+      "name": "上下标与列表",
+      "html": "<ul><li>10<sup>3</sup></li><li>H<sub>2</sub>O</li></ul><p>1</p><p>2</p>",
+      "expected": [
+        "10",
+        "3",
+        "2",
+        "1"
+      ]
+    },
+    {
+      "name": "template 与注释",
+      "html": "<p>7<template>8</template><!-- 9 --></p>",
+      "expected": [
+        "7",
+        "8"
+      ]
+    },
+    {
+      "name": "属性中的数字不计",
+      "html": "<p id=\"p100\" title=\"200\">300</p>",
+      "expected": [
+        "300"
+      ]
+    },
+    {
+      "name": "实体与空白",
+      "html": "<p>&#49;0&nbsp;20\n30</p>",
+      "expected": [
+        "10",
+        "20",
+        "30"
+      ]
+    },
+    {
+      "name": "没有数字",
+      "html": "<p>文字</p>",
+      "expected": []
+    }
+  ],
+  "prompt": [
+    {
+      "name": "running",
+      "state": {
+        "status": "running",
+        "section_ids": [],
+        "completed_section_ids": [],
+        "remaining_section_ids": [],
+        "remaining": [],
+        "failures": {},
+        "submission": null
+      },
+      "expected": "一致性审计已结束，用户选择“不要表格”，现在执行去表格。调用 remove-section-tables，并在该调用上设置 task_complete=true。工具由程序找出本轮目标小节中的全部数据表格，逐表转换为段落或列表并核对数值，图片表格保留；不要读取或修改正文，也不要调用其他工具。工具返回后本阶段结束，程序随后进入格式检测。工具报错时按错误说明重新调用。"
+    },
+    {
+      "name": "submitted",
+      "state": {
+        "status": "running",
+        "section_ids": [],
+        "completed_section_ids": [],
+        "remaining_section_ids": [],
+        "remaining": [],
+        "failures": {},
+        "submission": {}
+      },
+      "expected": "去表格已经完成。调用 remove-section-tables 读取结果，并在该调用上设置 task_complete=true；不要读取或修改正文，也不要调用其他工具。"
+    },
+    {
+      "name": "completed",
+      "state": {
+        "status": "completed",
+        "section_ids": [],
+        "completed_section_ids": [],
+        "remaining_section_ids": [],
+        "remaining": [],
+        "failures": {},
+        "submission": null
+      },
+      "expected": "去表格已经完成。调用 remove-section-tables 读取结果，并在该调用上设置 task_complete=true；不要读取或修改正文，也不要调用其他工具。"
+    }
+  ],
+  "runs": [
+    {
+      "name": "一节一表一次通过",
+      "targets": [
+        {
+          "id": "sec-1",
+          "number": "1.1",
+          "title": "第 1 节",
+          "file": "正文/sec-1.html"
+        }
+      ],
+      "files": {
+        "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">本节说明，见下表。</p>\n<!-- app:block -->\n<table id=\"t1\"><tbody><tr><td>参数</td><td>数值</td></tr><tr><td>工期</td><td>180 天</td></tr><tr><td>质保</td><td>24 个月</td></tr></tbody></table>\n<!-- app:block -->\n<p id=\"s1_p2\">后文</p>"
+      },
+      "strategies": {},
+      "expected": {
+        "initial": null,
+        "calls": [
+          {
+            "logTitle": "去表格-1.1-第 1 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责把投标正文中的一个数据表格转换为受限 HTML 段落或列表，用于“不要表格”的成稿要求。\n转换要求：写清原表各项数据与行、列表头的对应关系；保留表题含义、全部数值、单位、条件、备注及承诺，数值保持阿拉伯数字原样；只改变表达形式，不增删信息，不作无关改写。\n格式要求：顶层只使用 p、ul、ol，可使用 strong、em、sup、sub 等行内标签；不使用表格、图片、标题、Markdown、代码围栏或 LaTeX；不需要写 id 和 <!-- app:block --> 分隔注释；除空元素外每个元素都写出结束标签。\n只输出转换后的 HTML。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节\n表格前文：本节说明，见下表。\n\n待转换的表格：\n<table id=\"t1\"><tbody><tr><td>参数</td><td>数值</td></tr><tr><td>工期</td><td>180 天</td></tr><tr><td>质保</td><td>24 个月</td></tr></tbody></table>"
+              }
+            ],
+            "reply": "<p>原表各项：180、24。</p>"
+          }
+        ],
+        "state": {
+          "status": "running",
+          "section_ids": [
+            "sec-1"
+          ],
+          "completed_section_ids": [
+            "sec-1"
+          ],
+          "remaining_section_ids": [],
+          "remaining": [],
+          "failures": {},
+          "submission": {}
+        },
+        "result": {
+          "sections": 1,
+          "converted": 1,
+          "remaining": []
+        },
+        "files": {
+          "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">本节说明，见下表。</p>\n<!-- app:block -->\n<p id=\"t1_c1\">原表各项：180、24。</p>\n<!-- app:block -->\n<p id=\"s1_p2\">后文</p>"
+        },
+        "logs": [
+          "去表格完成，已处理 1 个小节，图片表格保留。"
+        ]
+      }
+    },
+    {
+      "name": "同节两个没有 id 的表格、其中一个追问",
+      "targets": [
+        {
+          "id": "sec-1",
+          "number": "1.1",
+          "title": "第 1 节",
+          "file": "正文/sec-1.html"
+        }
+      ],
+      "files": {
+        "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">前</p>\n<!-- app:block -->\n<table><tbody><tr><td>设备</td><td>台数</td></tr><tr><td>挖掘机</td><td>3</td></tr></tbody></table>\n<!-- app:block -->\n<p id=\"s1_p2\">中</p>\n<!-- app:block -->\n<table><tbody><tr><td>材料</td><td>用量</td></tr><tr><td>水泥</td><td>1,200 吨</td></tr></tbody></table>"
+      },
+      "strategies": {
+        "去表格-1.1-第 1 节#0": [
+          "missing",
+          "list"
+        ]
+      },
+      "expected": {
+        "initial": null,
+        "calls": [
+          {
+            "logTitle": "去表格-1.1-第 1 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责把投标正文中的一个数据表格转换为受限 HTML 段落或列表，用于“不要表格”的成稿要求。\n转换要求：写清原表各项数据与行、列表头的对应关系；保留表题含义、全部数值、单位、条件、备注及承诺，数值保持阿拉伯数字原样；只改变表达形式，不增删信息，不作无关改写。\n格式要求：顶层只使用 p、ul、ol，可使用 strong、em、sup、sub 等行内标签；不使用表格、图片、标题、Markdown、代码围栏或 LaTeX；不需要写 id 和 <!-- app:block --> 分隔注释；除空元素外每个元素都写出结束标签。\n只输出转换后的 HTML。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节\n表格前文：前\n\n待转换的表格：\n<table><tbody><tr><td>设备</td><td>台数</td></tr><tr><td>挖掘机</td><td>3</td></tr></tbody></table>"
+              }
+            ],
+            "reply": "<p>原表各项：无数值。</p>"
+          },
+          {
+            "logTitle": "去表格-1.1-第 1 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责把投标正文中的一个数据表格转换为受限 HTML 段落或列表，用于“不要表格”的成稿要求。\n转换要求：写清原表各项数据与行、列表头的对应关系；保留表题含义、全部数值、单位、条件、备注及承诺，数值保持阿拉伯数字原样；只改变表达形式，不增删信息，不作无关改写。\n格式要求：顶层只使用 p、ul、ol，可使用 strong、em、sup、sub 等行内标签；不使用表格、图片、标题、Markdown、代码围栏或 LaTeX；不需要写 id 和 <!-- app:block --> 分隔注释；除空元素外每个元素都写出结束标签。\n只输出转换后的 HTML。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节\n表格前文：中\n\n待转换的表格：\n<table><tbody><tr><td>材料</td><td>用量</td></tr><tr><td>水泥</td><td>1,200 吨</td></tr></tbody></table>"
+              }
+            ],
+            "reply": "<p>原表各项：1200。</p>"
+          },
+          {
+            "logTitle": "去表格-1.1-第 1 节",
+            "attempt": 2,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责把投标正文中的一个数据表格转换为受限 HTML 段落或列表，用于“不要表格”的成稿要求。\n转换要求：写清原表各项数据与行、列表头的对应关系；保留表题含义、全部数值、单位、条件、备注及承诺，数值保持阿拉伯数字原样；只改变表达形式，不增删信息，不作无关改写。\n格式要求：顶层只使用 p、ul、ol，可使用 strong、em、sup、sub 等行内标签；不使用表格、图片、标题、Markdown、代码围栏或 LaTeX；不需要写 id 和 <!-- app:block --> 分隔注释；除空元素外每个元素都写出结束标签。\n只输出转换后的 HTML。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节\n表格前文：前\n\n待转换的表格：\n<table><tbody><tr><td>设备</td><td>台数</td></tr><tr><td>挖掘机</td><td>3</td></tr></tbody></table>"
+              },
+              {
+                "role": "assistant",
+                "content": "<p>原表各项：无数值。</p>"
+              },
+              {
+                "role": "user",
+                "content": "转换结果缺少原表中的数值：3。请保留原表全部数值、单位和条件，重新输出完整转换结果。"
+              }
+            ],
+            "reply": "<p>原表包括以下各项：</p>\n<ul><li>3</li></ul>"
+          }
+        ],
+        "state": {
+          "status": "running",
+          "section_ids": [
+            "sec-1"
+          ],
+          "completed_section_ids": [
+            "sec-1"
+          ],
+          "remaining_section_ids": [],
+          "remaining": [],
+          "failures": {},
+          "submission": {}
+        },
+        "result": {
+          "sections": 1,
+          "converted": 1,
+          "remaining": []
+        },
+        "files": {
+          "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">前</p>\n<!-- app:block -->\n<p id=\"b_1_1_tbl_c1_2\">原表包括以下各项：</p>\n\n<!-- app:block -->\n<ul id=\"b_1_1_tbl_c2\"><li>3</li></ul>\n<!-- app:block -->\n<p id=\"s1_p2\">中</p>\n<!-- app:block -->\n<p id=\"b_1_1_tbl_c1\">原表各项：1200。</p>"
+        },
+        "logs": [
+          "去表格完成，已处理 1 个小节，图片表格保留。"
+        ]
+      }
+    },
+    {
+      "name": "图片表格、含图片与不在顶层的表格",
+      "targets": [
+        {
+          "id": "sec-1",
+          "number": "1.1",
+          "title": "第 1 节",
+          "file": "正文/sec-1.html"
+        },
+        {
+          "id": "sec-2",
+          "number": "1.2",
+          "title": "第 2 节",
+          "file": "正文/sec-2.html"
+        },
+        {
+          "id": "sec-3",
+          "number": "1.3",
+          "title": "第 3 节",
+          "file": "正文/sec-3.html"
+        }
+      ],
+      "files": {
+        "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">前</p>\n<!-- app:block -->\n<table data-app-preset=\"imageText\"><tbody><tr><td><figure id=\"f1\"><img alt=\"图\" data-app-asset-ref=\"图片/a.png\"><template>提示</template></figure></td><td>说明 5 项</td></tr></tbody></table>",
+        "正文/sec-2.html": "<!-- app:block -->\n<table id=\"tf\"><tr><td><figure><img alt=\"x\"></figure></td><td>2</td></tr></table>\n<!-- app:block -->\n<table id=\"t2\"><tbody><tr><td>人员</td><td>人数</td></tr><tr><td>项目经理</td><td>1</td></tr><tr><td>技术员</td><td>12</td></tr></tbody></table>",
+        "正文/sec-3.html": "<!-- app:block -->\n<div><table id=\"d\"><tr><td>1</td></tr></table></div>"
+      },
+      "strategies": {},
+      "expected": {
+        "initial": null,
+        "calls": [
+          {
+            "logTitle": "去表格-1.2-第 2 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责把投标正文中的一个数据表格转换为受限 HTML 段落或列表，用于“不要表格”的成稿要求。\n转换要求：写清原表各项数据与行、列表头的对应关系；保留表题含义、全部数值、单位、条件、备注及承诺，数值保持阿拉伯数字原样；只改变表达形式，不增删信息，不作无关改写。\n格式要求：顶层只使用 p、ul、ol，可使用 strong、em、sup、sub 等行内标签；不使用表格、图片、标题、Markdown、代码围栏或 LaTeX；不需要写 id 和 <!-- app:block --> 分隔注释；除空元素外每个元素都写出结束标签。\n只输出转换后的 HTML。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.2 第 2 节\n表格前文：2\n\n待转换的表格：\n<table id=\"t2\"><tbody><tr><td>人员</td><td>人数</td></tr><tr><td>项目经理</td><td>1</td></tr><tr><td>技术员</td><td>12</td></tr></tbody></table>"
+              }
+            ],
+            "reply": "<p>原表各项：1、12。</p>"
+          }
+        ],
+        "state": {
+          "status": "running",
+          "section_ids": [
+            "sec-2",
+            "sec-3"
+          ],
+          "completed_section_ids": [],
+          "remaining_section_ids": [
+            "sec-2",
+            "sec-3"
+          ],
+          "remaining": [
+            {
+              "section_id": "sec-2",
+              "number": "1.2",
+              "title": "第 2 节",
+              "reason": "表格单元格内含图片"
+            },
+            {
+              "section_id": "sec-3",
+              "number": "1.3",
+              "title": "第 3 节",
+              "reason": "表格不在顶层"
+            }
+          ],
+          "failures": {},
+          "submission": {}
+        },
+        "result": {
+          "sections": 2,
+          "converted": 0,
+          "remaining": [
+            {
+              "number": "1.2",
+              "title": "第 2 节",
+              "reason": "表格单元格内含图片"
+            },
+            {
+              "number": "1.3",
+              "title": "第 3 节",
+              "reason": "表格不在顶层"
+            }
+          ]
+        },
+        "files": {
+          "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">前</p>\n<!-- app:block -->\n<table data-app-preset=\"imageText\"><tbody><tr><td><figure id=\"f1\"><img alt=\"图\" data-app-asset-ref=\"图片/a.png\"><template>提示</template></figure></td><td>说明 5 项</td></tr></tbody></table>",
+          "正文/sec-2.html": "<!-- app:block -->\n<table id=\"tf\"><tr><td><figure><img alt=\"x\"></figure></td><td>2</td></tr></table>\n<!-- app:block -->\n<p id=\"t2_c1\">原表各项：1、12。</p>",
+          "正文/sec-3.html": "<!-- app:block -->\n<div><table id=\"d\"><tr><td>1</td></tr></table></div>"
+        },
+        "logs": [
+          "去表格结束：转换 0 节，2 节保留表格——1.2 第 2 节（表格单元格内含图片）；1.3 第 3 节（表格不在顶层）。"
+        ]
+      }
+    },
+    {
+      "name": "缺少数值后追问通过",
+      "targets": [
+        {
+          "id": "sec-1",
+          "number": "1.1",
+          "title": "第 1 节",
+          "file": "正文/sec-1.html"
+        }
+      ],
+      "files": {
+        "正文/sec-1.html": "<!-- app:block -->\n<table id=\"t1\"><tbody><tr><td>参数</td><td>数值</td></tr><tr><td>工期</td><td>180 天</td></tr><tr><td>质保</td><td>24 个月</td></tr></tbody></table>"
+      },
+      "strategies": {
+        "去表格-1.1-第 1 节": [
+          "missing",
+          "fenced"
+        ]
+      },
+      "expected": {
+        "initial": null,
+        "calls": [
+          {
+            "logTitle": "去表格-1.1-第 1 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责把投标正文中的一个数据表格转换为受限 HTML 段落或列表，用于“不要表格”的成稿要求。\n转换要求：写清原表各项数据与行、列表头的对应关系；保留表题含义、全部数值、单位、条件、备注及承诺，数值保持阿拉伯数字原样；只改变表达形式，不增删信息，不作无关改写。\n格式要求：顶层只使用 p、ul、ol，可使用 strong、em、sup、sub 等行内标签；不使用表格、图片、标题、Markdown、代码围栏或 LaTeX；不需要写 id 和 <!-- app:block --> 分隔注释；除空元素外每个元素都写出结束标签。\n只输出转换后的 HTML。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节\n表格前文：无\n\n待转换的表格：\n<table id=\"t1\"><tbody><tr><td>参数</td><td>数值</td></tr><tr><td>工期</td><td>180 天</td></tr><tr><td>质保</td><td>24 个月</td></tr></tbody></table>"
+              }
+            ],
+            "reply": "<p>原表各项：180。</p>"
+          },
+          {
+            "logTitle": "去表格-1.1-第 1 节",
+            "attempt": 2,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责把投标正文中的一个数据表格转换为受限 HTML 段落或列表，用于“不要表格”的成稿要求。\n转换要求：写清原表各项数据与行、列表头的对应关系；保留表题含义、全部数值、单位、条件、备注及承诺，数值保持阿拉伯数字原样；只改变表达形式，不增删信息，不作无关改写。\n格式要求：顶层只使用 p、ul、ol，可使用 strong、em、sup、sub 等行内标签；不使用表格、图片、标题、Markdown、代码围栏或 LaTeX；不需要写 id 和 <!-- app:block --> 分隔注释；除空元素外每个元素都写出结束标签。\n只输出转换后的 HTML。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节\n表格前文：无\n\n待转换的表格：\n<table id=\"t1\"><tbody><tr><td>参数</td><td>数值</td></tr><tr><td>工期</td><td>180 天</td></tr><tr><td>质保</td><td>24 个月</td></tr></tbody></table>"
+              },
+              {
+                "role": "assistant",
+                "content": "<p>原表各项：180。</p>"
+              },
+              {
+                "role": "user",
+                "content": "转换结果缺少原表中的数值：24。请保留原表全部数值、单位和条件，重新输出完整转换结果。"
+              }
+            ],
+            "reply": "说明\n```html\n<p>原表各项：180、24。</p>\n```\n后记"
+          }
+        ],
+        "state": {
+          "status": "running",
+          "section_ids": [
+            "sec-1"
+          ],
+          "completed_section_ids": [
+            "sec-1"
+          ],
+          "remaining_section_ids": [],
+          "remaining": [],
+          "failures": {},
+          "submission": {}
+        },
+        "result": {
+          "sections": 1,
+          "converted": 1,
+          "remaining": []
+        },
+        "files": {
+          "正文/sec-1.html": "<!-- app:block -->\n<p id=\"t1_c1\">原表各项：180、24。</p>"
+        },
+        "logs": [
+          "去表格完成，已处理 1 个小节，图片表格保留。"
+        ]
+      }
+    },
+    {
+      "name": "两次都缺少数值",
+      "targets": [
+        {
+          "id": "sec-1",
+          "number": "1.1",
+          "title": "第 1 节",
+          "file": "正文/sec-1.html"
+        }
+      ],
+      "files": {
+        "正文/sec-1.html": "<!-- app:block -->\n<table id=\"t1\"><tbody><tr><td>参数</td><td>数值</td></tr><tr><td>工期</td><td>180 天</td></tr><tr><td>质保</td><td>24 个月</td></tr></tbody></table>"
+      },
+      "strategies": {
+        "去表格-1.1-第 1 节": [
+          "missing",
+          "missing"
+        ]
+      },
+      "expected": {
+        "initial": null,
+        "calls": [
+          {
+            "logTitle": "去表格-1.1-第 1 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责把投标正文中的一个数据表格转换为受限 HTML 段落或列表，用于“不要表格”的成稿要求。\n转换要求：写清原表各项数据与行、列表头的对应关系；保留表题含义、全部数值、单位、条件、备注及承诺，数值保持阿拉伯数字原样；只改变表达形式，不增删信息，不作无关改写。\n格式要求：顶层只使用 p、ul、ol，可使用 strong、em、sup、sub 等行内标签；不使用表格、图片、标题、Markdown、代码围栏或 LaTeX；不需要写 id 和 <!-- app:block --> 分隔注释；除空元素外每个元素都写出结束标签。\n只输出转换后的 HTML。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节\n表格前文：无\n\n待转换的表格：\n<table id=\"t1\"><tbody><tr><td>参数</td><td>数值</td></tr><tr><td>工期</td><td>180 天</td></tr><tr><td>质保</td><td>24 个月</td></tr></tbody></table>"
+              }
+            ],
+            "reply": "<p>原表各项：180。</p>"
+          },
+          {
+            "logTitle": "去表格-1.1-第 1 节",
+            "attempt": 2,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责把投标正文中的一个数据表格转换为受限 HTML 段落或列表，用于“不要表格”的成稿要求。\n转换要求：写清原表各项数据与行、列表头的对应关系；保留表题含义、全部数值、单位、条件、备注及承诺，数值保持阿拉伯数字原样；只改变表达形式，不增删信息，不作无关改写。\n格式要求：顶层只使用 p、ul、ol，可使用 strong、em、sup、sub 等行内标签；不使用表格、图片、标题、Markdown、代码围栏或 LaTeX；不需要写 id 和 <!-- app:block --> 分隔注释；除空元素外每个元素都写出结束标签。\n只输出转换后的 HTML。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节\n表格前文：无\n\n待转换的表格：\n<table id=\"t1\"><tbody><tr><td>参数</td><td>数值</td></tr><tr><td>工期</td><td>180 天</td></tr><tr><td>质保</td><td>24 个月</td></tr></tbody></table>"
+              },
+              {
+                "role": "assistant",
+                "content": "<p>原表各项：180。</p>"
+              },
+              {
+                "role": "user",
+                "content": "转换结果缺少原表中的数值：24。请保留原表全部数值、单位和条件，重新输出完整转换结果。"
+              }
+            ],
+            "reply": "<p>原表各项：180。</p>"
+          }
+        ],
+        "state": {
+          "status": "running",
+          "section_ids": [
+            "sec-1"
+          ],
+          "completed_section_ids": [],
+          "remaining_section_ids": [
+            "sec-1"
+          ],
+          "remaining": [
+            {
+              "section_id": "sec-1",
+              "number": "1.1",
+              "title": "第 1 节",
+              "reason": "转换后缺少原表数值 24"
+            }
+          ],
+          "failures": {
+            "sec-1:t1": {
+              "section_id": "sec-1",
+              "reason": "转换后缺少原表数值 24",
+              "retry": false
+            }
+          },
+          "submission": {}
+        },
+        "result": {
+          "sections": 1,
+          "converted": 0,
+          "remaining": [
+            {
+              "number": "1.1",
+              "title": "第 1 节",
+              "reason": "转换后缺少原表数值 24"
+            }
+          ]
+        },
+        "files": {
+          "正文/sec-1.html": "<!-- app:block -->\n<table id=\"t1\"><tbody><tr><td>参数</td><td>数值</td></tr><tr><td>工期</td><td>180 天</td></tr><tr><td>质保</td><td>24 个月</td></tr></tbody></table>"
+        },
+        "logs": [
+          "去表格结束：转换 0 节，1 节保留表格——1.1 第 1 节（转换后缺少原表数值 24）。"
+        ]
+      }
+    },
+    {
+      "name": "不可用的输出",
+      "targets": [
+        {
+          "id": "sec-1",
+          "number": "1.1",
+          "title": "第 1 节",
+          "file": "正文/sec-1.html"
+        },
+        {
+          "id": "sec-2",
+          "number": "1.2",
+          "title": "第 2 节",
+          "file": "正文/sec-2.html"
+        },
+        {
+          "id": "sec-3",
+          "number": "1.3",
+          "title": "第 3 节",
+          "file": "正文/sec-3.html"
+        },
+        {
+          "id": "sec-4",
+          "number": "1.4",
+          "title": "第 4 节",
+          "file": "正文/sec-4.html"
+        },
+        {
+          "id": "sec-5",
+          "number": "1.5",
+          "title": "第 5 节",
+          "file": "正文/sec-5.html"
+        }
+      ],
+      "files": {
+        "正文/sec-1.html": "<!-- app:block -->\n<table id=\"t1\"><tbody><tr><td>参数</td><td>数值</td></tr><tr><td>工期</td><td>180 天</td></tr><tr><td>质保</td><td>24 个月</td></tr></tbody></table>",
+        "正文/sec-2.html": "<!-- app:block -->\n<table id=\"t2\"><tbody><tr><td>人员</td><td>人数</td></tr><tr><td>项目经理</td><td>1</td></tr><tr><td>技术员</td><td>12</td></tr></tbody></table>",
+        "正文/sec-3.html": "<!-- app:block -->\n<table id=\"t3\"><tbody><tr><td>a</td><td>1</td></tr></tbody></table>",
+        "正文/sec-4.html": "<!-- app:block -->\n<table id=\"t4\"><tbody><tr><td>b</td><td>2</td></tr></tbody></table>",
+        "正文/sec-5.html": "<!-- app:block -->\n<table id=\"t5\"><tbody><tr><td>c</td><td>3</td></tr></tbody></table>"
+      },
+      "strategies": {
+        "去表格-1.1-第 1 节": [
+          "top-table",
+          "div"
+        ],
+        "去表格-1.2-第 2 节": [
+          "text-outside",
+          "img"
+        ],
+        "去表格-1.3-第 3 节": [
+          "unclosed",
+          "markdown"
+        ],
+        "去表格-1.4-第 4 节": [
+          "empty",
+          "two-fences"
+        ],
+        "去表格-1.5-第 5 节": [
+          "two-fences",
+          "full-width"
+        ]
+      },
+      "expected": {
+        "initial": null,
+        "calls": [
+          {
+            "logTitle": "去表格-1.1-第 1 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责把投标正文中的一个数据表格转换为受限 HTML 段落或列表，用于“不要表格”的成稿要求。\n转换要求：写清原表各项数据与行、列表头的对应关系；保留表题含义、全部数值、单位、条件、备注及承诺，数值保持阿拉伯数字原样；只改变表达形式，不增删信息，不作无关改写。\n格式要求：顶层只使用 p、ul、ol，可使用 strong、em、sup、sub 等行内标签；不使用表格、图片、标题、Markdown、代码围栏或 LaTeX；不需要写 id 和 <!-- app:block --> 分隔注释；除空元素外每个元素都写出结束标签。\n只输出转换后的 HTML。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节\n表格前文：无\n\n待转换的表格：\n<table id=\"t1\"><tbody><tr><td>参数</td><td>数值</td></tr><tr><td>工期</td><td>180 天</td></tr><tr><td>质保</td><td>24 个月</td></tr></tbody></table>"
+              }
+            ],
+            "reply": "<table><tr><td>180</td><td>24</td></tr></table>"
+          },
+          {
+            "logTitle": "去表格-1.2-第 2 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责把投标正文中的一个数据表格转换为受限 HTML 段落或列表，用于“不要表格”的成稿要求。\n转换要求：写清原表各项数据与行、列表头的对应关系；保留表题含义、全部数值、单位、条件、备注及承诺，数值保持阿拉伯数字原样；只改变表达形式，不增删信息，不作无关改写。\n格式要求：顶层只使用 p、ul、ol，可使用 strong、em、sup、sub 等行内标签；不使用表格、图片、标题、Markdown、代码围栏或 LaTeX；不需要写 id 和 <!-- app:block --> 分隔注释；除空元素外每个元素都写出结束标签。\n只输出转换后的 HTML。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.2 第 2 节\n表格前文：无\n\n待转换的表格：\n<table id=\"t2\"><tbody><tr><td>人员</td><td>人数</td></tr><tr><td>项目经理</td><td>1</td></tr><tr><td>技术员</td><td>12</td></tr></tbody></table>"
+              }
+            ],
+            "reply": "前言<p>原表各项：1、12。</p>"
+          },
+          {
+            "logTitle": "去表格-1.3-第 3 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责把投标正文中的一个数据表格转换为受限 HTML 段落或列表，用于“不要表格”的成稿要求。\n转换要求：写清原表各项数据与行、列表头的对应关系；保留表题含义、全部数值、单位、条件、备注及承诺，数值保持阿拉伯数字原样；只改变表达形式，不增删信息，不作无关改写。\n格式要求：顶层只使用 p、ul、ol，可使用 strong、em、sup、sub 等行内标签；不使用表格、图片、标题、Markdown、代码围栏或 LaTeX；不需要写 id 和 <!-- app:block --> 分隔注释；除空元素外每个元素都写出结束标签。\n只输出转换后的 HTML。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.3 第 3 节\n表格前文：无\n\n待转换的表格：\n<table id=\"t3\"><tbody><tr><td>a</td><td>1</td></tr></tbody></table>"
+              }
+            ],
+            "reply": "<p>1<strong>加粗</p>"
+          },
+          {
+            "logTitle": "去表格-1.4-第 4 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责把投标正文中的一个数据表格转换为受限 HTML 段落或列表，用于“不要表格”的成稿要求。\n转换要求：写清原表各项数据与行、列表头的对应关系；保留表题含义、全部数值、单位、条件、备注及承诺，数值保持阿拉伯数字原样；只改变表达形式，不增删信息，不作无关改写。\n格式要求：顶层只使用 p、ul、ol，可使用 strong、em、sup、sub 等行内标签；不使用表格、图片、标题、Markdown、代码围栏或 LaTeX；不需要写 id 和 <!-- app:block --> 分隔注释；除空元素外每个元素都写出结束标签。\n只输出转换后的 HTML。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.4 第 4 节\n表格前文：无\n\n待转换的表格：\n<table id=\"t4\"><tbody><tr><td>b</td><td>2</td></tr></tbody></table>"
+              }
+            ],
+            "reply": "<!-- 没有内容 -->"
+          },
+          {
+            "logTitle": "去表格-1.5-第 5 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责把投标正文中的一个数据表格转换为受限 HTML 段落或列表，用于“不要表格”的成稿要求。\n转换要求：写清原表各项数据与行、列表头的对应关系；保留表题含义、全部数值、单位、条件、备注及承诺，数值保持阿拉伯数字原样；只改变表达形式，不增删信息，不作无关改写。\n格式要求：顶层只使用 p、ul、ol，可使用 strong、em、sup、sub 等行内标签；不使用表格、图片、标题、Markdown、代码围栏或 LaTeX；不需要写 id 和 <!-- app:block --> 分隔注释；除空元素外每个元素都写出结束标签。\n只输出转换后的 HTML。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.5 第 5 节\n表格前文：无\n\n待转换的表格：\n<table id=\"t5\"><tbody><tr><td>c</td><td>3</td></tr></tbody></table>"
+              }
+            ],
+            "reply": "```html\n<p>1</p>\n```\n```html\n<p>2</p>\n```"
+          },
+          {
+            "logTitle": "去表格-1.1-第 1 节",
+            "attempt": 2,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责把投标正文中的一个数据表格转换为受限 HTML 段落或列表，用于“不要表格”的成稿要求。\n转换要求：写清原表各项数据与行、列表头的对应关系；保留表题含义、全部数值、单位、条件、备注及承诺，数值保持阿拉伯数字原样；只改变表达形式，不增删信息，不作无关改写。\n格式要求：顶层只使用 p、ul、ol，可使用 strong、em、sup、sub 等行内标签；不使用表格、图片、标题、Markdown、代码围栏或 LaTeX；不需要写 id 和 <!-- app:block --> 分隔注释；除空元素外每个元素都写出结束标签。\n只输出转换后的 HTML。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节\n表格前文：无\n\n待转换的表格：\n<table id=\"t1\"><tbody><tr><td>参数</td><td>数值</td></tr><tr><td>工期</td><td>180 天</td></tr><tr><td>质保</td><td>24 个月</td></tr></tbody></table>"
+              },
+              {
+                "role": "assistant",
+                "content": "<table><tr><td>180</td><td>24</td></tr></table>"
+              },
+              {
+                "role": "user",
+                "content": "上次输出不可用：顶层只能使用 p、ul 或 ol。请修正后按原要求重新输出。"
+              }
+            ],
+            "reply": "<div>180、24</div>"
+          },
+          {
+            "logTitle": "去表格-1.2-第 2 节",
+            "attempt": 2,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责把投标正文中的一个数据表格转换为受限 HTML 段落或列表，用于“不要表格”的成稿要求。\n转换要求：写清原表各项数据与行、列表头的对应关系；保留表题含义、全部数值、单位、条件、备注及承诺，数值保持阿拉伯数字原样；只改变表达形式，不增删信息，不作无关改写。\n格式要求：顶层只使用 p、ul、ol，可使用 strong、em、sup、sub 等行内标签；不使用表格、图片、标题、Markdown、代码围栏或 LaTeX；不需要写 id 和 <!-- app:block --> 分隔注释；除空元素外每个元素都写出结束标签。\n只输出转换后的 HTML。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.2 第 2 节\n表格前文：无\n\n待转换的表格：\n<table id=\"t2\"><tbody><tr><td>人员</td><td>人数</td></tr><tr><td>项目经理</td><td>1</td></tr><tr><td>技术员</td><td>12</td></tr></tbody></table>"
+              },
+              {
+                "role": "assistant",
+                "content": "前言<p>原表各项：1、12。</p>"
+              },
+              {
+                "role": "user",
+                "content": "上次输出不可用：段落和列表之外不能有文字。请修正后按原要求重新输出。"
+              }
+            ],
+            "reply": "<p><img alt=\"x\">1、12</p>"
+          },
+          {
+            "logTitle": "去表格-1.3-第 3 节",
+            "attempt": 2,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责把投标正文中的一个数据表格转换为受限 HTML 段落或列表，用于“不要表格”的成稿要求。\n转换要求：写清原表各项数据与行、列表头的对应关系；保留表题含义、全部数值、单位、条件、备注及承诺，数值保持阿拉伯数字原样；只改变表达形式，不增删信息，不作无关改写。\n格式要求：顶层只使用 p、ul、ol，可使用 strong、em、sup、sub 等行内标签；不使用表格、图片、标题、Markdown、代码围栏或 LaTeX；不需要写 id 和 <!-- app:block --> 分隔注释；除空元素外每个元素都写出结束标签。\n只输出转换后的 HTML。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.3 第 3 节\n表格前文：无\n\n待转换的表格：\n<table id=\"t3\"><tbody><tr><td>a</td><td>1</td></tr></tbody></table>"
+              },
+              {
+                "role": "assistant",
+                "content": "<p>1<strong>加粗</p>"
+              },
+              {
+                "role": "user",
+                "content": "上次输出不可用：HTML 结构不完整：第 1 行<strong> 缺少结束标签 </strong>。请修正后按原要求重新输出。"
+              }
+            ],
+            "reply": "## 标题\n\n1"
+          },
+          {
+            "logTitle": "去表格-1.4-第 4 节",
+            "attempt": 2,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责把投标正文中的一个数据表格转换为受限 HTML 段落或列表，用于“不要表格”的成稿要求。\n转换要求：写清原表各项数据与行、列表头的对应关系；保留表题含义、全部数值、单位、条件、备注及承诺，数值保持阿拉伯数字原样；只改变表达形式，不增删信息，不作无关改写。\n格式要求：顶层只使用 p、ul、ol，可使用 strong、em、sup、sub 等行内标签；不使用表格、图片、标题、Markdown、代码围栏或 LaTeX；不需要写 id 和 <!-- app:block --> 分隔注释；除空元素外每个元素都写出结束标签。\n只输出转换后的 HTML。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.4 第 4 节\n表格前文：无\n\n待转换的表格：\n<table id=\"t4\"><tbody><tr><td>b</td><td>2</td></tr></tbody></table>"
+              },
+              {
+                "role": "assistant",
+                "content": "<!-- 没有内容 -->"
+              },
+              {
+                "role": "user",
+                "content": "上次输出不可用：没有输出段落或列表。请修正后按原要求重新输出。"
+              }
+            ],
+            "reply": "```html\n<p>1</p>\n```\n```html\n<p>2</p>\n```"
+          },
+          {
+            "logTitle": "去表格-1.5-第 5 节",
+            "attempt": 2,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责把投标正文中的一个数据表格转换为受限 HTML 段落或列表，用于“不要表格”的成稿要求。\n转换要求：写清原表各项数据与行、列表头的对应关系；保留表题含义、全部数值、单位、条件、备注及承诺，数值保持阿拉伯数字原样；只改变表达形式，不增删信息，不作无关改写。\n格式要求：顶层只使用 p、ul、ol，可使用 strong、em、sup、sub 等行内标签；不使用表格、图片、标题、Markdown、代码围栏或 LaTeX；不需要写 id 和 <!-- app:block --> 分隔注释；除空元素外每个元素都写出结束标签。\n只输出转换后的 HTML。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.5 第 5 节\n表格前文：无\n\n待转换的表格：\n<table id=\"t5\"><tbody><tr><td>c</td><td>3</td></tr></tbody></table>"
+              },
+              {
+                "role": "assistant",
+                "content": "```html\n<p>1</p>\n```\n```html\n<p>2</p>\n```"
+              },
+              {
+                "role": "user",
+                "content": "上次输出不可用：AI 源码须为纯源码或唯一完整代码块，不能包含多个代码块或未闭合围栏。请修正后按原要求重新输出。"
+              }
+            ],
+            "reply": "<p>３</p>"
+          }
+        ],
+        "state": {
+          "status": "running",
+          "section_ids": [
+            "sec-1",
+            "sec-2",
+            "sec-3",
+            "sec-4",
+            "sec-5"
+          ],
+          "completed_section_ids": [
+            "sec-5"
+          ],
+          "remaining_section_ids": [
+            "sec-1",
+            "sec-2",
+            "sec-3",
+            "sec-4"
+          ],
+          "remaining": [
+            {
+              "section_id": "sec-1",
+              "number": "1.1",
+              "title": "第 1 节",
+              "reason": "顶层只能使用 p、ul 或 ol"
+            },
+            {
+              "section_id": "sec-2",
+              "number": "1.2",
+              "title": "第 2 节",
+              "reason": "HTML 结构不完整：第 1 行<img> 须放在 figure 内"
+            },
+            {
+              "section_id": "sec-3",
+              "number": "1.3",
+              "title": "第 3 节",
+              "reason": "没有输出段落或列表"
+            },
+            {
+              "section_id": "sec-4",
+              "number": "1.4",
+              "title": "第 4 节",
+              "reason": "AI 源码须为纯源码或唯一完整代码块，不能包含多个代码块或未闭合围栏"
+            }
+          ],
+          "failures": {
+            "sec-1:t1": {
+              "section_id": "sec-1",
+              "reason": "顶层只能使用 p、ul 或 ol",
+              "retry": false
+            },
+            "sec-2:t2": {
+              "section_id": "sec-2",
+              "reason": "HTML 结构不完整：第 1 行<img> 须放在 figure 内",
+              "retry": false
+            },
+            "sec-3:t3": {
+              "section_id": "sec-3",
+              "reason": "没有输出段落或列表",
+              "retry": false
+            },
+            "sec-4:t4": {
+              "section_id": "sec-4",
+              "reason": "AI 源码须为纯源码或唯一完整代码块，不能包含多个代码块或未闭合围栏",
+              "retry": false
+            }
+          },
+          "submission": {}
+        },
+        "result": {
+          "sections": 5,
+          "converted": 1,
+          "remaining": [
+            {
+              "number": "1.1",
+              "title": "第 1 节",
+              "reason": "顶层只能使用 p、ul 或 ol"
+            },
+            {
+              "number": "1.2",
+              "title": "第 2 节",
+              "reason": "HTML 结构不完整：第 1 行<img> 须放在 figure 内"
+            },
+            {
+              "number": "1.3",
+              "title": "第 3 节",
+              "reason": "没有输出段落或列表"
+            },
+            {
+              "number": "1.4",
+              "title": "第 4 节",
+              "reason": "AI 源码须为纯源码或唯一完整代码块，不能包含多个代码块或未闭合围栏"
+            }
+          ]
+        },
+        "files": {
+          "正文/sec-1.html": "<!-- app:block -->\n<table id=\"t1\"><tbody><tr><td>参数</td><td>数值</td></tr><tr><td>工期</td><td>180 天</td></tr><tr><td>质保</td><td>24 个月</td></tr></tbody></table>",
+          "正文/sec-2.html": "<!-- app:block -->\n<table id=\"t2\"><tbody><tr><td>人员</td><td>人数</td></tr><tr><td>项目经理</td><td>1</td></tr><tr><td>技术员</td><td>12</td></tr></tbody></table>",
+          "正文/sec-3.html": "<!-- app:block -->\n<table id=\"t3\"><tbody><tr><td>a</td><td>1</td></tr></tbody></table>",
+          "正文/sec-4.html": "<!-- app:block -->\n<table id=\"t4\"><tbody><tr><td>b</td><td>2</td></tr></tbody></table>",
+          "正文/sec-5.html": "<!-- app:block -->\n<p id=\"t5_c1\">３</p>"
+        },
+        "logs": [
+          "去表格结束：转换 1 节，4 节保留表格——1.1 第 1 节（顶层只能使用 p、ul 或 ol）；1.2 第 2 节（HTML 结构不完整：第 1 行<img> 须放在 figure 内）；1.3 第 3 节（没有输出段落或列表）；1.4 第 4 节（AI 源码须为纯源码或唯一完整代码块，不能包含多个代码块或未闭合围栏）。"
+        ]
+      }
+    },
+    {
+      "name": "服务端失败",
+      "targets": [
+        {
+          "id": "sec-1",
+          "number": "1.1",
+          "title": "第 1 节",
+          "file": "正文/sec-1.html"
+        },
+        {
+          "id": "sec-2",
+          "number": "1.2",
+          "title": "第 2 节",
+          "file": "正文/sec-2.html"
+        }
+      ],
+      "files": {
+        "正文/sec-1.html": "<!-- app:block -->\n<table id=\"t1\"><tbody><tr><td>参数</td><td>数值</td></tr><tr><td>工期</td><td>180 天</td></tr><tr><td>质保</td><td>24 个月</td></tr></tbody></table>",
+        "正文/sec-2.html": "<!-- app:block -->\n<table id=\"t2\"><tbody><tr><td>人员</td><td>人数</td></tr><tr><td>项目经理</td><td>1</td></tr><tr><td>技术员</td><td>12</td></tr></tbody></table>"
+      },
+      "strategies": {
+        "去表格-1.2-第 2 节": "ai-error"
+      },
+      "expected": {
+        "initial": null,
+        "calls": [
+          {
+            "logTitle": "去表格-1.1-第 1 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责把投标正文中的一个数据表格转换为受限 HTML 段落或列表，用于“不要表格”的成稿要求。\n转换要求：写清原表各项数据与行、列表头的对应关系；保留表题含义、全部数值、单位、条件、备注及承诺，数值保持阿拉伯数字原样；只改变表达形式，不增删信息，不作无关改写。\n格式要求：顶层只使用 p、ul、ol，可使用 strong、em、sup、sub 等行内标签；不使用表格、图片、标题、Markdown、代码围栏或 LaTeX；不需要写 id 和 <!-- app:block --> 分隔注释；除空元素外每个元素都写出结束标签。\n只输出转换后的 HTML。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节\n表格前文：无\n\n待转换的表格：\n<table id=\"t1\"><tbody><tr><td>参数</td><td>数值</td></tr><tr><td>工期</td><td>180 天</td></tr><tr><td>质保</td><td>24 个月</td></tr></tbody></table>"
+              }
+            ],
+            "reply": "<p>原表各项：180、24。</p>"
+          },
+          {
+            "logTitle": "去表格-1.2-第 2 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责把投标正文中的一个数据表格转换为受限 HTML 段落或列表，用于“不要表格”的成稿要求。\n转换要求：写清原表各项数据与行、列表头的对应关系；保留表题含义、全部数值、单位、条件、备注及承诺，数值保持阿拉伯数字原样；只改变表达形式，不增删信息，不作无关改写。\n格式要求：顶层只使用 p、ul、ol，可使用 strong、em、sup、sub 等行内标签；不使用表格、图片、标题、Markdown、代码围栏或 LaTeX；不需要写 id 和 <!-- app:block --> 分隔注释；除空元素外每个元素都写出结束标签。\n只输出转换后的 HTML。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.2 第 2 节\n表格前文：无\n\n待转换的表格：\n<table id=\"t2\"><tbody><tr><td>人员</td><td>人数</td></tr><tr><td>项目经理</td><td>1</td></tr><tr><td>技术员</td><td>12</td></tr></tbody></table>"
+              }
+            ],
+            "error": {
+              "message": "模型服务暂时不可用",
+              "isAiRequestError": true
+            }
+          }
+        ],
+        "state": {
+          "status": "running",
+          "section_ids": [
+            "sec-1",
+            "sec-2"
+          ],
+          "completed_section_ids": [
+            "sec-1"
+          ],
+          "remaining_section_ids": [
+            "sec-2"
+          ],
+          "remaining": [
+            {
+              "section_id": "sec-2",
+              "number": "1.2",
+              "title": "第 2 节",
+              "reason": "模型服务暂时不可用"
+            }
+          ],
+          "failures": {
+            "sec-2:t2": {
+              "section_id": "sec-2",
+              "reason": "模型服务暂时不可用",
+              "retry": true
+            }
+          },
+          "submission": {}
+        },
+        "result": {
+          "sections": 2,
+          "converted": 1,
+          "remaining": [
+            {
+              "number": "1.2",
+              "title": "第 2 节",
+              "reason": "模型服务暂时不可用"
+            }
+          ]
+        },
+        "files": {
+          "正文/sec-1.html": "<!-- app:block -->\n<p id=\"t1_c1\">原表各项：180、24。</p>",
+          "正文/sec-2.html": "<!-- app:block -->\n<table id=\"t2\"><tbody><tr><td>人员</td><td>人数</td></tr><tr><td>项目经理</td><td>1</td></tr><tr><td>技术员</td><td>12</td></tr></tbody></table>"
+        },
+        "logs": [
+          "去表格结束：转换 1 节，1 节保留表格——1.2 第 2 节（模型服务暂时不可用）。"
+        ]
+      }
+    },
+    {
+      "name": "原表在转换期间变化",
+      "targets": [
+        {
+          "id": "sec-1",
+          "number": "1.1",
+          "title": "第 1 节",
+          "file": "正文/sec-1.html"
+        }
+      ],
+      "files": {
+        "正文/sec-1.html": "<!-- app:block -->\n<table id=\"t1\"><tbody><tr><td>参数</td><td>数值</td></tr><tr><td>工期</td><td>180 天</td></tr><tr><td>质保</td><td>24 个月</td></tr></tbody></table>\n<!-- app:block -->\n<table id=\"t2\"><tbody><tr><td>人员</td><td>人数</td></tr><tr><td>项目经理</td><td>1</td></tr><tr><td>技术员</td><td>12</td></tr></tbody></table>"
+      },
+      "strategies": {
+        "去表格-1.1-第 1 节#t1": "mutate"
+      },
+      "expected": {
+        "initial": null,
+        "calls": [
+          {
+            "logTitle": "去表格-1.1-第 1 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责把投标正文中的一个数据表格转换为受限 HTML 段落或列表，用于“不要表格”的成稿要求。\n转换要求：写清原表各项数据与行、列表头的对应关系；保留表题含义、全部数值、单位、条件、备注及承诺，数值保持阿拉伯数字原样；只改变表达形式，不增删信息，不作无关改写。\n格式要求：顶层只使用 p、ul、ol，可使用 strong、em、sup、sub 等行内标签；不使用表格、图片、标题、Markdown、代码围栏或 LaTeX；不需要写 id 和 <!-- app:block --> 分隔注释；除空元素外每个元素都写出结束标签。\n只输出转换后的 HTML。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节\n表格前文：无\n\n待转换的表格：\n<table id=\"t1\"><tbody><tr><td>参数</td><td>数值</td></tr><tr><td>工期</td><td>180 天</td></tr><tr><td>质保</td><td>24 个月</td></tr></tbody></table>"
+              }
+            ],
+            "reply": "<p>原表各项：180、24。</p>"
+          },
+          {
+            "logTitle": "去表格-1.1-第 1 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责把投标正文中的一个数据表格转换为受限 HTML 段落或列表，用于“不要表格”的成稿要求。\n转换要求：写清原表各项数据与行、列表头的对应关系；保留表题含义、全部数值、单位、条件、备注及承诺，数值保持阿拉伯数字原样；只改变表达形式，不增删信息，不作无关改写。\n格式要求：顶层只使用 p、ul、ol，可使用 strong、em、sup、sub 等行内标签；不使用表格、图片、标题、Markdown、代码围栏或 LaTeX；不需要写 id 和 <!-- app:block --> 分隔注释；除空元素外每个元素都写出结束标签。\n只输出转换后的 HTML。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节\n表格前文：参数 数值 工期 180 天 质保 24 个月\n\n待转换的表格：\n<table id=\"t2\"><tbody><tr><td>人员</td><td>人数</td></tr><tr><td>项目经理</td><td>1</td></tr><tr><td>技术员</td><td>12</td></tr></tbody></table>"
+              }
+            ],
+            "reply": "<p>原表各项：1、12。</p>"
+          }
+        ],
+        "state": {
+          "status": "running",
+          "section_ids": [
+            "sec-1"
+          ],
+          "completed_section_ids": [],
+          "remaining_section_ids": [
+            "sec-1"
+          ],
+          "remaining": [
+            {
+              "section_id": "sec-1",
+              "number": "1.1",
+              "title": "第 1 节",
+              "reason": "原表格在转换期间已变化，未写回"
+            }
+          ],
+          "failures": {
+            "sec-1:t1": {
+              "section_id": "sec-1",
+              "reason": "原表格在转换期间已变化，未写回",
+              "retry": false
+            }
+          },
+          "submission": {}
+        },
+        "result": {
+          "sections": 1,
+          "converted": 0,
+          "remaining": [
+            {
+              "number": "1.1",
+              "title": "第 1 节",
+              "reason": "原表格在转换期间已变化，未写回"
+            }
+          ]
+        },
+        "files": {
+          "正文/sec-1.html": "<!-- app:block -->\n<table id=\"t1\"><tbody><tr><td>改动参数</td><td>数值</td></tr><tr><td>工期</td><td>180 天</td></tr><tr><td>质保</td><td>24 个月</td></tr></tbody></table>\n<!-- app:block -->\n<p id=\"t2_c1\">原表各项：1、12。</p>"
+        },
+        "logs": [
+          "去表格结束：转换 0 节，1 节保留表格——1.1 第 1 节（原表格在转换期间已变化，未写回）。"
+        ]
+      }
+    },
+    {
+      "name": "继续：服务端失败的重试、结果不可用的不再重试",
+      "targets": [
+        {
+          "id": "sec-1",
+          "number": "1.1",
+          "title": "第 1 节",
+          "file": "正文/sec-1.html"
+        },
+        {
+          "id": "sec-2",
+          "number": "1.2",
+          "title": "第 2 节",
+          "file": "正文/sec-2.html"
+        },
+        {
+          "id": "sec-3",
+          "number": "1.3",
+          "title": "第 3 节",
+          "file": "正文/sec-3.html"
+        }
+      ],
+      "files": {
+        "正文/sec-1.html": "<!-- app:block -->\n<table id=\"t1\"><tbody><tr><td>参数</td><td>数值</td></tr><tr><td>工期</td><td>180 天</td></tr><tr><td>质保</td><td>24 个月</td></tr></tbody></table>",
+        "正文/sec-2.html": "<!-- app:block -->\n<table id=\"t2\"><tbody><tr><td>人员</td><td>人数</td></tr><tr><td>项目经理</td><td>1</td></tr><tr><td>技术员</td><td>12</td></tr></tbody></table>",
+        "正文/sec-3.html": "<!-- app:block -->\n<p id=\"s3_p1\">已转换</p>"
+      },
+      "strategies": {},
+      "initial": {
+        "status": "running",
+        "section_ids": [
+          "sec-3",
+          "sec-1"
+        ],
+        "completed_section_ids": [
+          "sec-3"
+        ],
+        "remaining_section_ids": [],
+        "remaining": [],
+        "failures": {
+          "sec-1:t1": {
+            "section_id": "sec-1",
+            "reason": "模型服务暂时不可用",
+            "retry": true
+          },
+          "sec-2:t2": {
+            "section_id": "sec-2",
+            "reason": "转换后缺少原表数值 12",
+            "retry": false
+          }
+        },
+        "submission": null
+      },
+      "expected": {
+        "initial": {
+          "status": "running",
+          "section_ids": [
+            "sec-3",
+            "sec-1"
+          ],
+          "completed_section_ids": [
+            "sec-3"
+          ],
+          "remaining_section_ids": [],
+          "remaining": [],
+          "failures": {
+            "sec-1:t1": {
+              "section_id": "sec-1",
+              "reason": "模型服务暂时不可用",
+              "retry": true
+            },
+            "sec-2:t2": {
+              "section_id": "sec-2",
+              "reason": "转换后缺少原表数值 12",
+              "retry": false
+            }
+          },
+          "submission": null
+        },
+        "calls": [
+          {
+            "logTitle": "去表格-1.1-第 1 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责把投标正文中的一个数据表格转换为受限 HTML 段落或列表，用于“不要表格”的成稿要求。\n转换要求：写清原表各项数据与行、列表头的对应关系；保留表题含义、全部数值、单位、条件、备注及承诺，数值保持阿拉伯数字原样；只改变表达形式，不增删信息，不作无关改写。\n格式要求：顶层只使用 p、ul、ol，可使用 strong、em、sup、sub 等行内标签；不使用表格、图片、标题、Markdown、代码围栏或 LaTeX；不需要写 id 和 <!-- app:block --> 分隔注释；除空元素外每个元素都写出结束标签。\n只输出转换后的 HTML。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节\n表格前文：无\n\n待转换的表格：\n<table id=\"t1\"><tbody><tr><td>参数</td><td>数值</td></tr><tr><td>工期</td><td>180 天</td></tr><tr><td>质保</td><td>24 个月</td></tr></tbody></table>"
+              }
+            ],
+            "reply": "<p>原表各项：180、24。</p>"
+          }
+        ],
+        "state": {
+          "status": "running",
+          "section_ids": [
+            "sec-3",
+            "sec-1",
+            "sec-2"
+          ],
+          "completed_section_ids": [
+            "sec-1",
+            "sec-3"
+          ],
+          "remaining_section_ids": [
+            "sec-2"
+          ],
+          "remaining": [
+            {
+              "section_id": "sec-2",
+              "number": "1.2",
+              "title": "第 2 节",
+              "reason": "转换后缺少原表数值 12"
+            }
+          ],
+          "failures": {
+            "sec-2:t2": {
+              "section_id": "sec-2",
+              "reason": "转换后缺少原表数值 12",
+              "retry": false
+            }
+          },
+          "submission": {}
+        },
+        "result": {
+          "sections": 3,
+          "converted": 2,
+          "remaining": [
+            {
+              "number": "1.2",
+              "title": "第 2 节",
+              "reason": "转换后缺少原表数值 12"
+            }
+          ]
+        },
+        "files": {
+          "正文/sec-1.html": "<!-- app:block -->\n<p id=\"t1_c1\">原表各项：180、24。</p>",
+          "正文/sec-2.html": "<!-- app:block -->\n<table id=\"t2\"><tbody><tr><td>人员</td><td>人数</td></tr><tr><td>项目经理</td><td>1</td></tr><tr><td>技术员</td><td>12</td></tr></tbody></table>",
+          "正文/sec-3.html": "<!-- app:block -->\n<p id=\"s3_p1\">已转换</p>"
+        },
+        "logs": [
+          "去表格结束：转换 2 节，1 节保留表格——1.2 第 2 节（转换后缺少原表数值 12）。"
+        ]
+      }
+    },
+    {
+      "name": "已提交时直接返回结果",
+      "targets": [
+        {
+          "id": "sec-1",
+          "number": "1.1",
+          "title": "第 1 节",
+          "file": "正文/sec-1.html"
+        }
+      ],
+      "files": {
+        "正文/sec-1.html": "<!-- app:block -->\n<table id=\"t1\"><tbody><tr><td>参数</td><td>数值</td></tr><tr><td>工期</td><td>180 天</td></tr><tr><td>质保</td><td>24 个月</td></tr></tbody></table>"
+      },
+      "strategies": {},
+      "initial": {
+        "status": "running",
+        "section_ids": [
+          "sec-1"
+        ],
+        "completed_section_ids": [],
+        "remaining_section_ids": [
+          "sec-1"
+        ],
+        "remaining": [
+          {
+            "section_id": "sec-1",
+            "number": "1.1",
+            "title": "第 1 节",
+            "reason": "转换未完成"
+          }
+        ],
+        "failures": {},
+        "submission": {}
+      },
+      "expected": {
+        "initial": {
+          "status": "running",
+          "section_ids": [
+            "sec-1"
+          ],
+          "completed_section_ids": [],
+          "remaining_section_ids": [
+            "sec-1"
+          ],
+          "remaining": [
+            {
+              "section_id": "sec-1",
+              "number": "1.1",
+              "title": "第 1 节",
+              "reason": "转换未完成"
+            }
+          ],
+          "failures": {},
+          "submission": {}
+        },
+        "calls": [],
+        "state": {
+          "status": "running",
+          "section_ids": [
+            "sec-1"
+          ],
+          "completed_section_ids": [],
+          "remaining_section_ids": [
+            "sec-1"
+          ],
+          "remaining": [
+            {
+              "section_id": "sec-1",
+              "number": "1.1",
+              "title": "第 1 节",
+              "reason": "转换未完成"
+            }
+          ],
+          "failures": {},
+          "submission": {}
+        },
+        "result": {
+          "sections": 1,
+          "converted": 0,
+          "remaining": [
+            {
+              "number": "1.1",
+              "title": "第 1 节",
+              "reason": "转换未完成"
+            }
+          ]
+        },
+        "files": {
+          "正文/sec-1.html": "<!-- app:block -->\n<table id=\"t1\"><tbody><tr><td>参数</td><td>数值</td></tr><tr><td>工期</td><td>180 天</td></tr><tr><td>质保</td><td>24 个月</td></tr></tbody></table>"
+        },
+        "logs": [
+          "去表格结束：转换 0 节，1 节保留表格——1.1 第 1 节（转换未完成）。"
+        ]
+      }
+    },
+    {
+      "name": "新块 id 与已有 id 冲突",
+      "targets": [
+        {
+          "id": "sec-1",
+          "number": "2.3（附）",
+          "title": "第 1 节",
+          "file": "正文/sec-1.html"
+        },
+        {
+          "id": "sec-2",
+          "number": "A.1",
+          "title": "第 2 节",
+          "file": "正文/sec-2.html"
+        }
+      ],
+      "files": {
+        "正文/sec-1.html": "<!-- app:block -->\n<p id=\"t1_c1\">已有</p>\n<!-- app:block -->\n<table id=\"t1\"><tbody><tr><td>参数</td><td>数值</td></tr><tr><td>工期</td><td>180 天</td></tr><tr><td>质保</td><td>24 个月</td></tr></tbody></table>\n<!-- app:block -->\n<p id=\"t1_c2_2\">已有</p>\n<!-- app:block -->\n<p id=\"t1_c2\">已有</p>",
+        "正文/sec-2.html": "<!-- app:block -->\n<table><tbody><tr><td>设备</td><td>台数</td></tr><tr><td>挖掘机</td><td>3</td></tr></tbody></table>\n<!-- app:block -->\n<p id=\"A_1_tbl_c1\">已有</p><template><p id=\"A_1_tbl_c2\">模板中</p></template>"
+      },
+      "strategies": {
+        "去表格-2.3（附）-第 1 节": "with-id",
+        "去表格-A.1-第 2 节": "list"
+      },
+      "expected": {
+        "initial": null,
+        "calls": [
+          {
+            "logTitle": "去表格-2.3（附）-第 1 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责把投标正文中的一个数据表格转换为受限 HTML 段落或列表，用于“不要表格”的成稿要求。\n转换要求：写清原表各项数据与行、列表头的对应关系；保留表题含义、全部数值、单位、条件、备注及承诺，数值保持阿拉伯数字原样；只改变表达形式，不增删信息，不作无关改写。\n格式要求：顶层只使用 p、ul、ol，可使用 strong、em、sup、sub 等行内标签；不使用表格、图片、标题、Markdown、代码围栏或 LaTeX；不需要写 id 和 <!-- app:block --> 分隔注释；除空元素外每个元素都写出结束标签。\n只输出转换后的 HTML。"
+              },
+              {
+                "role": "user",
+                "content": "本节：2.3（附） 第 1 节\n表格前文：已有\n\n待转换的表格：\n<table id=\"t1\"><tbody><tr><td>参数</td><td>数值</td></tr><tr><td>工期</td><td>180 天</td></tr><tr><td>质保</td><td>24 个月</td></tr></tbody></table>"
+              }
+            ],
+            "reply": "<p id=\"model_id\" class=\"x\">保留：180、24</p><ol><li>其余</li></ol>"
+          },
+          {
+            "logTitle": "去表格-A.1-第 2 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责把投标正文中的一个数据表格转换为受限 HTML 段落或列表，用于“不要表格”的成稿要求。\n转换要求：写清原表各项数据与行、列表头的对应关系；保留表题含义、全部数值、单位、条件、备注及承诺，数值保持阿拉伯数字原样；只改变表达形式，不增删信息，不作无关改写。\n格式要求：顶层只使用 p、ul、ol，可使用 strong、em、sup、sub 等行内标签；不使用表格、图片、标题、Markdown、代码围栏或 LaTeX；不需要写 id 和 <!-- app:block --> 分隔注释；除空元素外每个元素都写出结束标签。\n只输出转换后的 HTML。"
+              },
+              {
+                "role": "user",
+                "content": "本节：A.1 第 2 节\n表格前文：无\n\n待转换的表格：\n<table><tbody><tr><td>设备</td><td>台数</td></tr><tr><td>挖掘机</td><td>3</td></tr></tbody></table>"
+              }
+            ],
+            "reply": "<p>原表包括以下各项：</p>\n<ul><li>3</li></ul>"
+          }
+        ],
+        "state": {
+          "status": "running",
+          "section_ids": [
+            "sec-1",
+            "sec-2"
+          ],
+          "completed_section_ids": [
+            "sec-1",
+            "sec-2"
+          ],
+          "remaining_section_ids": [],
+          "remaining": [],
+          "failures": {},
+          "submission": {}
+        },
+        "result": {
+          "sections": 2,
+          "converted": 2,
+          "remaining": []
+        },
+        "files": {
+          "正文/sec-1.html": "<!-- app:block -->\n<p id=\"t1_c1\">已有</p>\n<!-- app:block -->\n<p id=\"t1_c1_2\" class=\"x\">保留：180、24</p>\n\n<!-- app:block -->\n<ol id=\"t1_c2_3\"><li>其余</li></ol>\n<!-- app:block -->\n<p id=\"t1_c2_2\">已有</p>\n<!-- app:block -->\n<p id=\"t1_c2\">已有</p>",
+          "正文/sec-2.html": "<!-- app:block -->\n<p id=\"A_1_tbl_c1_2\">原表包括以下各项：</p>\n\n<!-- app:block -->\n<ul id=\"A_1_tbl_c2_2\"><li>3</li></ul>\n<!-- app:block -->\n<p id=\"A_1_tbl_c1\">已有</p><template><p id=\"A_1_tbl_c2\">模板中</p></template>"
+        },
+        "logs": [
+          "去表格完成，已处理 2 个小节，图片表格保留。"
+        ]
+      }
+    },
+    {
+      "name": "CRLF 的小节",
+      "targets": [
+        {
+          "id": "sec-1",
+          "number": "1.1",
+          "title": "第 1 节",
+          "file": "正文/sec-1.html"
+        }
+      ],
+      "files": {
+        "正文/sec-1.html": "<!-- app:block -->\r\n<p id=\"p1\">前文</p>\r\n<!-- app:block -->\r\n<table id=\"t1\"><tbody><tr><td>参数</td><td>数值</td></tr><tr><td>工期</td><td>180 天</td></tr><tr><td>质保</td><td>24 个月</td></tr></tbody></table>\r\n<!-- app:block -->\r\n<p id=\"p2\">后文</p>\r\n"
+      },
+      "strategies": {},
+      "expected": {
+        "initial": null,
+        "calls": [
+          {
+            "logTitle": "去表格-1.1-第 1 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责把投标正文中的一个数据表格转换为受限 HTML 段落或列表，用于“不要表格”的成稿要求。\n转换要求：写清原表各项数据与行、列表头的对应关系；保留表题含义、全部数值、单位、条件、备注及承诺，数值保持阿拉伯数字原样；只改变表达形式，不增删信息，不作无关改写。\n格式要求：顶层只使用 p、ul、ol，可使用 strong、em、sup、sub 等行内标签；不使用表格、图片、标题、Markdown、代码围栏或 LaTeX；不需要写 id 和 <!-- app:block --> 分隔注释；除空元素外每个元素都写出结束标签。\n只输出转换后的 HTML。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节\n表格前文：前文\n\n待转换的表格：\n<table id=\"t1\"><tbody><tr><td>参数</td><td>数值</td></tr><tr><td>工期</td><td>180 天</td></tr><tr><td>质保</td><td>24 个月</td></tr></tbody></table>"
+              }
+            ],
+            "reply": "<p>原表各项：180、24。</p>"
+          }
+        ],
+        "state": {
+          "status": "running",
+          "section_ids": [
+            "sec-1"
+          ],
+          "completed_section_ids": [
+            "sec-1"
+          ],
+          "remaining_section_ids": [],
+          "remaining": [],
+          "failures": {},
+          "submission": {}
+        },
+        "result": {
+          "sections": 1,
+          "converted": 1,
+          "remaining": []
+        },
+        "files": {
+          "正文/sec-1.html": "<!-- app:block -->\r\n<p id=\"p1\">前文</p>\r\n<!-- app:block -->\r\n<p id=\"t1_c1\">原表各项：180、24。</p>\r\n<!-- app:block -->\r\n<p id=\"p2\">后文</p>\r\n"
+        },
+        "logs": [
+          "去表格完成，已处理 1 个小节，图片表格保留。"
+        ]
+      }
+    },
+    {
+      "name": "没有数据表格",
+      "targets": [
+        {
+          "id": "sec-1",
+          "number": "1.1",
+          "title": "第 1 节",
+          "file": "正文/sec-1.html"
+        },
+        {
+          "id": "sec-2",
+          "number": "1.2",
+          "title": "第 2 节",
+          "file": "正文/sec-2.html"
+        }
+      ],
+      "files": {
+        "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">文</p>",
+        "正文/sec-2.html": "<!-- app:block -->\n<table data-app-preset=\"imageText\"><tbody><tr><td><figure id=\"f1\"><img alt=\"图\" data-app-asset-ref=\"图片/a.png\"><template>提示</template></figure></td><td>说明 5 项</td></tr></tbody></table>"
+      },
+      "strategies": {},
+      "expected": {
+        "initial": null,
+        "calls": [],
+        "state": {
+          "status": "running",
+          "section_ids": [],
+          "completed_section_ids": [],
+          "remaining_section_ids": [],
+          "remaining": [],
+          "failures": {},
+          "submission": {}
+        },
+        "result": {
+          "sections": 0,
+          "converted": 0,
+          "remaining": []
+        },
+        "files": {
+          "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">文</p>",
+          "正文/sec-2.html": "<!-- app:block -->\n<table data-app-preset=\"imageText\"><tbody><tr><td><figure id=\"f1\"><img alt=\"图\" data-app-asset-ref=\"图片/a.png\"><template>提示</template></figure></td><td>说明 5 项</td></tr></tbody></table>"
+        },
+        "logs": [
+          "去表格完成，已处理 0 个小节，图片表格保留。"
+        ]
+      }
+    },
+    {
+      "name": "长 id 前缀截断",
+      "targets": [
+        {
+          "id": "sec-1",
+          "number": "1.1",
+          "title": "第 1 节",
+          "file": "正文/sec-1.html"
+        }
+      ],
+      "files": {
+        "正文/sec-1.html": "<!-- app:block -->\n<table id=\"txxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"><tbody><tr><td>a</td><td>1</td></tr></tbody></table>"
+      },
+      "strategies": {
+        "去表格-1.1-第 1 节": "list"
+      },
+      "expected": {
+        "initial": null,
+        "calls": [
+          {
+            "logTitle": "去表格-1.1-第 1 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责把投标正文中的一个数据表格转换为受限 HTML 段落或列表，用于“不要表格”的成稿要求。\n转换要求：写清原表各项数据与行、列表头的对应关系；保留表题含义、全部数值、单位、条件、备注及承诺，数值保持阿拉伯数字原样；只改变表达形式，不增删信息，不作无关改写。\n格式要求：顶层只使用 p、ul、ol，可使用 strong、em、sup、sub 等行内标签；不使用表格、图片、标题、Markdown、代码围栏或 LaTeX；不需要写 id 和 <!-- app:block --> 分隔注释；除空元素外每个元素都写出结束标签。\n只输出转换后的 HTML。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节\n表格前文：无\n\n待转换的表格：\n<table id=\"txxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"><tbody><tr><td>a</td><td>1</td></tr></tbody></table>"
+              }
+            ],
+            "reply": "<p>原表包括以下各项：</p>\n<ul><li>1</li></ul>"
+          }
+        ],
+        "state": {
+          "status": "running",
+          "section_ids": [
+            "sec-1"
+          ],
+          "completed_section_ids": [
+            "sec-1"
+          ],
+          "remaining_section_ids": [],
+          "remaining": [],
+          "failures": {},
+          "submission": {}
+        },
+        "result": {
+          "sections": 1,
+          "converted": 1,
+          "remaining": []
+        },
+        "files": {
+          "正文/sec-1.html": "<!-- app:block -->\n<p id=\"txxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\">原表包括以下各项：</p>\n\n<!-- app:block -->\n<ul id=\"txxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx_2\"><li>1</li></ul>"
+        },
+        "logs": [
+          "去表格完成，已处理 1 个小节，图片表格保留。"
+        ]
+      }
+    }
+  ],
+  "submission": [
+    {
+      "name": "残留数据表格与已接受的小节",
+      "targets": [
+        {
+          "id": "sec-1",
+          "number": "1.1",
+          "title": "第 1 节",
+          "file": "正文/sec-1.html"
+        },
+        {
+          "id": "sec-2",
+          "number": "1.2",
+          "title": "第 2 节",
+          "file": "正文/sec-2.html"
+        },
+        {
+          "id": "sec-3",
+          "number": "1.3",
+          "title": "第 3 节",
+          "file": "正文/sec-3.html"
+        },
+        {
+          "id": "sec-4",
+          "number": "1.4",
+          "title": "第 4 节",
+          "file": "正文/sec-4.html"
+        },
+        {
+          "id": "sec-5",
+          "number": "1.5",
+          "title": "第 5 节",
+          "file": "正文/sec-5.html"
+        }
+      ],
+      "files": {
+        "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">文字十个字以上的正文</p>\n<!-- app:block -->\n<table id=\"t1\"><tbody><tr><td>参数</td><td>数值</td></tr><tr><td>工期</td><td>180 天</td></tr><tr><td>质保</td><td>24 个月</td></tr></tbody></table>",
+        "正文/sec-2.html": "<!-- app:block -->\n<p id=\"s2_p1\">文字</p>\n<!-- app:block -->\n<table id=\"t2\"><tbody><tr><td>人员</td><td>人数</td></tr><tr><td>项目经理</td><td>1</td></tr><tr><td>技术员</td><td>12</td></tr></tbody></table>",
+        "正文/sec-3.html": "<!-- app:block -->\n<p id=\"s3_p1\">文字</p>\n<!-- app:block -->\n<table data-app-preset=\"imageText\"><tbody><tr><td><figure id=\"f1\"><img alt=\"图\" data-app-asset-ref=\"图片/a.png\"><template>提示</template></figure></td><td>说明 5 项</td></tr></tbody></table>",
+        "正文/sec-4.html": "<!-- app:block -->\n<p id=\"s4_p1\">只有段落</p>"
+      },
+      "accepted": [
+        "sec-2"
+      ],
+      "expected": [
+        {
+          "section_id": "sec-1",
+          "number": "1.1",
+          "title": "第 1 节",
+          "file": "正文/sec-1.html",
+          "words": 23,
+          "type": "table",
+          "severity": "quality",
+          "message": "仍有数据表格，需要转换为段落或列表并保留全部信息",
+          "fixable": true
+        }
+      ]
+    },
+    {
+      "name": "没有接受的小节",
+      "targets": [
+        {
+          "id": "sec-1",
+          "number": "1.1",
+          "title": "第 1 节",
+          "file": "正文/sec-1.html"
+        }
+      ],
+      "files": {
+        "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">文字</p>\n<!-- app:block -->\n<p>a<template><table><tr><td>1</td></tr></table></template></p>"
+      },
+      "accepted": [],
+      "expected": [
+        {
+          "section_id": "sec-1",
+          "number": "1.1",
+          "title": "第 1 节",
+          "file": "正文/sec-1.html",
+          "words": 3,
+          "type": "table",
+          "severity": "quality",
+          "message": "仍有数据表格，需要转换为段落或列表并保留全部信息",
+          "fixable": true
+        }
+      ]
+    }
+  ]
+}
