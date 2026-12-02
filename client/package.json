@@ -203,6 +203,7 @@
   "overrides": {
     "@earendil-works/pi-coding-agent": {
       "undici": "8.12.3"
-    }
+    },
+    "ws": "8.23.0"
   }
 }
