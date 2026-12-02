@@ -10,6 +10,7 @@ import { checkWordCountTool } from '../technicalPlan/contentWordCount.ts';
 import { applySectionImagesTool, listSectionImagesTool } from '../technicalPlan/contentSectionImageTools.ts';
 import { renderHtmlImageTool, renderMermaidImageTool } from '../technicalPlan/contentSectionImageRender.ts';
 import { generateSectionImagesTool } from '../technicalPlan/contentSectionImageGeneration.ts';
+import { adjustWordCountTool } from '../technicalPlan/contentWordAdjustTool.ts';
 
 export const AGENT_TOOLS: readonly AgentToolDefinition<any, any>[] = Object.freeze([
   // 8.4b：Agent 报告无法继续，执行者据此结束任务（AGENT_REPORTED_FAILURE）。
@@ -32,6 +33,8 @@ export const AGENT_TOOLS: readonly AgentToolDefinition<any, any>[] = Object.free
   renderMermaidImageTool,
   // 8.10d3b：AI 生图与 HTML / Mermaid 源码生成后转图、入库并逐张回填（长时工具，由执行者执行）；图片保护期间交回 Agent。
   generateSectionImagesTool,
+  // 8.10e2：字数校正阶段的逐节改写（长时工具，由执行者执行）；随 8.10e5 加入字数校正阶段的提示词。
+  adjustWordCountTool,
 ]);
 
 export const agentToolRegistry = createAgentToolRegistry(AGENT_TOOLS);

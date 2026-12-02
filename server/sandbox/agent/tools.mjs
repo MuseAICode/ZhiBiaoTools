@@ -14,7 +14,8 @@
 //   桌面版 contentGenerationWordTools.cjs；fix-submission-issues（8.10c3b3）相同，名称与说明沿用桌面版 contentGenerationEditTools.cjs；
 //   list-section-images、apply-section-images（8.10d2）相同，名称与说明沿用桌面版 contentGenerationImageTools.cjs；
 //   render-html-image、render-mermaid-image（8.10d3a）相同，有未成功或未回填的项时为错误结果（isError，与桌面版相同）；
-//   generate-section-images（8.10d3b）与转图的两个工具相同；
+//   generate-section-images（8.10d3b）与转图的两个工具相同；adjust-word-count（8.10e2）与 check-word-count 相同，名称与说明沿用
+//   桌面版 contentGenerationWordTools.cjs；
 // - report-failure 报告成功、request-termination 收到 { terminated: true } 后立即结束 Pi 会话（不再调用任何工具），
 //   入口报告 REPORTED_FAILURE（8.4b 登记）；
 // - request-termination 收到 { terminated: false } 时把 instruction（放宽后的执行要求）作为工具结果交给模型；
@@ -447,6 +448,25 @@ export function createChildReportFailureTool({ Type, report }) {
   };
 }
 
+/** 与 src/technicalPlan/contentWordAdjust.ts 的 ADJUST_WORD_COUNT_TOOL_DESCRIPTION 相同（桌面版 contentGenerationWordTools.cjs）。 */
+const ADJUST_WORD_COUNT_DESCRIPTION = '仅在字数校正阶段调用：程序按已分配的调整量逐节改写、校验并复查总字数，返回校正前后字数、改写节数和失败小节。本阶段只调用本工具，并在本次调用上设置 task_complete=true。';
+
+/** adjust-word-count 的桩（桌面版 contentGenerationWordTools.cjs 的名称与说明）：worker 的执行者逐节改写并复查总字数。 */
+function adjustWordCountStub({ Type, call }) {
+  return {
+    name: 'adjust-word-count',
+    label: '字数校正',
+    description: ADJUST_WORD_COUNT_DESCRIPTION,
+    executionMode: 'sequential',
+    parameters: Type.Object({}, { additionalProperties: false }),
+    execute: async (_toolCallId, params, signal, onUpdate) => {
+      const result = await callLongTool(call, 'adjust-word-count', params, signal, onUpdate, '正在按字数要求逐节改写，完成后自动返回结果');
+      // 与桌面版相同：结果按紧凑的 JSON 交给模型。
+      return { content: [{ type: 'text', text: JSON.stringify(result) }], details: result };
+    },
+  };
+}
+
 const STUBS = Object.freeze({
   'ask-user': askUserStub,
   'report-failure': reportFailureStub,
@@ -459,6 +479,7 @@ const STUBS = Object.freeze({
   'generate-section-images': generateSectionImagesStub,
   'render-html-image': renderImageStub('html'),
   'render-mermaid-image': renderImageStub('mermaid'),
+  'adjust-word-count': adjustWordCountStub,
 });
 
 /** 业务工具（worker 一侧的名字）面向模型的工具名。 */
