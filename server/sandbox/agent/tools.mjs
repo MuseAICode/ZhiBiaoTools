@@ -16,7 +16,8 @@
 //   render-html-image、render-mermaid-image（8.10d3a）相同，有未成功或未回填的项时为错误结果（isError，与桌面版相同）；
 //   generate-section-images（8.10d3b）与转图的两个工具相同；adjust-word-count（8.10e2）与 check-word-count 相同，名称与说明沿用
 //   桌面版 contentGenerationWordTools.cjs；remove-section-tables（8.10e4）与 adjust-word-count 相同，名称与说明沿用桌面版
-//   contentGenerationTableTools.cjs；
+//   contentGenerationTableTools.cjs；recheck-sections（8.10f2）与 adjust-word-count 相同，名称、说明与参数沿用桌面版
+//   contentGenerationConsistencyTools.cjs；
 // - report-failure 报告成功、request-termination 收到 { terminated: true } 后立即结束 Pi 会话（不再调用任何工具），
 //   入口报告 REPORTED_FAILURE（8.4b 登记）；
 // - request-termination 收到 { terminated: false } 时把 instruction（放宽后的执行要求）作为工具结果交给模型；
@@ -487,6 +488,30 @@ function removeSectionTablesStub({ Type, call }) {
   };
 }
 
+/** 与 src/technicalPlan/contentConsistency.ts 的 RECHECK_SECTIONS_TOOL_DESCRIPTION 相同（桌面版 contentGenerationConsistencyTools.cjs）。 */
+const RECHECK_SECTIONS_DESCRIPTION = '对台账“核对失败的小节”重新执行程序核对；失败原因指向本节 HTML 时可先修正再核对。只处理审计范围内尚无核对结果的小节，成功后问题和事实写入台账并更新台账文件。返回 total、success 和 unresolved（未执行或仍失败的小节及原因）；仍失败时读取原小节文件自行核对，并在 complete-consistency-round 的 manually_checked_section_ids 中列出。';
+
+/** recheck-sections 的桩（桌面版 contentGenerationConsistencyTools.cjs 的名称、说明与参数）：worker 的执行者重新核对并更新台账。 */
+function recheckSectionsStub({ Type, call }) {
+  return {
+    name: 'recheck-sections',
+    label: '重新核对小节',
+    description: RECHECK_SECTIONS_DESCRIPTION,
+    executionMode: 'sequential',
+    parameters: Type.Object(
+      {
+        section_ids: Type.Array(Type.String({ minLength: 1, maxLength: 64 }), { minItems: 1, maxItems: 2000, uniqueItems: true, description: '从台账“核对失败的小节”原样复制的小节 ID。' }),
+      },
+      { additionalProperties: false },
+    ),
+    execute: async (_toolCallId, params, signal, onUpdate) => {
+      const result = await callLongTool(call, 'recheck-sections', params, signal, onUpdate, '正在重新核对小节，完成后自动返回结果');
+      // 与桌面版相同：结果按紧凑的 JSON 交给模型。
+      return { content: [{ type: 'text', text: JSON.stringify(result) }], details: result };
+    },
+  };
+}
+
 const STUBS = Object.freeze({
   'ask-user': askUserStub,
   'report-failure': reportFailureStub,
@@ -501,6 +526,7 @@ const STUBS = Object.freeze({
   'render-mermaid-image': renderImageStub('mermaid'),
   'adjust-word-count': adjustWordCountStub,
   'remove-section-tables': removeSectionTablesStub,
+  'recheck-sections': recheckSectionsStub,
 });
 
 /** 业务工具（worker 一侧的名字）面向模型的工具名。 */

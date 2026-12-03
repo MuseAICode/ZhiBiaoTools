@@ -12,6 +12,7 @@ import { renderHtmlImageTool, renderMermaidImageTool } from '../technicalPlan/co
 import { generateSectionImagesTool } from '../technicalPlan/contentSectionImageGeneration.ts';
 import { adjustWordCountTool } from '../technicalPlan/contentWordAdjustTool.ts';
 import { removeSectionTablesTool } from '../technicalPlan/contentTableCleanupTool.ts';
+import { recheckSectionsTool } from '../technicalPlan/contentConsistencyLedger.ts';
 
 export const AGENT_TOOLS: readonly AgentToolDefinition<any, any>[] = Object.freeze([
   // 8.4b：Agent 报告无法继续，执行者据此结束任务（AGENT_REPORTED_FAILURE）。
@@ -38,6 +39,8 @@ export const AGENT_TOOLS: readonly AgentToolDefinition<any, any>[] = Object.free
   adjustWordCountTool,
   // 8.10e4：去表格阶段的逐表转换（长时工具，由执行者执行）；8.10e5b 起在去表格阶段的提示词中启用。
   removeSectionTablesTool,
+  // 8.10f2：一致性审计中台账核对失败的小节的重新核对（长时工具，由执行者执行）；8.10f4 起在一致性审计阶段的提示词中启用。
+  recheckSectionsTool,
 ]);
 
 export const agentToolRegistry = createAgentToolRegistry(AGENT_TOOLS);
