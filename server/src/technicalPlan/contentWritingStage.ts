@@ -167,7 +167,7 @@ export interface ContentWritingState {
   readonly imageGeneration: GenerateSectionImagesState;
   /** 参与本轮写作的任务（本任务与失败后重试所接续的任务，按加入顺序；8.10d5b，入库时作废它们创建、没有被引用的配图）。 */
   readonly jobIds: readonly string[];
-  /** 正文已入库（之后的阶段接入之前，任务以固定错误结束）。 */
+  /** 正文已入库（之后进入字数校正，8.10e5a）。 */
   readonly saved?: true;
 }
 
@@ -252,21 +252,31 @@ export interface ContentWritingStageInput {
   readonly wordControl: ContentWordControl;
 }
 
-/** 写作阶段（见文件头）。正文入库之后返回；之后的阶段由任务决定。 */
-export async function runContentWritingStage(input: ContentWritingStageInput): Promise<void> {
-  const { context, run, projectId, signature, state, leaves } = input;
-  const { db, tenant } = context;
+/**
+ * 写作阶段与之后各阶段共用的材料（8.10e5a 从 runContentWritingStage 抽出）：服务端按已保存的编排生成（续跑时按同一输入重新生成，与工作区中
+ * 的副本相同）。本轮目标中有不在目录中的 AI 叶子时输入已变化。
+ */
+export async function prepareContentWritingMaterials(input: {
+  readonly context: JobContext<unknown>;
+  readonly projectId: string;
+  readonly state: TechnicalPlanState;
+  readonly leaves: readonly LeafContext[];
+  readonly targetIds: readonly string[];
+  readonly wordControl: ContentWordControl;
+}): Promise<{
+  readonly targets: readonly LeafContext[];
+  readonly files: readonly ContentWritingFile[];
+  readonly materials: ReturnType<typeof contentSectionWritingMaterials>;
+  readonly submissionTargets: readonly ContentSubmissionTarget[];
+}> {
+  const { context, projectId, state, leaves } = input;
   const leafById = new Map(leaves.map((leaf) => [leaf.item.id, leaf]));
-  const targetIds = input.writing?.targetIds ?? input.targetIds;
-  const targets = targetIds.map((id) => {
+  const targets = input.targetIds.map((id) => {
     const leaf = leafById.get(id);
     if (!leaf) throw new JobError('TECHNICAL_PLAN_INPUT_CHANGED', '招标文件、解析结果、原方案、目录、生成配置或全局事实已变化，本次结果已丢弃，请重新开始');
     return leaf;
   });
-
-  // 材料：服务端按已保存的编排生成（续跑时按同一输入重新生成，与工作区中的副本相同）。
-  const sources = await readForJob(() => readContentWritingSources(db, tenant, projectId, context.objectStore));
-  const options = state.contentGenerationOptions;
+  const sources = await readForJob(() => readContentWritingSources(context.db, context.tenant, projectId, context.objectStore));
   const files = buildContentWritingFiles({
     outline: state.outlineData!.outline,
     targets,
@@ -277,22 +287,34 @@ export async function runContentWritingStage(input: ContentWritingStageInput): P
     globalFacts: state.globalFacts,
     globalFactsMode: state.globalFactsMode,
     wordControl: input.wordControl,
-    generationOptions: options,
+    generationOptions: state.contentGenerationOptions,
     requirement: '',
     template: sources.template,
     documentIds: state.referenceKnowledgeDocumentIds,
     knowledgeDocuments: sources.knowledgeDocuments,
   });
   const materials = contentSectionWritingMaterials(files);
-  const submissionTargets: readonly ContentSubmissionTarget[] = materials.decisions.targets;
+  return { targets, files, materials, submissionTargets: materials.decisions.targets };
+}
 
-  const writeInputs = () =>
-    run.baseline.write(
-      run.sandbox,
-      CONTENT_WRITING_INPUT_GROUP,
-      files.map((file) => ({ path: file.path, data: Buffer.from(file.content, 'utf8') })),
-      { replace: true, signal: context.signal },
-    );
+/** 写作材料放入工作区并登记为受保护文件（整组替换）。 */
+export function writeContentWritingInputs(run: AgentRun, files: readonly ContentWritingFile[], signal: AbortSignal): Promise<void> {
+  return run.baseline.write(
+    run.sandbox,
+    CONTENT_WRITING_INPUT_GROUP,
+    files.map((file) => ({ path: file.path, data: Buffer.from(file.content, 'utf8') })),
+    { replace: true, signal },
+  );
+}
+
+/** 写作阶段（见文件头）。正文入库之后返回入库时的写作状态（saved）；之后的阶段由任务决定。 */
+export async function runContentWritingStage(input: ContentWritingStageInput): Promise<ContentWritingState> {
+  const { context, run, projectId, signature, state, leaves } = input;
+  const { db, tenant } = context;
+  const targetIds = input.writing?.targetIds ?? input.targetIds;
+  const { targets, files, materials, submissionTargets } = await prepareContentWritingMaterials({ context, projectId, state, leaves, targetIds, wordControl: input.wordControl });
+  const options = state.contentGenerationOptions;
+  const writeInputs = () => writeContentWritingInputs(run, files, context.signal);
 
   let writing = input.writing;
   if (!writing) {
@@ -457,11 +479,13 @@ export async function runContentWritingStage(input: ContentWritingStageInput): P
   const totalWords = stage.value.sections.reduce((sum, section) => sum + section.words, 0);
   await context.log(`正文写作完成，${bodies.length} 个小节的正文已保存，共 ${totalWords} 字。`);
   if (written.supersededImages > 0) await context.log(`本次生成、未被正文引用的 ${written.supersededImages} 张配图已作废。`);
-  await run.checkpoint({ ...input.taskState, writing: { ...finished, saved: true } }, 85);
+  const result: ContentWritingState = { ...finished, saved: true };
+  await run.checkpoint({ ...input.taskState, writing: result }, 85);
+  return result;
 }
 
 /** 读取结果清单与各目标小节并检查（提交校验；保护开始后比对图片块；引用的图片须有对应的产物）。 */
-async function inspectWriting(
+export async function inspectWriting(
   run: Pick<AgentRun, 'readFiles'>,
   targets: readonly ContentSubmissionTarget[],
   protection: Pick<ContentImageProtection, 'recorded'>,
@@ -483,7 +507,7 @@ async function inspectWriting(
 }
 
 /** 图片保护记录写进工作区并登记为受保护文件（整组替换）。 */
-async function writeImageRecord(run: AgentRun, content: Buffer, signal: AbortSignal): Promise<void> {
+export async function writeImageRecord(run: AgentRun, content: Buffer, signal: AbortSignal): Promise<void> {
   await run.baseline.write(run.sandbox, CONTENT_IMAGE_RECORD_GROUP, [{ path: CONTENT_IMAGE_RECORD_FILE, data: content }], { replace: true, signal });
 }
 
@@ -491,7 +515,7 @@ async function writeImageRecord(run: AgentRun, content: Buffer, signal: AbortSig
  * 续跑时的图片保护记录：未进入保护时为 null（记录的登记与保护状态随同一个检查点保存，未进入时没有登记）；已进入时取登记的原件，原件
  * 不可用（续跑前被 Agent 改动）时按各目标小节当前的文件补建并重新登记（不存在或过大的小节略去；补建的记录超过上限时只保存在内存中）。
  */
-async function loadImageRecords(
+export async function loadImageRecords(
   run: AgentRun,
   active: boolean,
   targets: readonly ContentSubmissionTarget[],
@@ -556,7 +580,7 @@ function fileContent(files: readonly ContentWritingFile[], path: string): string
 }
 
 /** 任务开始后读取材料失败（项目被删除等）时按任务失败处理（与 jobs.ts 的 readForJob 相同）。 */
-async function readForJob<T>(read: () => Promise<T>): Promise<T> {
+export async function readForJob<T>(read: () => Promise<T>): Promise<T> {
   try {
     return await read();
   } catch (error) {

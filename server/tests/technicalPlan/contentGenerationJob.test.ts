@@ -378,6 +378,8 @@ interface FakeRun {
   removed: string[][];
   /** 工作区（readFiles 读取；baseline.write、writeFiles 写入）。 */
   workspace: Map<string, string>;
+  /** 字数校正阶段中 adjust-word-count 的结果（8.10e5a）。 */
+  toolResults: unknown[];
 }
 
 /** 编排用例的写作阶段：到写作阶段即停下（写作阶段本身见“正文写作阶段”一组）。 */
@@ -400,6 +402,8 @@ function fakeAgent(
     writingFiles?: Record<string, string>;
     /** 续跑时仍可用的受保护文件的原件（baseline.original）。 */
     originals?: Record<string, string>;
+    /** 字数校正阶段每条提示词是否调用 adjust-word-count（依次取，用完后为调用；8.10e5a）。 */
+    wordAdjustCalls?: boolean[];
   } = {},
 ): { agent: JobAgent; record: FakeRun } {
   const workspace = new Map(Object.entries(options.files ?? {}));
@@ -415,7 +419,9 @@ function fakeAgent(
     files: [],
     removed: [],
     workspace,
+    toolResults: [],
   };
+  const wordAdjustCalls = [...(options.wordAdjustCalls ?? [])];
   const resumed = options.resumed ?? false;
   const originals = new Map(Object.entries(options.originals ?? {}).map(([path, content]) => [path, Buffer.from(content, 'utf8')]));
   const run = {
@@ -466,6 +472,9 @@ function fakeAgent(
       run.stage = stage.stage;
       if (stage.stage === 'generating' && (options.writing ?? 'stop') === 'stop') throw new JobError(WRITING_REACHED.code, 'writing reached');
       if (stage.stage === 'generating') for (const [path, content] of Object.entries(options.writingFiles ?? {})) workspace.set(path, content);
+      if (stage.stage === 'word-adjusting' && (wordAdjustCalls.shift() ?? true)) {
+        record.toolResults.push(await stage.longTools!['adjust-word-count']!({ requestId: `req-${record.stages.length}`, args: {}, signal: new AbortController().signal }));
+      }
       record.checkpoints.after = stage.checkpointAfterPrompt?.() ?? null;
       const report = await stage.validate({ attempt: 1, restored: [] });
       record.reports.push(report as FakeRun['reports'][number]);
@@ -845,7 +854,7 @@ describe('正文生成：续跑、会话与输入变化', () => {
     expect(second.record.checkpoints.explicit).toEqual([]);
   });
 
-  it('编排已保存后续跑：不再编排，直接进入写作阶段；正文已保存后不打开沙箱、以固定错误结束；checkpoint 形状不对时失败', async () => {
+  it('编排已保存后续跑：不再编排，直接进入写作阶段；字数校正结束后不打开沙箱、以固定错误结束；checkpoint 形状不对时失败', async () => {
     const { agent, record } = fakeAgent({ resumed: true });
     const server = await runServer(agent, { checkpoint: { agent: {}, task: { signature: 'sig-1', planningTargetIds: [], planned: true, targetIds: [LEAF(2)] } } });
     expect(server.error).toMatchObject(WRITING_REACHED);
@@ -856,7 +865,9 @@ describe('正文生成：续跑、会话与输入变化', () => {
     expect(decisions.targets.map((target: { id: string }) => target.id)).toEqual([LEAF(2)]);
     const writing = { targetIds: [LEAF(2)], planningHandoff: false, localRegeneration: false, generate: { attempts: {}, warmups: 0 }, protection: { active: false }, saved: true };
     const done = fakeAgent({ resumed: true });
-    const finished = await runServer(done.agent, { checkpoint: { agent: {}, task: { signature: 'sig-1', planningTargetIds: [], planned: true, targetIds: [LEAF(2)], writing } } });
+    const finished = await runServer(done.agent, {
+      checkpoint: { agent: {}, task: { signature: 'sig-1', planningTargetIds: [], planned: true, targetIds: [LEAF(2)], writing, wordAdjust: { tool: null, saved: true } } },
+    });
     expect(finished.error).toMatchObject(STAGE_UNAVAILABLE);
     expect(done.record.opened).toEqual([]);
     for (const task of [
@@ -873,6 +884,12 @@ describe('正文生成：续跑、会话与输入变化', () => {
       { signature: 'sig-1', writing: { ...writing, jobIds: 'job-1' } },
       { signature: 'sig-1', writing: { ...writing, jobIds: [''] } },
       { signature: 'sig-1', writing: { ...writing, jobIds: Array.from({ length: writingStage.CONTENT_WRITING_JOBS_MAX + 1 }, (_, index) => `job-${index}`) } },
+      // 8.10e5a：字数校正的状态（只能在正文入库之后；跳过时随即结束；进入时须有字数校正状态）。
+      { signature: 'sig-1', writing: { ...writing, saved: undefined }, wordAdjust: { tool: null, saved: true } },
+      { signature: 'sig-1', writing, wordAdjust: { tool: null } },
+      { signature: 'sig-1', writing, wordAdjust: { tool: { adjust: null, attempts: {}, warmups: 0 } } },
+      { signature: 'sig-1', writing, wordAdjust: { tool: null, saved: true, extra: 1 } },
+      { signature: 'sig-1', writing, wordAdjust: 'skipped' },
     ]) {
       const broken = await runServer(fakeAgent().agent, { checkpoint: { task } });
       expect(broken.error).toMatchObject({ code: 'TECHNICAL_PLAN_FAILED' });
@@ -1100,7 +1117,7 @@ describe('正文写作阶段（8.10c3c1）', () => {
     expect(writingStageOf(second.record).htmlImageOptimization).toBe(true);
   });
 
-  it('提交通过：以提交校验读到的内容逐节入库（带签名），运行进度写入各节字数，正文保存后以固定错误结束', async () => {
+  it('提交通过：以提交校验读到的内容逐节入库（带签名），运行进度写入各节字数；未开启字数修复时跳过字数校正，以固定错误结束', async () => {
     // warning 级的清洗（链接、样式）不拦截，入库时由 Store 去掉。
     const linked = '<!-- app:block -->\n<p id="s_p001" style="color:red">说明<a href="https://example.com">施工组织</a>安排。</p>';
     const files = writtenFiles(AI_LEAVES, { [contentSectionFile(LEAF(3))]: linked });
@@ -1116,13 +1133,17 @@ describe('正文写作阶段（8.10c3c1）', () => {
     expect(saved.input.runtime.section_words).toEqual(Object.fromEntries(words.map((section) => [section.section_id, section.words])));
     expect(saved.input.runtime).toMatchObject({ phase: 'generating', completed_stages: ['planning'] });
     const total = words.reduce((sum, section) => sum + section.words, 0);
-    expect(server.logs.at(-1)).toBe(`正文写作完成，6 个小节的正文已保存，共 ${total} 字。`);
-    expect(record.checkpoints.explicit.at(-1)).toMatchObject({ task: { writing: { saved: true } }, progress: 85 });
+    expect(server.logs.at(-2)).toBe(`正文写作完成，6 个小节的正文已保存，共 ${total} 字。`);
+    // 8.10e5a：未开启字数修复，不进入字数校正（日志与桌面版相同），本阶段随即结束；不再打开字数校正阶段、不再入库。
+    expect(server.logs.at(-1)).toMatch(new RegExp(`^首次正文生成：本轮目标 \\d+ 字，实际 ${total} 字；未开启字数修复，进入一致性审计。$`));
+    expect(record.checkpoints.explicit.at(-2)).toMatchObject({ task: { writing: { saved: true } }, progress: 85 });
+    expect(record.checkpoints.explicit.at(-1)).toMatchObject({ task: { writing: { saved: true }, wordAdjust: { tool: null, saved: true } }, progress: 86 });
+    expect(record.stages.map((stage) => stage.stage)).toEqual(['content-planning', 'generating']);
     // 8.10d5b：作废的范围是本任务记下的配图产物（这里没有）与参与写作的任务创建的图片；作废了配图时写一条日志。
     expect(saved.input.images).toEqual({ artifactIds: [], jobIds: ['job-1'] });
     fake.supersededImages = 2;
     const again = await runServer(fakeAgent({ output: planningOutput(AI_LEAVES), writing: 'validate', writingFiles: files }).agent);
-    expect(again.logs.slice(-2)).toEqual([`正文写作完成，6 个小节的正文已保存，共 ${total} 字。`, '本次生成、未被正文引用的 2 张配图已作废。']);
+    expect(again.logs.slice(-3, -1)).toEqual([`正文写作完成，6 个小节的正文已保存，共 ${total} 字。`, '本次生成、未被正文引用的 2 张配图已作废。']);
   });
 
   it('配图产物（8.10d5b）：正文引用的工作区图片不是配图工具写入的为阻塞问题（不交给修复子任务）；对应关系中有的不报', async () => {
@@ -1477,7 +1498,7 @@ describe('正文写作中失败后重试（8.10c3c2）', () => {
     expect(fake.writingSaved).toHaveLength(1);
     expect(fake.writingSaved[0]!.input.bodies.map((body: { nodeId: string }) => body.nodeId)).toEqual(AI_LEAVES);
     expect(fake.writingSaved[0]!.input.images).toEqual({ artifactIds: ['00000000-0000-4000-8000-00000000a001'], jobIds: [FAILED, 'job-1'] });
-    expect(record.checkpoints.explicit.at(-1)).toMatchObject({ task: { planned: true, targetIds: AI_LEAVES, writing: { saved: true } }, progress: 85 });
+    expect(record.checkpoints.explicit.at(-2)).toMatchObject({ task: { planned: true, targetIds: AI_LEAVES, writing: { saved: true } }, progress: 85 });
     expect(record.workspace.get('任务/正文生成.json')).toBe('{}');
   });
 
@@ -1494,8 +1515,12 @@ describe('正文写作中失败后重试（8.10c3c2）', () => {
     expect((record.checkpoints.explicit[0]!.task as any).writing).toMatchObject({ targetIds: AI_LEAVES, planningHandoff: true, localRegeneration: false });
   });
 
-  it('不能续接：正文已入库、没有本轮目标时失败，不打开沙箱', async () => {
-    for (const task of [failedTask({ writing: { ...writing, saved: true } }), failedTask({ targetIds: [] }), failedTask({ targetIds: undefined })]) {
+  it('不能续接：字数校正已结束（8.10e5a）、没有本轮目标时失败，不打开沙箱', async () => {
+    for (const task of [
+      failedTask({ writing: { ...writing, saved: true }, wordAdjust: { tool: null, saved: true } }),
+      failedTask({ targetIds: [] }),
+      failedTask({ targetIds: undefined }),
+    ]) {
       fake.retry = retrySource(task);
       const { agent, record } = fakeAgent();
       const server = await runServer(agent, { retryOf: FAILED });
@@ -1513,5 +1538,208 @@ describe('正文写作中失败后重试（8.10c3c2）', () => {
     const run = { readFiles: async (paths: readonly string[]) => new Map(paths.flatMap((path) => (files.has(path) ? [[path, files.get(path)!] as const] : []))) };
     expect(await writingStage.countWrittenSections(run as never, AI_LEAVES)).toBe(2);
     expect(await writingStage.countWrittenSections(run as never, [])).toBe(0);
+  });
+});
+
+const wordModule = await import('../../src/technicalPlan/contentWordAdjust.ts');
+const wordStage = await import('../../src/technicalPlan/contentWordAdjustStage.ts');
+const { countHtmlWords } = await import('../../src/technicalPlan/readableWords.ts');
+
+describe('字数校正阶段（8.10e5a）', () => {
+  const { contentSectionFile } = writingModule;
+  // 桌面版的阶段工具（顶层任务的 report-failure 即 request-termination）。
+  const desktopWordTools = loadDesktop('../../../client/electron/services/contentGenerationWordTools.cjs') as { WORD_ADJUST_TOOLS: string[] };
+  const plan = { writing_focus: '重点', target_words: 6000, image_suitability_score: 1, knowledge: { item_ids: [] }, table: { needed: false, purpose: '' } };
+  const plans = Object.fromEntries(AI_LEAVES.map((id) => [id, { plan_version: 6, plan, table_requirement: 'light' }]));
+  const runtime = { generation_started: true, phase: 'generating', completed_stages: ['planning'], section_words: {}, pending_item_ids: [] };
+  // 各节 600 字，全文 3600 字，低于 30000 字的下限：分配到全部 6 节扩写。
+  const sectionHtml = (n: number) => `<!-- app:block -->\n<p id="s_p001">第${n}节${'施工组织安排与责任分工落实'.repeat(50)}</p>`;
+  const manifest = JSON.stringify({ sections: AI_LEAVES.map((id) => ({ section_id: id, file: contentSectionFile(id), words: 10 })) });
+  const files = { ...Object.fromEntries(AI_LEAVES.map((id, index) => [contentSectionFile(id), sectionHtml(index + 1)])), '正文生成结果.json': manifest };
+  const writing = {
+    targetIds: AI_LEAVES,
+    planningHandoff: true,
+    localRegeneration: false,
+    generate: { attempts: {}, warmups: 0 },
+    protection: { active: false },
+    images: { assets: {} },
+    imageGeneration: { attempts: {} },
+    jobIds: ['job-1'],
+    saved: true,
+  };
+  const task = (overrides: Record<string, unknown> = {}) => ({ signature: 'sig-1', planningTargetIds: [], planned: true, targetIds: AI_LEAVES, writing, ...overrides });
+  /** 改写结果一律不可用（各节失败、保留原文），用于走完整个阶段；改写本身见 tests/technicalPlan/contentWordAdjustTool.test.ts。 */
+  const unusable = () => {
+    const calls: string[] = [];
+    const ai = {
+      async chat(request: { stepKey: string }) {
+        calls.push(request.stepKey);
+        return { requestId: 'r', content: '无法改写', reasoningContent: '', toolCalls: [], finishReason: 'stop', aborted: false, reused: false, usage: {}, billing: { status: 'billed', amount: 0n } };
+      },
+    };
+    return { ai, calls };
+  };
+  const stagesOf = (record: FakeRun) => record.stages.filter((stage) => stage.stage === 'word-adjusting');
+
+  beforeEach(() => {
+    fake.state = baseState({ contentGenerationPlans: plans, contentGenerationRuntime: runtime, contentGenerationOptions: { ...OPTIONS, wordCountRepair: true } });
+  });
+
+  it('进入：按“字数修复”分配，写进入日志，进入图片保护并保存状态；阶段的提示词、工具与桌面版相同，adjust-word-count 由执行者执行；完成后写完成日志、整体重新入库', async () => {
+    const { ai, calls } = unusable();
+    const { agent, record } = fakeAgent({ resumed: true, files });
+    const server = await runServer(agent, { checkpoint: { agent: {}, task: task() }, ai });
+    expect(server.error).toMatchObject(STAGE_UNAVAILABLE);
+    expect(server.error).toMatchObject({ message: '正文已保存；一致性审计等后续阶段尚未开放，暂时无法继续生成正文' });
+    // 不再写作。
+    expect(record.stages.map((stage) => stage.stage)).toEqual(['word-adjusting']);
+    // 进入：分配与日志（与桌面版写作阶段结束时的消息相同，wordAdjustEntryLog 的对照见 8.10e1）；续跑时材料原件可用，不重新放入。
+    expect(record.written.filter((item) => item.group === 'content-writing-inputs')).toEqual([]);
+    const total = AI_LEAVES.reduce((sum, _id, index) => sum + countHtmlWords(sectionHtml(index + 1)), 0);
+    expect(server.logs[0]).toBe(`首次正文生成：本轮目标 36000 字，实际 ${total} 字；进入字数校正，按字数要求改写 6 个小节。`);
+    // 进入图片保护（没有图片：记录为空，不登记）；状态随检查点保存。
+    const entered = record.checkpoints.explicit[0]!;
+    expect(entered.progress).toBe(86);
+    expect((entered.task as any).writing.protection).toEqual({ active: true });
+    const adjust = (entered.task as any).wordAdjust.tool;
+    expect(adjust).toMatchObject({ attempts: {}, warmups: 0, adjust: { status: 'running', round: 1, direction: 'expand', planned_count: 6 } });
+    // 阶段：与桌面版 word-adjusting 相同。
+    const stage = stagesOf(record)[0]!;
+    expect(stage.stageIndex).toBe(2);
+    expect(stage.prompt).toBe(wordModule.buildWordAdjustPrompt(adjust.adjust));
+    expect(stage.tools).toEqual(desktopWordTools.WORD_ADJUST_TOOLS.map((tool) => (tool === 'report-failure' ? 'request-termination' : tool)));
+    expect(stage.tools).toEqual(wordStage.CONTENT_WORD_ADJUST_TOOLS);
+    expect(Object.keys(stage.longTools!)).toEqual(['adjust-word-count']);
+    expect(stage.outputFile).toBe('正文生成结果.json');
+    expect(stage.maxExecutionRetries).toBe(1);
+    expect(await stage.retryPrompt!({ reason: 'x', attempt: 1, maxRetries: 1 })).toBe('继续之前的任务');
+    // 工具执行：多于一节时预热，每节同一对话两次请求；结果不可用时各节失败、保留原文，第 2 轮不再分配失败的小节，随即完成。
+    expect(calls.filter((key) => key.startsWith('content-word-adjust-prefix:'))).toEqual(['content-word-adjust-prefix:1']);
+    expect(calls.filter((key) => key.startsWith('content-word-adjust:'))).toHaveLength(6 * 2);
+    expect(record.toolResults).toHaveLength(1);
+    expect(record.toolResults[0]).toMatchObject({ rewritten: 0, in_range: false });
+    // 提示词之后的检查点带上工具的状态（续跑时据此重算步骤键）。
+    expect((record.checkpoints.after as any).wordAdjust.tool.adjust.status).toBe('completed');
+    expect((record.checkpoints.after as any).wordAdjust.tool.attempts[LEAF(1)]).toBe(1);
+    // 完成：完成日志，整体重新入库（提交校验读到的内容），运行进度写入字数。
+    const final = (record.checkpoints.after as any).wordAdjust.tool.adjust;
+    expect(server.logs).toContain(wordModule.wordAdjustCompletedLog(final));
+    expect(fake.writingSaved).toHaveLength(1);
+    const saved = fake.writingSaved[0]!;
+    expect(saved.signature).toBe('sig-1');
+    expect(saved.input.bodies).toEqual(AI_LEAVES.map((id, index) => ({ nodeId: id, html: sectionHtml(index + 1) })));
+    expect(saved.input.images).toEqual({ artifactIds: [], jobIds: ['job-1'] });
+    expect(Object.keys(saved.input.runtime.section_words)).toEqual(AI_LEAVES);
+    expect(saved.input.runtime.phase).toBe('generating');
+    expect(server.logs.at(-1)).toMatch(/^字数校正后的正文已保存，6 个小节，共 \d+ 字。$/);
+    expect(record.checkpoints.explicit.at(-1)).toMatchObject({ task: { writing: { saved: true }, wordAdjust: { tool: { adjust: { status: 'completed' } }, saved: true } }, progress: 88 });
+  });
+
+  it('Agent 没有调用工具就结束：重发阶段提示词（与桌面版 continueTask 相同），调用后完成', async () => {
+    const { ai } = unusable();
+    const { agent, record } = fakeAgent({ resumed: true, files, wordAdjustCalls: [false, false, true] });
+    const server = await runServer(agent, { checkpoint: { agent: {}, task: task() }, ai });
+    expect(server.error).toMatchObject(STAGE_UNAVAILABLE);
+    const stages = stagesOf(record);
+    expect(stages).toHaveLength(3);
+    expect(stages[1]!.prompt).toBe(stages[0]!.prompt);
+    expect(stages[2]!.prompt).toBe(stages[0]!.prompt);
+    expect(fake.writingSaved).toHaveLength(1);
+  });
+
+  it('续跑（要求已发出）：只发“继续之前的任务”，不再分配、不写进入日志，工具状态沿用 checkpoint（已完成时不再调用模型）', async () => {
+    const first = await (async () => {
+      const { ai } = unusable();
+      const { agent, record } = fakeAgent({ resumed: true, files });
+      await runServer(agent, { checkpoint: { agent: {}, task: task() }, ai });
+      return record;
+    })();
+    const completedTool = (first.checkpoints.after as any).wordAdjust.tool;
+    fake.writingSaved = [];
+    const { ai, calls } = unusable();
+    const { agent, record } = fakeAgent({ resumed: true, files, promptedStage: 'word-adjusting' });
+    const server = await runServer(agent, { checkpoint: { agent: {}, task: task({ writing: { ...writing, protection: { active: true } }, wordAdjust: { tool: completedTool } }) }, ai });
+    expect(server.error).toMatchObject(STAGE_UNAVAILABLE);
+    expect(stagesOf(record)[0]!.prompt).toBe('继续之前的任务');
+    expect(server.logs.some((line) => line.startsWith('首次正文生成'))).toBe(false);
+    expect(calls).toEqual([]);
+    expect(record.toolResults[0]).toEqual(wordModule.wordAdjustResult(completedTool.adjust));
+    expect(fake.writingSaved).toHaveLength(1);
+  });
+
+  it('不需要调整：字数已在范围内或没有可调整的小节时不进入（日志与桌面版相同），本阶段随即结束；未开启字数修复时不读取各节分配', async () => {
+    fake.state = baseState({
+      contentGenerationPlans: plans,
+      contentGenerationRuntime: runtime,
+      contentGenerationOptions: { ...OPTIONS, wordCountRepair: true },
+      outlineWordControlSnapshot: { minimumWords: 0, maximumWords: 0, sectionWords: 0 },
+    });
+    const { agent, record } = fakeAgent({ resumed: true, files });
+    const server = await runServer(agent, { checkpoint: { agent: {}, task: task() } });
+    expect(server.error).toMatchObject(STAGE_UNAVAILABLE);
+    expect(server.logs.at(-1)).toMatch(/^首次正文生成：本轮目标 36000 字，实际 \d+ 字；进入一致性审计。$/);
+    expect(stagesOf(record)).toEqual([]);
+    expect(fake.writingSaved).toEqual([]);
+    expect(record.checkpoints.explicit).toEqual([{ task: task({ wordAdjust: { tool: null, saved: true } }), progress: 86 }]);
+    // 各节都不足 100 字：没有可调整的小节。
+    const short = Object.fromEntries(AI_LEAVES.map((id) => [contentSectionFile(id), '<p id="s_p001">短</p>']));
+    fake.state = baseState({ contentGenerationPlans: plans, contentGenerationRuntime: runtime, contentGenerationOptions: { ...OPTIONS, wordCountRepair: true } });
+    const none = await runServer(fakeAgent({ resumed: true, files: { ...files, ...short } }).agent, { checkpoint: { agent: {}, task: task() } });
+    expect(none.logs.at(-1)).toBe('首次正文生成：本轮目标 36000 字，实际 6 字；没有可调整的小节，保留字数偏差，进入一致性审计。');
+  });
+
+  it('进入图片保护时记录过大（之前没有进入保护）：按任务失败结束，不打开阶段、不入库', async () => {
+    const figure = `<figure id="s_f001"><img src="图片/a.png" alt="${'图'.repeat(400_000)}" /></figure>`;
+    const large = Object.fromEntries(AI_LEAVES.map((id, index) => [contentSectionFile(id), `${sectionHtml(index + 1)}\n<!-- app:block -->\n${figure}`]));
+    const { agent, record } = fakeAgent({ resumed: true, files: { ...files, ...large } });
+    const server = await runServer(agent, { checkpoint: { agent: {}, task: task() }, ai: unusable().ai });
+    expect(server.error).toMatchObject({ code: 'TECHNICAL_PLAN_CONTENT_INVALID', message: imageProtectionModule.CONTENT_IMAGE_RECORD_TOO_LARGE_MESSAGE });
+    expect(stagesOf(record)).toEqual([]);
+    expect(fake.writingSaved).toEqual([]);
+  });
+
+  it('入库时签名不符失败；模型未选择时暂停', async () => {
+    const { ai } = unusable();
+    fake.writingSignature = 'other';
+    const changed = await runServer(fakeAgent({ resumed: true, files }).agent, { checkpoint: { agent: {}, task: task() }, ai });
+    expect(changed.error).toMatchObject({ code: 'TECHNICAL_PLAN_INPUT_CHANGED' });
+    fake.writingSignature = null;
+    const { JobModelUnavailableError } = await import('../../src/jobs/definitions.ts');
+    fake.model = new JobError('AI_MODEL_NOT_CONFIGURED', '尚未选择文本模型，请先在设置中选择模型');
+    const paused = await runServer(fakeAgent({ resumed: true, files }).agent, { checkpoint: { agent: {}, task: task() }, ai });
+    expect(paused.error).toBeInstanceOf(JobModelUnavailableError);
+    expect(fake.writingSaved).toEqual([]);
+  });
+
+  describe('字数校正中失败后重试（与桌面版 continuingBody 相同）', () => {
+    const FAILED = '00000000-0000-4000-8000-0000000000f1';
+    const SOURCE = { version: 1, session: 's.jsonl', stage: 'word-adjusting', stageIndex: 2, promptedStage: 'word-adjusting', snapshot: 'snap-1' };
+
+    it('接着失败任务的会话（保留阶段）：不再写作，沿用字数校正的状态，只发“继续之前的任务”；开始日志与写作中失败相同；完成后入库', async () => {
+      const first = fakeAgent({ resumed: true, files });
+      await runServer(first.agent, { checkpoint: { agent: {}, task: task() }, ai: unusable().ai });
+      const entered = first.record.checkpoints.explicit[0]!.task as Record<string, unknown>;
+      fake.writingSaved = [];
+      fake.retry = { jobId: FAILED, regenerate: false, state: structuredClone(SOURCE), task: entered };
+      const { ai } = unusable();
+      const { agent, record } = fakeAgent({ stage: 'word-adjusting', promptedStage: 'word-adjusting', files });
+      const server = await runServer(agent, { retryOf: FAILED, ai });
+      expect(server.error).toMatchObject(STAGE_UNAVAILABLE);
+      expect(record.opened).toEqual([{ continueFrom: SOURCE, retainStages: true }]);
+      expect(record.stages.map((stage) => stage.stage)).toEqual(['word-adjusting']);
+      expect(record.stages[0]!.prompt).toBe('继续之前的任务');
+      expect(server.logs.slice(0, 2)).toEqual(['继续正文任务，共 6 个小节。', '已有正文 6 节保留，不重新生成；本次补齐 0 节。']);
+      expect(server.logs.some((line) => line.startsWith('首次正文生成'))).toBe(false);
+      expect(fake.writingSaved).toHaveLength(1);
+    });
+
+    it('正文已入库、字数校正状态还没有保存（进入时失败）：重试时进入字数校正', async () => {
+      fake.retry = { jobId: FAILED, regenerate: false, state: structuredClone({ ...SOURCE, stage: 'generating', stageIndex: 1, promptedStage: 'generating' }), task: task() };
+      const { agent, record } = fakeAgent({ stage: 'generating', promptedStage: 'generating', files });
+      const server = await runServer(agent, { retryOf: FAILED, ai: unusable().ai });
+      expect(server.error).toMatchObject(STAGE_UNAVAILABLE);
+      expect(record.stages.map((stage) => stage.stage)).toEqual(['word-adjusting']);
+      expect(record.stages[0]!.prompt).toContain('现在执行字数校正');
+    });
   });
 });

@@ -249,6 +249,8 @@ interface AgentOptions {
   snapshot?: string | (() => Promise<string>);
   /** 工作区（失败后重试时传入失败任务的工作区，相当于放入它的快照）。 */
   workspace?: Map<string, string>;
+  /** 写作阶段写出的正文（省略时为 sectionHtml；8.10e5a 的字数校正用较长的正文）。 */
+  sections?: (n: number) => string;
 }
 
 /** 写作阶段写出的一节正文（第 n 节）。 */
@@ -285,6 +287,8 @@ function scriptedAgent(output: string, save: (checkpoint: Record<string, unknown
         }
       },
       release: (_group: string, paths: readonly string[]) => [...paths],
+      // 受保护文件的原件：本次执行放入的（失败后重试时没有，按当前文件补建，8.10e5a 的图片保护记录）。
+      original: (path: string) => (record.files.has(path) ? Buffer.from(record.files.get(path)!, 'utf8') : null),
     },
     async readFiles(paths: readonly string[], readOptions?: { maxFileBytes?: number }) {
       const result = new Map<string, { size: number; data: Buffer | null }>();
@@ -305,7 +309,7 @@ function scriptedAgent(output: string, save: (checkpoint: Record<string, unknown
       run.stage = stage.stage;
       if (stage.stage === 'generating') {
         const targets = (JSON.parse(workspace.get('正文编排决策.json')!) as { targets: { id: string; file: string }[] }).targets;
-        targets.forEach((target, index) => workspace.set(target.file, sectionHtml(index + 1)));
+        targets.forEach((target, index) => workspace.set(target.file, (options.sections ?? sectionHtml)(index + 1)));
         workspace.set('正文生成结果.json', JSON.stringify({ sections: targets.map((target) => ({ section_id: target.id, file: target.file, words: 10 })) }));
       }
       if (stage.checkpointAfterPrompt) await save({ agent: agentState, task: stage.checkpointAfterPrompt() });
@@ -1026,9 +1030,9 @@ describe('失败后重试（8.10b2）', () => {
     for (const [index, id] of LEAVES.entries()) {
       expect((await getSectionBody(appDb, owner.context, projectId, id))!.html).toBe(`<!-- app:block -->\n<p id="s_p001">第 ${index + 1} 节说明施工组织安排。</p>`);
     }
-    // 正文已入库：不再可以重试（之后的阶段随 8.10e 起接入）。
+    // 正文已入库、未开启字数修复时字数校正随即结束：不再可以重试（之后的阶段随 8.10e5b 起接入）。
     expect(state.contentGenerationRetryable).toBe(false);
-    expect((await jobRow(retryId)).checkpoint.task).toMatchObject({ writing: { saved: true } });
+    expect((await jobRow(retryId)).checkpoint.task).toMatchObject({ writing: { saved: true }, wordAdjust: { tool: null, saved: true } });
 
     // 写作阶段失败后模板内容被修改：输入已变化，不能重试。
     const changed = await fixture(owner);
@@ -1040,6 +1044,40 @@ describe('失败后重试（8.10b2）', () => {
     expect((await loadTechnicalPlan(appDb, owner.context, changed)).contentGenerationRetryable).toBe(true);
     await updateTemplate(appDb, owner.context, own.id, { ...own.config, body: { fontSize: 99 } });
     expect((await loadTechnicalPlan(appDb, owner.context, changed)).contentGenerationRetryable).toBe(false);
+  });
+
+  it('字数校正中失败后可以重试（8.10e5a）：正文已入库、字数校正还没有结束；重试不再写作，接着失败任务的会话与字数校正的状态', async () => {
+    const owner = await newOrg();
+    const projectId = await fixture(owner);
+    await saveContentGenerationOptions(appDb, owner.context, projectId, { wordCountRepair: true });
+    const snapshot = await insertSnapshot(owner, projectId);
+    // 各节 360 字，全文低于 3000 字的下限：进入字数校正。
+    const sections = (n: number) => `<!-- app:block -->\n<p id="s_p001">第 ${n} 节${'施工组织安排与责任分工落实'.repeat(30)}</p>`;
+    const failedId = (await call(owner, 'POST', planUrl(projectId, '/content-generation'))).json().job.id as string;
+    const failed = await execute(owner, projectId, failedId, planningOutput(LEAVES), { fail: 'word-adjusting', snapshot, sections });
+    expect(failed.status).toBe('failed');
+    expect(failed.logs.find((line) => line.startsWith('首次正文生成'))).toMatch(/^首次正文生成：本轮目标 \d+ 字，实际 \d+ 字；进入字数校正，按字数要求改写 3 个小节。$/);
+    expect(failed.record.prompts.at(-1)).toContain('现在执行字数校正');
+    const failedTask = (await jobRow(failedId)).checkpoint.task;
+    expect(failedTask).toMatchObject({ writing: { saved: true, protection: { active: true } }, wordAdjust: { tool: { adjust: { status: 'running' } } } });
+    // 写作入库的正文（字数校正前的）。
+    expect((await getSectionBody(appDb, owner.context, projectId, LEAVES[0]!))!.html).toBe(sections(1));
+    expect((await loadTechnicalPlan(appDb, owner.context, projectId)).contentGenerationRetryable).toBe(true);
+
+    const retried = await call(owner, 'POST', planUrl(projectId, '/content-generation/retry'));
+    expect(retried.statusCode, retried.body).toBe(202);
+    const retryId = retried.json().job.id as string;
+    const { error, record, logs } = await execute(owner, projectId, retryId, planningOutput(LEAVES), { fail: 'word-adjusting', snapshot, workspace: failed.record.workspace });
+    expect(error).toMatchObject({ code: 'AGENT_SUBMISSION_FAILED' });
+    const source = (await jobRow(failedId)).checkpoint as { agent: Record<string, unknown> };
+    expect(record.openOptions).toEqual([{ continueFrom: source.agent, retainStages: true }]);
+    // 不再写作：只有字数校正一条提示词（假 Agent 的现场记下的已发出阶段是基础编排，所以发完整的阶段要求；只发“继续之前的任务”见
+    // tests/technicalPlan/contentGenerationJob.test.ts）。
+    expect(record.prompts).toHaveLength(1);
+    expect(record.prompts[0]).toContain('现在执行字数校正');
+    expect(logs.slice(0, 2)).toEqual([`继续正文任务，共 ${LEAVES.length} 个小节。`, `已有正文 ${LEAVES.length} 节保留，不重新生成；本次补齐 0 节。`]);
+    expect(logs.some((line) => line.startsWith('首次正文生成'))).toBe(false);
+    expect((await jobRow(retryId)).checkpoint.task).toMatchObject({ wordAdjust: (failedTask as { wordAdjust: unknown }).wordAdjust });
   });
 
   it('不能重试：没有失败的任务、会话不能续用（快照被替换或没有检查点）、输入已变化、前置条件不满足；全文重新生成的重试沿用 regenerate', async () => {
