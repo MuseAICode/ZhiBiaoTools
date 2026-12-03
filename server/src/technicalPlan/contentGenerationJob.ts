@@ -112,7 +112,7 @@ const CONTENT_PLANNING_TOOLS: readonly AgentPromptTool[] = ['read', 'write', 'ed
 // generate-sections（8.10c2b2）、check-word-count（8.10c3b1）与 fix-submission-issues（8.10c3b3）只在写作阶段的提示词中启用
 // （8.10c3c1，contentWritingStage.ts），基础编排阶段的工具调用被阶段限制拦住；list-section-images、apply-section-images（8.10d2）与
 // generate-section-images（8.10d3b）、render-html-image、render-mermaid-image（8.10d3a）随 8.10d5 加入写作阶段的提示词，之前任何阶段都不启用；
-// adjust-word-count（8.10e2）随 8.10e5 加入字数校正阶段的提示词，之前任何阶段都不启用。
+// adjust-word-count（8.10e2）与 remove-section-tables（8.10e4）随 8.10e5 加入字数校正与去表格阶段的提示词，之前任何阶段都不启用。
 const CONTENT_GENERATION_BUSINESS_TOOLS = [
   'ask-user',
   'request-termination',
@@ -125,6 +125,7 @@ const CONTENT_GENERATION_BUSINESS_TOOLS = [
   'render-html-image',
   'render-mermaid-image',
   'adjust-word-count',
+  'remove-section-tables',
 ] as const;
 /** 基础编排放入的材料的受保护文件分组。 */
 const CONTENT_PLANNING_INPUT_GROUP = 'content-planning-inputs';

@@ -13,7 +13,8 @@
 // - render-html-image、render-mermaid-image（8.10d3a）：名称、标签与说明和桌面版及 worker 一侧相同（HTML 配图版式优化开启与关闭），
 //   任务文件的路径相同；有未成功或未回填的项时为错误结果（isError，与桌面版相同）；
 // - generate-section-images（8.10d3b）：同上（含 AI 生图风格的选项与 HTML 配图版式优化开启与关闭）；
-// - adjust-word-count（8.10e2）：名称、标签与说明和桌面版及 worker 一侧（contentWordAdjust.ts）相同，长时调用的处理与 check-word-count 相同。
+// - adjust-word-count（8.10e2）：名称、标签与说明和桌面版及 worker 一侧（contentWordAdjust.ts）相同，长时调用的处理与 check-word-count 相同；
+// - remove-section-tables（8.10e4）：名称、标签与说明和桌面版及 worker 一侧（contentTableCleanup.ts）相同，长时调用的处理与 adjust-word-count 相同。
 // 真实的 Pi 经真实路由调用桩的流程见 tests/agent/piBusinessTools.test.ts。
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
@@ -35,6 +36,8 @@ import { renderHtmlImageTool, renderMermaidImageTool } from '../../src/technical
 import { generateSectionImagesTool } from '../../src/technicalPlan/contentSectionImageGeneration.ts';
 import { ADJUST_WORD_COUNT_TOOL_DESCRIPTION, ADJUST_WORD_COUNT_TOOL_LABEL } from '../../src/technicalPlan/contentWordAdjust.ts';
 import { adjustWordCountTool } from '../../src/technicalPlan/contentWordAdjustTool.ts';
+import { REMOVE_SECTION_TABLES_TOOL_DESCRIPTION, REMOVE_SECTION_TABLES_TOOL_LABEL } from '../../src/technicalPlan/contentTableCleanup.ts';
+import { removeSectionTablesTool } from '../../src/technicalPlan/contentTableCleanupTool.ts';
 import { CONTENT_IMAGES_LIST_FILE as SERVER_IMAGES_LIST_FILE, SECTION_IMAGE_TOOL_LABELS, sectionImageToolDescriptions } from '../../src/technicalPlan/contentSectionImages.ts';
 import { CONTENT_SUBMISSION_ISSUES_FILE as SERVER_ISSUES_FILE } from '../../src/technicalPlan/contentSubmission.ts';
 import { CONTENT_SECTIONS_TASK_FILE as SERVER_TASK_FILE } from '../../src/technicalPlan/contentSectionWriting.ts';
@@ -112,14 +115,14 @@ function workspace(files: Record<string, string>): string {
 describe('桩的定义', () => {
   it('参数 schema 与 worker 登记的相同；面向模型的名字：request-termination 为 report-failure', () => {
     const stubs = createBusinessToolStubs({ Type, names: [...BUSINESS_TOOLS], call: noop, end: () => {} });
-    const server = { 'ask-user': askUserTool, 'report-failure': reportFailureTool, 'request-termination': requestTerminationTool, 'generate-sections': generateSectionsTool, 'check-word-count': checkWordCountTool, 'fix-submission-issues': submissionFixTool, 'list-section-images': listSectionImagesTool, 'apply-section-images': applySectionImagesTool, 'generate-section-images': generateSectionImagesTool, 'render-html-image': renderHtmlImageTool, 'render-mermaid-image': renderMermaidImageTool, 'adjust-word-count': adjustWordCountTool } as const;
+    const server = { 'ask-user': askUserTool, 'report-failure': reportFailureTool, 'request-termination': requestTerminationTool, 'generate-sections': generateSectionsTool, 'check-word-count': checkWordCountTool, 'fix-submission-issues': submissionFixTool, 'list-section-images': listSectionImagesTool, 'apply-section-images': applySectionImagesTool, 'generate-section-images': generateSectionImagesTool, 'render-html-image': renderHtmlImageTool, 'render-mermaid-image': renderMermaidImageTool, 'adjust-word-count': adjustWordCountTool, 'remove-section-tables': removeSectionTablesTool } as const;
     BUSINESS_TOOLS.forEach((name, index) => {
       expect(constraints(stubs[index]!.parameters)).toEqual(constraints(server[name].argumentsSchema));
       expect(stubs[index]!.name).toBe(modelToolName(name));
       // 生产登记中有同名的工具。
       expect(agentToolRegistry.get(name)).toBeDefined();
     });
-    expect(stubs.map((stub) => stub.name)).toEqual(['ask-user', 'report-failure', 'report-failure', 'generate-sections', 'check-word-count', 'fix-submission-issues', 'list-section-images', 'apply-section-images', 'generate-section-images', 'render-html-image', 'render-mermaid-image', 'adjust-word-count']);
+    expect(stubs.map((stub) => stub.name)).toEqual(['ask-user', 'report-failure', 'report-failure', 'generate-sections', 'check-word-count', 'fix-submission-issues', 'list-section-images', 'apply-section-images', 'generate-section-images', 'render-html-image', 'render-mermaid-image', 'adjust-word-count', 'remove-section-tables']);
     expect(stubs[2]!.label).toBe('请求终止任务');
     // 问题按纯文本显示（#84）：提示中不要求 Markdown。
     expect(stubs[0]!.promptGuidelines!.join('\n')).toContain('不要使用 Markdown');
@@ -166,6 +169,19 @@ describe('桩的定义', () => {
       executionMode: desktop.executionMode,
     });
     expect({ label: stub!.label, description: stub!.description }).toEqual({ label: ADJUST_WORD_COUNT_TOOL_LABEL, description: ADJUST_WORD_COUNT_TOOL_DESCRIPTION });
+  });
+
+  it('remove-section-tables：名称、标签与说明与桌面版及 worker 一侧相同', () => {
+    const dir = workspace({});
+    const [stub] = createBusinessToolStubs({ Type, names: ['remove-section-tables'], call: noop, end: () => {}, workspaceDir: dir });
+    const desktop = desktopAgent.createContentGenerationTools({}, { Type: desktopStub, workspaceDir: dir, setActiveTools: () => {}, baseline: null }).find((tool) => tool.name === 'remove-section-tables')!;
+    expect({ name: stub!.name, label: stub!.label, description: stub!.description, executionMode: stub!.executionMode }).toEqual({
+      name: desktop.name,
+      label: desktop.label,
+      description: desktop.description,
+      executionMode: desktop.executionMode,
+    });
+    expect({ label: stub!.label, description: stub!.description }).toEqual({ label: REMOVE_SECTION_TABLES_TOOL_LABEL, description: REMOVE_SECTION_TABLES_TOOL_DESCRIPTION });
   });
 
   it('fix-submission-issues：名称、标签与说明与桌面版相同；问题清单路径与 worker 一侧相同', () => {
@@ -432,6 +448,18 @@ describe('桩的行为', () => {
     const updates: unknown[] = [];
     const result = await run.list[0]!.execute('c', {}, undefined, (update) => updates.push(update));
     expect(run.calls).toEqual([0, 1, 2].map(() => ({ name: 'adjust-word-count', args: {} })));
+    expect(updates).toHaveLength(2);
+    expect(result).toEqual({ content: [{ type: 'text', text: JSON.stringify(done) }], details: done });
+    expect(run.ended).toEqual([]);
+  });
+
+  it('remove-section-tables：pending 时以相同参数再次调用并给出进度提示；结果按紧凑的 JSON 交给模型', async () => {
+    const pending = { completed: false, pending: true, message: 'm' };
+    const done = { sections: 2, converted: 1, remaining: [{ number: '1.2', title: '第 2 节', reason: '表格不在顶层' }] };
+    const run = stubs([pending, pending, done], ['remove-section-tables']);
+    const updates: unknown[] = [];
+    const result = await run.list[0]!.execute('c', {}, undefined, (update) => updates.push(update));
+    expect(run.calls).toEqual([0, 1, 2].map(() => ({ name: 'remove-section-tables', args: {} })));
     expect(updates).toHaveLength(2);
     expect(result).toEqual({ content: [{ type: 'text', text: JSON.stringify(done) }], details: done });
     expect(run.ended).toEqual([]);
