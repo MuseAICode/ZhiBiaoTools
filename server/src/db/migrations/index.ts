@@ -50,6 +50,7 @@ import * as technicalPlanSectionBodies from './0046_technical_plan_section_bodie
 import * as agentToolRequests from './0047_agent_tool_requests.ts';
 import * as defaultImageModel from './0048_default_image_model.ts';
 import * as artifactJob from './0049_artifact_job.ts';
+import * as agentJobRunClock from './0050_agent_job_run_clock.ts';
 
 export const migrations: Readonly<Record<string, Migration>> = Object.freeze({
   '0001_identity': identity,
@@ -101,4 +102,5 @@ export const migrations: Readonly<Record<string, Migration>> = Object.freeze({
   '0047_agent_tool_requests': agentToolRequests,
   '0048_default_image_model': defaultImageModel,
   '0049_artifact_job': artifactJob,
+  '0050_agent_job_run_clock': agentJobRunClock,
 });

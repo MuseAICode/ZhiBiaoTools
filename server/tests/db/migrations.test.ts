@@ -104,6 +104,7 @@ const APP_FUNCTIONS = [
   'agent_job_budgets_guard',
   'agent_job_budgets_insert_defaults',
   'agent_job_runs_guard',
+  'agent_job_runs_stamp',
   'agent_job_tokens_guard',
   'agent_questions_guard',
   'agent_token_lookup',
@@ -272,6 +273,7 @@ describe('迁移升级与回滚', () => {
       (await sql<{ prosrc: string }>`SELECT prosrc FROM pg_proc WHERE proname = 'ai_usage_begin'`.execute(testDb.admin)).rows.map((row) => row.prosrc);
     expectSuccess(await migrateToLatest(owner));
     expect((await source())[0]).toContain('ai_model_price');
+    expect(expectSuccess(await migrateDown(owner))).toEqual(['Down:0050_agent_job_run_clock']);
     expect(expectSuccess(await migrateDown(owner))).toEqual(['Down:0049_artifact_job']);
     expect(expectSuccess(await migrateDown(owner))).toEqual(['Down:0048_default_image_model']);
     expect(expectSuccess(await migrateDown(owner))).toEqual(['Down:0047_agent_tool_requests']);

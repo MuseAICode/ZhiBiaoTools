@@ -4,6 +4,7 @@
 // - 每日运行时长：按北京时间的自然日、跨天的只计当日部分、只计本组织；用完时入队与继续 429、认领时暂停为 agent_daily_runtime、
 //   执行中续租时发现即暂停；差一点用完时照常（对照组）；非 Agent 任务不受影响；
 // - 执行记录：认领时写入、续租推进、结束时计到现在、执行者失联只计到最后一次续租；数据库不变式（RLS、授权、AR001）；
+// - 记录的时刻（迁移 0050）：认领在等组织锁期间前一个执行结束、结束在等任务行锁期间续租先提交，都按实际时刻记录、不重叠、不被拒绝；
 // - 回滚 0036：因时长用完暂停的任务改为普通暂停。
 import { randomUUID } from 'node:crypto';
 import type { Redis } from 'ioredis';
@@ -379,6 +380,85 @@ describe('每日运行时长的计算', () => {
   });
 });
 
+/** 本测试数据库中正在等锁的其他会话（wait_event 为 advisory：咨询锁；transactionid：行锁）及其事务开始时间。 */
+async function lockWaiter(waitEvent: 'advisory' | 'transactionid'): Promise<{ pid: number; xact_start: Date } | null> {
+  const { rows } = await sql<{ pid: number; xact_start: Date }>`
+    SELECT pid, xact_start FROM pg_stat_activity
+    WHERE datname = current_database() AND pid <> pg_backend_pid() AND wait_event_type = 'Lock' AND wait_event = ${waitEvent}`.execute(superuser);
+  return rows.length === 1 ? rows[0]! : null;
+}
+
+describe('记录的时刻取实际时刻（迁移 0050）', () => {
+  it('认领在等组织锁期间前一个执行结束：开始时间不早于前者的结束时间，当日时长按两段不重叠的时段计', async () => {
+    const ctx = await newMember();
+    const first = await claimRun(ctx, await enqueue(ctx));
+    const second = await enqueue(ctx);
+    const secondRunId = randomUUID();
+    let claiming: ReturnType<typeof claim> | undefined;
+    let claimStartedAt: Date | undefined;
+    // 占住本组织的咨询锁（与 claimJob 的 jobs_org 锁同一个键）：认领的事务先开始、在锁上等待，前一个执行在这期间结束并提交。
+    await superuser.connection().execute(async (conn) => {
+      await sql`SELECT pg_advisory_lock(hashtextextended(${`jobs_org:${ctx.orgId}`}, 0))`.execute(conn);
+      try {
+        claiming = claim(ctx, second, secondRunId);
+        claimStartedAt = (await waitFor(() => lockWaiter('advisory'), 10_000, '认领在组织锁上等待')).xact_start;
+        expect(await finishRun(appDb, first, { kind: 'succeeded' }, true)).toBe('succeeded');
+      } finally {
+        await sql`SELECT pg_advisory_unlock(hashtextextended(${`jobs_org:${ctx.orgId}`}, 0))`.execute(conn);
+      }
+    });
+    expect((await claiming!).kind).toBe('claimed');
+    const [a] = await runRows(first.jobId);
+    const [b] = await runRows(second);
+    // 认领的事务在前一个执行结束之前就已开始（以事务开始时间记录时，开始时间会早于前者的结束时间）。
+    expect(claimStartedAt!.getTime()).toBeLessThan(a!.ended_at!.getTime());
+    expect(b!.started_at.getTime()).toBeGreaterThanOrEqual(a!.ended_at!.getTime());
+    expect(b!.last_seen_at).toEqual(b!.started_at);
+    // 在数据库中按微秒比较：两段不重叠，当日时长等于两段之和。
+    const { rows } = await sql<{ ordered: boolean; overlap: number; total: number }>`
+      SELECT b.started_at >= a.ended_at AS ordered,
+             extract(epoch FROM greatest(interval '0', least(a.last_seen_at, b.last_seen_at) - greatest(a.started_at, b.started_at)))::float8 AS overlap,
+             extract(epoch FROM (a.last_seen_at - a.started_at) + (b.last_seen_at - b.started_at))::float8 AS total
+      FROM agent_job_runs a, agent_job_runs b WHERE a.run_id = ${first.runId} AND b.run_id = ${secondRunId}`.execute(superuser);
+    expect(rows[0]).toMatchObject({ ordered: true, overlap: 0 });
+    expect(await usedToday(ctx)).toBeCloseTo(rows[0]!.total, 6);
+  });
+
+  it('结束在等任务行锁期间一次续租先提交：结束照常收尾，结束时间不早于续租记下的时间', async () => {
+    const ctx = await newMember();
+    const run = await claimRun(ctx, await enqueue(ctx));
+    let finishing: Promise<JobStatus | null> | undefined;
+    let finishStartedAt: Date | undefined;
+    let renewedAt: Date | undefined;
+    // 续租先拿到任务行锁：结束的事务先开始、在行锁上等待；续租推进 last_seen_at 后提交。
+    await superuser.transaction().execute(async (trx) => {
+      await trx.selectFrom('jobs').select('id').where('id', '=', run.jobId).forUpdate().execute();
+      finishing = finishRun(appDb, run, { kind: 'succeeded' }, true);
+      finishStartedAt = (await waitFor(() => lockWaiter('transactionid'), 10_000, '结束在任务行锁上等待')).xact_start;
+      const touched = await trx.updateTable('agent_job_runs').set({ last_seen_at: sql`clock_timestamp()` }).where('run_id', '=', run.runId).returning('last_seen_at').executeTakeFirstOrThrow();
+      renewedAt = touched.last_seen_at;
+    });
+    // 以事务开始时间记录时，结束写入的时刻早于续租已提交的时刻，被守卫触发器拒绝（AR001）。
+    expect(finishStartedAt!.getTime()).toBeLessThan(renewedAt!.getTime());
+    expect(await finishing!).toBe('succeeded');
+    const [row] = await runRows(run.jobId);
+    expect(row!.ended_at).toEqual(row!.last_seen_at);
+    expect(row!.ended_at!.getTime()).toBeGreaterThanOrEqual(renewedAt!.getTime());
+  });
+
+  it('续租前进到实际时刻；超级用户写入的显式时间原样保留（测试数据）', async () => {
+    const ctx = await newMember();
+    const run = await claimRun(ctx, await enqueue(ctx));
+    const [before] = await runRows(run.jobId);
+    await renewRun(appDb, run, 60_000);
+    const [after] = await runRows(run.jobId);
+    expect(after!.last_seen_at.getTime()).toBeGreaterThanOrEqual(before!.last_seen_at.getTime());
+    const jobId = await pastRun(ctx, 60, 120);
+    const [past] = await runRows(jobId);
+    expect(past!.last_seen_at.getTime() - past!.started_at.getTime()).toBe(60_000);
+  });
+});
+
 describe('每日运行时长用完', () => {
   it('入队：用完时 429 AGENT_DAILY_RUNTIME_EXHAUSTED、什么都不写；差 1 秒时照常（对照组）；非 Agent 任务照常', async () => {
     const ctx = await newMember();
@@ -521,6 +601,7 @@ describe('回滚 0036', () => {
     await appDb.destroy();
     const owner = connect(testDb.ownerConfig);
     try {
+      expect((await migrateDown(owner)).results?.map((result) => result.migrationName)).toEqual(['0050_agent_job_run_clock']);
       expect((await migrateDown(owner)).results?.map((result) => result.migrationName)).toEqual(['0049_artifact_job']);
       expect((await migrateDown(owner)).results?.map((result) => result.migrationName)).toEqual(['0048_default_image_model']);
       expect((await migrateDown(owner)).results?.map((result) => result.migrationName)).toEqual(['0047_agent_tool_requests']);
