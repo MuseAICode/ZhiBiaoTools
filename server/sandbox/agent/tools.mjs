@@ -15,7 +15,8 @@
 //   list-section-images、apply-section-images（8.10d2）相同，名称与说明沿用桌面版 contentGenerationImageTools.cjs；
 //   render-html-image、render-mermaid-image（8.10d3a）相同，有未成功或未回填的项时为错误结果（isError，与桌面版相同）；
 //   generate-section-images（8.10d3b）与转图的两个工具相同；adjust-word-count（8.10e2）与 check-word-count 相同，名称与说明沿用
-//   桌面版 contentGenerationWordTools.cjs；
+//   桌面版 contentGenerationWordTools.cjs；remove-section-tables（8.10e4）与 adjust-word-count 相同，名称与说明沿用桌面版
+//   contentGenerationTableTools.cjs；
 // - report-failure 报告成功、request-termination 收到 { terminated: true } 后立即结束 Pi 会话（不再调用任何工具），
 //   入口报告 REPORTED_FAILURE（8.4b 登记）；
 // - request-termination 收到 { terminated: false } 时把 instruction（放宽后的执行要求）作为工具结果交给模型；
@@ -467,6 +468,25 @@ function adjustWordCountStub({ Type, call }) {
   };
 }
 
+/** 与 src/technicalPlan/contentTableCleanup.ts 的 REMOVE_SECTION_TABLES_TOOL_DESCRIPTION 相同（桌面版 contentGenerationTableTools.cjs）。 */
+const REMOVE_SECTION_TABLES_DESCRIPTION = '仅在去表格阶段调用：程序找出本轮目标小节中的全部数据表格，逐表转换为段落或列表并核对数值后写回，图片表格保留；返回处理结果和保留表格的小节原因。本阶段只调用本工具，并在本次调用上设置 task_complete=true。';
+
+/** remove-section-tables 的桩（桌面版 contentGenerationTableTools.cjs 的名称与说明）：worker 的执行者逐表转换并复查。 */
+function removeSectionTablesStub({ Type, call }) {
+  return {
+    name: 'remove-section-tables',
+    label: '去除数据表格',
+    description: REMOVE_SECTION_TABLES_DESCRIPTION,
+    executionMode: 'sequential',
+    parameters: Type.Object({}, { additionalProperties: false }),
+    execute: async (_toolCallId, params, signal, onUpdate) => {
+      const result = await callLongTool(call, 'remove-section-tables', params, signal, onUpdate, '正在逐表转换数据表格，完成后自动返回结果');
+      // 与桌面版相同：结果按紧凑的 JSON 交给模型。
+      return { content: [{ type: 'text', text: JSON.stringify(result) }], details: result };
+    },
+  };
+}
+
 const STUBS = Object.freeze({
   'ask-user': askUserStub,
   'report-failure': reportFailureStub,
@@ -480,6 +500,7 @@ const STUBS = Object.freeze({
   'render-html-image': renderImageStub('html'),
   'render-mermaid-image': renderImageStub('mermaid'),
   'adjust-word-count': adjustWordCountStub,
+  'remove-section-tables': removeSectionTablesStub,
 });
 
 /** 业务工具（worker 一侧的名字）面向模型的工具名。 */

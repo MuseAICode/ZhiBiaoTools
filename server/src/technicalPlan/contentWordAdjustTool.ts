@@ -140,6 +140,31 @@ class WordAdjustTruncatedError extends Error {
   }
 }
 
+/**
+ * 读出各节的当前 HTML（小节文件 → 内容，不存在为 null，与桌面版 checkWordCount 按缺失处理相同）。超过单个上限的小节交回 Agent
+ * （桌面版直接读取；正文入库上限为规范化后 2 MiB，这里只防止异常的文件）。去表格（8.10e4）共用。
+ */
+export async function readSectionHtml(run: Pick<AgentRun, 'readFiles'>, files: readonly string[]): Promise<Map<string, string | null>> {
+  const sections = new Map<string, string | null>();
+  let pending = [...new Set(files)];
+  while (pending.length) {
+    const batch = pending.slice(0, AGENT_READ_MAX_FILES);
+    const read = await run.readFiles(batch, { maxFileBytes: CONTENT_SECTION_READ_MAX_BYTES, maxTotalBytes: AGENT_READ_TOTAL_MAX_BYTES });
+    const retry: string[] = [];
+    for (const path of batch) {
+      const file = read.get(path);
+      if (!file) sections.set(path, null);
+      else if (file.data !== null) sections.set(path, file.data.toString('utf8'));
+      else if (file.size > CONTENT_SECTION_READ_MAX_BYTES) throw new AgentToolRequestRejection(`${path} 过大，无法读取`);
+      // 合计上限之外的（自身不超过单个上限）下一轮再读。
+      else retry.push(path);
+    }
+    if (retry.length === batch.length) throw new TypeError('读取正文文件没有进展');
+    pending = [...retry, ...pending.slice(batch.length)];
+  }
+  return sections;
+}
+
 export function createAdjustWordCountExecutor(options: AdjustWordCountOptions): AdjustWordCountExecutor {
   const { run, ai, model, materials } = options;
   const initial = parseAdjustWordCountState(options.state ?? null);
@@ -152,30 +177,7 @@ export function createAdjustWordCountExecutor(options: AdjustWordCountOptions): 
   const control = materials.decisions.word_control;
   const sharedInput = wordAdjustSharedInput(materials);
 
-  /**
-   * 读出各节的当前 HTML（小节文件 → 内容，不存在为 null，与桌面版 checkWordCount 按缺失处理相同）。超过单个上限的小节交回 Agent
-   * （桌面版直接读取；正文入库上限为规范化后 2 MiB，这里只防止异常的文件）。
-   */
-  async function readSections(files: readonly string[]): Promise<Map<string, string | null>> {
-    const sections = new Map<string, string | null>();
-    let pending = [...new Set(files)];
-    while (pending.length) {
-      const batch = pending.slice(0, AGENT_READ_MAX_FILES);
-      const read = await run.readFiles(batch, { maxFileBytes: CONTENT_SECTION_READ_MAX_BYTES, maxTotalBytes: AGENT_READ_TOTAL_MAX_BYTES });
-      const retry: string[] = [];
-      for (const path of batch) {
-        const file = read.get(path);
-        if (!file) sections.set(path, null);
-        else if (file.data !== null) sections.set(path, file.data.toString('utf8'));
-        else if (file.size > CONTENT_SECTION_READ_MAX_BYTES) throw new AgentToolRequestRejection(`${path} 过大，无法读取`);
-        // 合计上限之外的（自身不超过单个上限）下一轮再读。
-        else retry.push(path);
-      }
-      if (retry.length === batch.length) throw new TypeError('读取正文文件没有进展');
-      pending = [...retry, ...pending.slice(batch.length)];
-    }
-    return sections;
-  }
+  const readSections = (files: readonly string[]) => readSectionHtml(run, files);
 
   /** 没有选择模型 / 所选模型不可用（未登记、已停用、未定价、服务未配置）转成暂停（#98）；不计入连续失败。 */
   const chat = async (stepKey: string, messages: ChatMessage[], signal: AbortSignal, maxOutputTokens?: number): Promise<ChatResult> => {
