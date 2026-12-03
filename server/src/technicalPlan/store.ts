@@ -182,7 +182,7 @@ export interface ContentGenerationRetrySource {
  * Agent 会话仍可续用（与当前快照同一对，src/agent/continuation.ts），它在可以续接的阶段失败，且输入签名与它相同（输入变化后的草稿不再
  * 续用，需重新开始）。可以续接的阶段：基础编排（checkpoint 中有签名与编排目标、编排还没有保存，桌面版 continuingPlanning）、正文写作
  * （编排已保存、有本轮目标、正文还没有入库，桌面版 continuingBody）与字数校正（8.10e5a：正文已入库、字数校正还没有结束，桌面版同样
- * 走 continuingBody）；之后的阶段随 8.10e5b 起接入。不满足时返回 null。
+ * 走 continuingBody）与去表格（8.10e5b：去表格还没有结束，桌面版 continuingTableCleanup）；之后的阶段随 8.10f 起接入。不满足时返回 null。
  * excludeJobId：重试任务执行时再核对，最近一次不算它自己。
  */
 export async function contentGenerationRetrySourceIn(trx: Trx, projectId: string, excludeJobId?: string): Promise<ContentGenerationRetrySource | null> {
@@ -196,12 +196,14 @@ export async function contentGenerationRetrySourceIn(trx: Trx, projectId: string
   if (!task || typeof task.signature !== 'string' || task.signature === '') return null;
   const isIds = (value: unknown): value is string[] => Array.isArray(value) && value.every((id) => typeof id === 'string');
   if (task.planned === true) {
-    // 写作阶段失败（8.10c3c2）：编排已保存、有本轮目标，正文还没有入库；或字数校正中失败（8.10e5a）：字数校正还没有结束。
+    // 写作阶段失败（8.10c3c2）：编排已保存、有本轮目标，正文还没有入库；字数校正中失败（8.10e5a）或去表格中失败（8.10e5b）：去表格还没有
+    // 结束（字数校正结束后接着去表格）。
     const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
-    const { writing, wordAdjust } = task;
+    const { writing, wordAdjust, tableCleanup } = task;
     if (!isIds(task.planningTargetIds) || !isIds(task.targetIds) || task.targetIds.length === 0) return null;
     if (writing !== undefined && writing !== null && !isRecord(writing)) return null;
-    if (wordAdjust !== undefined && wordAdjust !== null && (!isRecord(wordAdjust) || wordAdjust.saved !== undefined)) return null;
+    if (wordAdjust !== undefined && wordAdjust !== null && !isRecord(wordAdjust)) return null;
+    if (tableCleanup !== undefined && tableCleanup !== null && (!isRecord(tableCleanup) || tableCleanup.saved !== undefined)) return null;
   } else if (!isIds(task.planningTargetIds) || task.planningTargetIds.length === 0) {
     return null;
   }

@@ -1,18 +1,19 @@
-// 技术方案正文生成任务（路线图第 8 步 8.10b1 起；docs/SERVER_DESIGN.md 第 7.40、7.50、7.63 节），取代桌面版 taskService.cjs 的 content-generation 与
+// 技术方案正文生成任务（路线图第 8 步 8.10b1 起；docs/SERVER_DESIGN.md 第 7.40、7.50、7.63、7.64 节），取代桌面版 taskService.cjs 的 content-generation 与
 // contentGenerationTask.cjs 的 runContentGenerationTask。现有基础编排（材料、提示词与校验见 contentPlanning.ts）、正文写作（8.10c3c1，
-// contentWritingStage.ts）与字数校正（8.10e5a，contentWordAdjustStage.ts）三个阶段：
+// contentWritingStage.ts）、字数校正（8.10e5a，contentWordAdjustStage.ts）与去表格（8.10e5b，contentTableCleanupStage.ts）四个阶段：
 // - 开始时的检查与桌面版相同（目录生效字数快照、目录、全局事实、AI 小节；原方案须已解析完成，与 8.7c1 相同）；
 // - 本次目标：全文重新生成时全部 AI 小节，否则为没有成功生成或没有字数记录的小节（目录变更后有新增的待生成小节时只取它们）；
 //   可复用的已保存编排（版本相同、表格需求相同）直接沿用，其余交给 Agent 在 agent 沙箱中编排；
 // - 编排提交后，程序按桌面版的规则分配字数、选出表格与配图小节，带输入签名经 saveContentPlanningResult 整体写入编排与运行进度；
 // - 编排保存后在同一会话中进入正文写作（编排交接），正文提交校验通过后逐节入库；接着在同一会话中进入字数校正（按“字数修复”，不需要时
-//   跳过），校正后的正文整体重新入库；之后的阶段（去表格 8.10e5b、一致性审计 8.10f 等）接入之前，以 TECHNICAL_PLAN_CONTENT_STAGE_UNAVAILABLE
+//   跳过），校正后的正文整体重新入库；再进入去表格（表格需求为“不要”时，否则跳过；#149 用户决定在 8.10f 接入之前接在字数校正之后），
+//   去表格后的正文整体重新入库；之后的阶段（一致性审计 8.10f、格式检测 8.10h 等）接入之前，以 TECHNICAL_PLAN_CONTENT_STAGE_UNAVAILABLE
 //   失败（同 8.7e1）；原方案还原（8.11）不在其中；
 // - 会话：开始时运行进度显示正文阶段已开始（generation_started）、且上一次正文生成的会话可以续用时接着它（桌面版局部新增沿用原会话）；
 //   全文重新生成时先丢弃正文的会话（桌面版 deletePersistentTask）。正文阶段被清空的各入口都把运行进度置空，相当于桌面版删除正文会话；
 // - 可续跑：每条提示词之后保存检查点（工作区快照与 checkpoint：签名、本次编排目标、本轮目标，写作阶段另有 writing），暂停或 worker
 //   失联后续接会话，只发“继续之前的任务”；续跑时输入已变化即失败。编排已保存后续跑直接进入写作阶段，正文已保存后续跑进入字数校正，
-//   字数校正结束后续跑不再打开沙箱；
+//   字数校正结束后续跑进入去表格，去表格结束后续跑不再打开沙箱；
 // - 失败后重试（8.10b2，桌面版 retryFailedSections）：新任务接着失败任务的正文会话（retainStages：阶段、已发出的阶段与受保护文件的
 //   登记保留），按失败时的阶段续接；regenerate 沿用失败任务的，不再丢弃会话。能否重试见 store.ts 的 contentGenerationRetrySourceIn，
 //   执行时再核对一次。两种情形：
@@ -23,6 +24,8 @@
 //     只发“继续之前的任务”；日志“已有正文 N 节保留……”按工作区中非空白的目标小节计数；
 //   - 字数校正中失败（8.10e5a，桌面版同样走 continuingBody：运行进度的阶段仍为 generating）：正文已入库、字数校正还没有结束，日志与写作中
 //     失败相同，不再写作，沿用字数校正的状态续接；
+//   - 去表格中失败（8.10e5b，桌面版 continuingTableCleanup，属 continuingStageRun）：已进入去表格、还没有结束，开始日志只有“继续正文任务”
+//     一行（不数已有正文），沿用去表格的状态续接；
 // - 日志只写阶段与条数，不写编排内容（AI 生成的写作重点等）。
 import type { AgentPromptTool } from '../agent/entry.ts';
 import { AGENT_TASK_LIMITS } from '../agent/budget.ts';
@@ -59,6 +62,7 @@ import {
 import { CONTENT_TEMPLATE_REQUIRED_CODE, CONTENT_TEMPLATE_REQUIRED_MESSAGE } from './contentWriting.ts';
 import { CONTINUE_PROMPT, countWrittenSections, parseContentWritingState, runContentWritingStage, type ContentWritingState } from './contentWritingStage.ts';
 import { parseContentWordAdjustStageState, runContentWordAdjustStage, type ContentWordAdjustStageState } from './contentWordAdjustStage.ts';
+import { parseContentTableCleanupStageState, runContentTableCleanupStage, type ContentTableCleanupStageState } from './contentTableCleanupStage.ts';
 import { resolveJobConcurrencyLimit } from '../jobs/chat.ts';
 import {
   CONTENT_GENERATION_JOB_TYPE,
@@ -117,8 +121,7 @@ const CONTENT_PLANNING_TOOLS: readonly AgentPromptTool[] = ['read', 'write', 'ed
 // generate-sections（8.10c2b2）、check-word-count（8.10c3b1）与 fix-submission-issues（8.10c3b3）只在写作阶段的提示词中启用
 // （8.10c3c1，contentWritingStage.ts），基础编排阶段的工具调用被阶段限制拦住；list-section-images、apply-section-images（8.10d2）与
 // generate-section-images（8.10d3b）、render-html-image、render-mermaid-image（8.10d3a）随 8.10d5 加入写作阶段的提示词，之前任何阶段都不启用；
-// adjust-word-count（8.10e2）只在字数校正阶段的提示词中启用（8.10e5a）；remove-section-tables（8.10e4）随 8.10e5b 加入去表格阶段的提示词，
-// 之前任何阶段都不启用。
+// adjust-word-count（8.10e2）只在字数校正阶段的提示词中启用（8.10e5a）；remove-section-tables（8.10e4）只在去表格阶段的提示词中启用（8.10e5b）。
 const CONTENT_GENERATION_BUSINESS_TOOLS = [
   'ask-user',
   'request-termination',
@@ -172,6 +175,8 @@ interface ContentTaskState {
   readonly writing?: ContentWritingState;
   /** 字数校正阶段的状态（8.10e5a，contentWordAdjustStage.ts）。 */
   readonly wordAdjust?: ContentWordAdjustStageState;
+  /** 去表格阶段的状态（8.10e5b，contentTableCleanupStage.ts）。 */
+  readonly tableCleanup?: ContentTableCleanupStageState;
 }
 
 function readContentTaskState(raw: unknown): ContentTaskState | null {
@@ -184,8 +189,10 @@ function readContentTaskState(raw: unknown): ContentTaskState | null {
   }
   const writing = parseContentWritingState(raw.writing);
   const wordAdjust = parseContentWordAdjustStageState(raw.wordAdjust);
-  // 字数校正在正文入库之后。
+  const tableCleanup = parseContentTableCleanupStageState(raw.tableCleanup);
+  // 字数校正在正文入库之后，去表格在字数校正结束之后。
   if (wordAdjust && !writing?.saved) throw new JobError('TECHNICAL_PLAN_FAILED', '正文生成的检查点不可用，请重新开始');
+  if (tableCleanup && !wordAdjust?.saved) throw new JobError('TECHNICAL_PLAN_FAILED', '正文生成的检查点不可用，请重新开始');
   return {
     signature: raw.signature,
     ...(ids !== undefined ? { planningTargetIds: ids } : {}),
@@ -193,14 +200,19 @@ function readContentTaskState(raw: unknown): ContentTaskState | null {
     ...(targetIds !== undefined ? { targetIds } : {}),
     ...(writing ? { writing } : {}),
     ...(wordAdjust ? { wordAdjust } : {}),
+    ...(tableCleanup ? { tableCleanup } : {}),
   };
 }
 
 /**
  * 失败后重试时开始日志的第二行：基础编排中失败为重试的小节数（桌面版 retryFailedSections && !continuingStageRun），正文写作中失败为
- * 已有正文与本次补齐的节数（8.10c3c2，桌面版 retryFailedSections && continuingGeneration）。
+ * 已有正文与本次补齐的节数（8.10c3c2，桌面版 retryFailedSections && continuingGeneration）；去表格中失败没有第二行（8.10e5b，桌面版
+ * continuingStageRun）。
  */
-type StartRetry = { readonly stage: 'planning'; readonly sections: number } | { readonly stage: 'writing'; readonly written: number; readonly total: number };
+type StartRetry =
+  | { readonly stage: 'planning'; readonly sections: number }
+  | { readonly stage: 'writing'; readonly written: number; readonly total: number }
+  | { readonly stage: 'table-cleaning' };
 
 /** 开始时的日志（与桌面版 runContentGenerationTask 的 logs 相同；文本模型并发上限取组织设置，8.10c3c1）。不是重试时 retry 为 null。 */
 async function logStart(
@@ -215,6 +227,8 @@ async function logStart(
   if (retry?.stage === 'writing') {
     await context.log(`继续正文任务，共 ${leaves.length} 个小节。`);
     await context.log(`已有正文 ${retry.written} 节保留，不重新生成；本次补齐 ${retry.total - retry.written} 节。`);
+  } else if (retry?.stage === 'table-cleaning') {
+    await context.log(`继续正文任务，共 ${leaves.length} 个小节。`);
   } else {
     await context.log(`准备生成正文，共 ${leaves.length} 个小节。`);
     if (retry) await context.log(`开始重试 ${retry.sections} 个失败或未完成正文小节。`);
@@ -277,9 +291,9 @@ export function createContentGenerationJob(): JobTypeDefinition<ContentGeneratio
           throw new JobError(CONTENT_RETRY_UNAVAILABLE_CODE, CONTENT_RETRY_UNAVAILABLE_MESSAGE);
         }
         inherited = readContentTaskState(source.task);
-        // 可以续接：基础编排中失败（有编排目标），正文写作中失败（编排已保存、有本轮目标、正文还没有入库），或字数校正中失败（正文已入库、
-        // 字数校正还没有结束，8.10e5a）。
-        if (!inherited?.planningTargetIds || (inherited.planned && (!inherited.targetIds?.length || inherited.wordAdjust?.saved))) {
+        // 可以续接：基础编排中失败（有编排目标），正文写作中失败（编排已保存、有本轮目标、正文还没有入库），字数校正中失败（正文已入库、
+        // 字数校正还没有结束，8.10e5a），或去表格中失败（字数校正已结束、去表格还没有结束，8.10e5b）。
+        if (!inherited?.planningTargetIds || (inherited.planned && (!inherited.targetIds?.length || inherited.tableCleanup?.saved))) {
           throw new JobError(CONTENT_RETRY_UNAVAILABLE_CODE, CONTENT_RETRY_UNAVAILABLE_MESSAGE);
         }
         retryFrom = source.state;
@@ -289,11 +303,13 @@ export function createContentGenerationJob(): JobTypeDefinition<ContentGeneratio
       const signature = saved?.signature ?? current;
       const problem = contentGenerationProblem(state);
       if (problem) throw new JobError(problem.code, problem.message);
-      // 字数校正已结束：之后的阶段接入之前到此为止，不再打开沙箱。
-      if (saved?.wordAdjust?.saved) throw new JobError(CONTENT_STAGE_UNAVAILABLE_CODE, CONTENT_STAGE_UNAVAILABLE_MESSAGE);
+      // 去表格已结束：之后的阶段接入之前到此为止，不再打开沙箱。
+      if (saved?.tableCleanup?.saved) throw new JobError(CONTENT_STAGE_UNAVAILABLE_CODE, CONTENT_STAGE_UNAVAILABLE_MESSAGE);
       const retrying = params.retryOf !== undefined;
-      // 正文写作或字数校正中失败后的重试（首次执行）：开始日志在打开沙箱、数过已有正文之后写。
+      // 正文写作、字数校正或去表格中失败后的重试（首次执行）：开始日志在打开沙箱、数过已有正文之后写。
       const retryingWriting = inherited?.planned === true;
+      // 去表格中失败（已进入去表格）：与桌面版 continuingStageRun 相同，只继续当前阶段，日志不数已有正文。
+      const retryingTableCleanup = inherited?.tableCleanup !== undefined;
 
       const outline = state.outlineData!.outline;
       const leaves = collectAiLeaves(outline);
@@ -456,7 +472,9 @@ export function createContentGenerationJob(): JobTypeDefinition<ContentGeneratio
       await withAgentRun(
         context.agent,
         async (run) => {
-          if (retryingWriting) {
+          if (retryingTableCleanup) {
+            await logStart(context, state, leaves, tables, { stage: 'table-cleaning' });
+          } else if (retryingWriting) {
             // 与桌面版相同：已有正文按工作区中非空白的目标小节计数（generate-sections 跳过它们）。
             const written = await countWrittenSections(run, writingTargetIds);
             await logStart(context, state, leaves, tables, { stage: 'writing', written, total: writingTargetIds.length });
@@ -465,8 +483,8 @@ export function createContentGenerationJob(): JobTypeDefinition<ContentGeneratio
           // 写作阶段用编排保存之后的状态（输入在此期间变化时以签名不符失败）。
           const writingState = plannedInThisRun || !saved?.planned ? await loadWritingState(context, projectId, signature) : state;
           const taskState = { signature, planningTargetIds: planningIds, planned: true, targetIds: writingTargetIds };
-          // 正文已入库后续跑（字数校正中暂停或失败）：不再写作。
-          const writing = saved?.writing?.saved
+          // 正文已入库后续跑（字数校正或去表格中暂停或失败）：不再写作。
+          const written = saved?.writing?.saved
             ? saved.writing
             : await runContentWritingStage({
                 context: context as JobContext<unknown>,
@@ -481,22 +499,35 @@ export function createContentGenerationJob(): JobTypeDefinition<ContentGeneratio
                 plannedInThisRun,
                 wordControl,
               });
-          await runContentWordAdjustStage({
+          const adjusted = await runContentWordAdjustStage({
             context: context as JobContext<unknown>,
             run,
             projectId,
             signature,
             state: writingState,
             leaves,
-            taskState: { ...taskState, writing },
-            writing,
+            taskState: { ...taskState, writing: written },
+            writing: written,
             wordAdjust: saved?.wordAdjust ?? null,
+            wordControl,
+          });
+          // 去表格（8.10e5b）：#149 用户决定接在字数校正之后，一致性审计（8.10f）接入时插到两者之间。
+          await runContentTableCleanupStage({
+            context: context as JobContext<unknown>,
+            run,
+            projectId,
+            signature,
+            state: writingState,
+            leaves,
+            taskState: { ...taskState, writing: adjusted.writing, wordAdjust: adjusted.wordAdjust },
+            writing: adjusted.writing,
+            tableCleanup: saved?.tableCleanup ?? null,
             wordControl,
           });
         },
         continueFrom ? { continueFrom, ...(retryFrom ? { retainStages: true } : {}) } : undefined,
       );
-      // 之后的阶段（去表格 8.10e5b、一致性审计 8.10f 起）接入之前到此为止。
+      // 之后的阶段（一致性审计 8.10f、格式检测 8.10h 等）接入之前到此为止。
       throw new JobError(CONTENT_STAGE_UNAVAILABLE_CODE, CONTENT_STAGE_UNAVAILABLE_MESSAGE);
     },
   };

@@ -14,7 +14,7 @@
 //
 // 与桌面版的差异：结果清单不是 JSON 时说明为固定文字（桌面版附 V8 的解析错误，其中可能带出文件片段）；问题超过
 // AGENT_SUBMISSION_MAX_ISSUES 条时只列前面的、末条说明未列出的条数（完整的小节问题仍在清单文件中），单条说明截到
-// AGENT_SUBMISSION_MAX_MESSAGE_CHARS。去表格后残留表格（8.10e）、一致性审计（8.10f）的问题随各阶段接入。
+// AGENT_SUBMISSION_MAX_MESSAGE_CHARS。去表格后残留表格（table，quality）由去表格阶段加入（8.10e5b），一致性审计（8.10f）的问题随该阶段接入。
 //
 // 图片保护（8.10d4）：保护开始后，每节的图片结构与开始时的记录比对（contentImageProtection.ts），不同时为 image-block 问题，附原始图片块
 // （与桌面版相同，在结构问题之后；Web 版另加的 restricted-html 问题仍在最后）。
@@ -26,6 +26,7 @@ import { Ajv } from 'ajv';
 import { AGENT_SUBMISSION_MAX_ISSUES, AGENT_SUBMISSION_MAX_MESSAGE_CHARS, type AgentSubmissionReport } from '../agent/submission.ts';
 import { matchesContentImageRecord, type ContentImageRecord } from './contentImageProtection.ts';
 import { checkSectionHtml } from './contentSectionWriting.ts';
+import type { ContentTableIssue } from './contentTableCleanup.ts';
 import { CONTENT_RESULT_FILE, CONTENT_RESULT_JSON_SCHEMA, SUBMISSION_FIX_PARALLEL_THRESHOLD, SUBMISSION_FIX_TOOL } from './contentWriting.ts';
 import { elementAttributes, findHtmlStructureIssues } from './htmlStructure.ts';
 import { countHtmlWords } from './readableWords.ts';
@@ -84,7 +85,8 @@ export interface ContentSectionIssue {
   readonly fixable: boolean;
 }
 
-export type ContentSubmissionIssue = ContentManifestIssue | ContentSectionIssue;
+/** 去表格阶段的残留数据表格（8.10e5b，contentTableCleanup.ts 的 collectTableSubmissionIssues；quality 级别）也是小节问题。 */
+export type ContentSubmissionIssue = ContentManifestIssue | ContentSectionIssue | ContentTableIssue;
 
 export interface ContentSubmissionInspection {
   /** 各目标小节的实际字数（与桌面版 result.sections 相同，按目标顺序）。 */
@@ -95,7 +97,8 @@ export interface ContentSubmissionInspection {
 const resultAjv = new Ajv({ allErrors: true, strict: true });
 const validateResultManifest = resultAjv.compile(CONTENT_RESULT_JSON_SCHEMA);
 const IMAGE_PATH_MESSAGE = '图片或源码路径必须是当前工作区内使用正斜杠的相对路径';
-const SECTION_ISSUE_TYPES: ReadonlySet<string> = new Set<ContentSectionIssueType>(['missing', 'content', 'image-ref', 'structure', 'image-block', 'restricted-html', 'too-large']);
+// 写进问题清单的小节问题（与桌面版 contentSubmissionInstructions 相同，含去表格的 table；Web 版另加的两种也在其中）。
+const SECTION_ISSUE_TYPES: ReadonlySet<string> = new Set<ContentSectionIssueType | ContentTableIssue['type']>(['missing', 'content', 'image-ref', 'structure', 'image-block', 'table', 'restricted-html', 'too-large']);
 
 /**
  * 配图引用对应的工作区路径（桌面版 resolveImageWorkspaceFile 的检查，再按 path.join 的方式规范化）；不是工作区内使用正斜杠的
@@ -221,7 +224,10 @@ export function inspectContentSubmission(input: {
 const truncate = (message: string): string =>
   message.length > AGENT_SUBMISSION_MAX_MESSAGE_CHARS ? `${message.slice(0, AGENT_SUBMISSION_MAX_MESSAGE_CHARS - 1)}…` : message;
 
-/** 交给提交策略的报告（见文件头的差异：至多 AGENT_SUBMISSION_MAX_ISSUES 条，单条截断）；通过时 value 为各节字数。 */
+/**
+ * 交给提交策略的报告（见文件头的差异：至多 AGENT_SUBMISSION_MAX_ISSUES 条，单条截断）；没有阻塞问题时 value 为各节字数（只有 quality
+ * 问题时提交策略可以带着问题放行，与桌面版 validateContentStageSubmission 总是给出 value 相同，8.10e5b 起有 quality 问题）。
+ */
 export function contentSubmissionReport(inspection: ContentSubmissionInspection): AgentSubmissionReport<{ sections: readonly ContentSectionSummary[] }> {
   const all = inspection.issues.map((issue) => ({ severity: issue.severity, message: truncate(issue.message) }));
   const issues = all.length > AGENT_SUBMISSION_MAX_ISSUES
@@ -230,7 +236,8 @@ export function contentSubmissionReport(inspection: ContentSubmissionInspection)
         { severity: 'blocking' as const, message: `另有 ${all.length - AGENT_SUBMISSION_MAX_ISSUES + 1} 项问题未在此列出，小节问题的完整清单见 ${CONTENT_SUBMISSION_ISSUES_FILE}` },
       ]
     : all;
-  return { value: issues.length ? null : { sections: inspection.sections }, issues, minimumGoal: CONTENT_SUBMISSION_MINIMUM_GOAL };
+  const blocking = inspection.issues.some((issue) => issue.severity === 'blocking');
+  return { value: blocking ? null : { sections: inspection.sections }, issues, minimumGoal: CONTENT_SUBMISSION_MINIMUM_GOAL };
 }
 
 /** 与桌面版 STRUCTURE_RULE 相同（提交修复的说明与 fix-submission-issues 的子任务要求共用）。 */
@@ -255,7 +262,7 @@ export function contentSubmissionRepair(
   { mode, protectionActive }: { mode: 'normal' | 'change-strategy' | 'minimum'; protectionActive: boolean },
 ): ContentSubmissionRepair {
   const listed = mode === 'minimum' ? issues.filter((issue) => issue.severity === 'blocking') : issues;
-  const sectionIssues = listed.filter((issue): issue is ContentSectionIssue => 'section_id' in issue && SECTION_ISSUE_TYPES.has(issue.type));
+  const sectionIssues = listed.filter((issue): issue is ContentSectionIssue | ContentTableIssue => 'section_id' in issue && SECTION_ISSUE_TYPES.has(issue.type));
   const suffix = ' 保留已完成内容，不重新执行已结束阶段；本轮处理后重新提交，由程序判断是否继续。';
   const head = `本次结果文件：${CONTENT_RESULT_FILE}。`;
   if (!sectionIssues.length) return { prompt: `${head}按问题说明修正当前结果，保留已完成内容和当前阶段范围。${suffix}`, issuesFile: null };

@@ -1030,9 +1030,9 @@ describe('失败后重试（8.10b2）', () => {
     for (const [index, id] of LEAVES.entries()) {
       expect((await getSectionBody(appDb, owner.context, projectId, id))!.html).toBe(`<!-- app:block -->\n<p id="s_p001">第 ${index + 1} 节说明施工组织安排。</p>`);
     }
-    // 正文已入库、未开启字数修复时字数校正随即结束：不再可以重试（之后的阶段随 8.10e5b 起接入）。
+    // 正文已入库、未开启字数修复时字数校正随即结束，表格需求不是“不要”时去表格也随即结束：不再可以重试（之后的阶段随 8.10f 起接入）。
     expect(state.contentGenerationRetryable).toBe(false);
-    expect((await jobRow(retryId)).checkpoint.task).toMatchObject({ writing: { saved: true }, wordAdjust: { tool: null, saved: true } });
+    expect((await jobRow(retryId)).checkpoint.task).toMatchObject({ writing: { saved: true }, wordAdjust: { tool: null, saved: true }, tableCleanup: { tool: null, saved: true } });
 
     // 写作阶段失败后模板内容被修改：输入已变化，不能重试。
     const changed = await fixture(owner);
@@ -1078,6 +1078,36 @@ describe('失败后重试（8.10b2）', () => {
     expect(logs.slice(0, 2)).toEqual([`继续正文任务，共 ${LEAVES.length} 个小节。`, `已有正文 ${LEAVES.length} 节保留，不重新生成；本次补齐 0 节。`]);
     expect(logs.some((line) => line.startsWith('首次正文生成'))).toBe(false);
     expect((await jobRow(retryId)).checkpoint.task).toMatchObject({ wordAdjust: (failedTask as { wordAdjust: unknown }).wordAdjust });
+  });
+
+  it('去表格中失败后可以重试（8.10e5b）：字数校正已结束、去表格还没有结束；重试不再写作与字数校正，接着失败任务的会话与去表格的状态', async () => {
+    const owner = await newOrg();
+    const projectId = await fixture(owner);
+    await saveContentGenerationOptions(appDb, owner.context, projectId, { tableRequirement: 'none' });
+    const snapshot = await insertSnapshot(owner, projectId);
+    const failedId = (await call(owner, 'POST', planUrl(projectId, '/content-generation'))).json().job.id as string;
+    const failed = await execute(owner, projectId, failedId, planningOutput(LEAVES), { fail: 'table-cleaning', snapshot });
+    expect(failed.status).toBe('failed');
+    expect(failed.record.prompts.at(-1)).toContain('现在执行去表格');
+    const failedTask = (await jobRow(failedId)).checkpoint.task;
+    expect(failedTask).toMatchObject({ writing: { saved: true, protection: { active: true } }, wordAdjust: { tool: null, saved: true }, tableCleanup: { tool: { cleanup: { status: 'running' } } } });
+    expect((await loadTechnicalPlan(appDb, owner.context, projectId)).contentGenerationRetryable).toBe(true);
+
+    const retried = await call(owner, 'POST', planUrl(projectId, '/content-generation/retry'));
+    expect(retried.statusCode, retried.body).toBe(202);
+    const retryId = retried.json().job.id as string;
+    const { error, record, logs } = await execute(owner, projectId, retryId, planningOutput(LEAVES), { fail: 'table-cleaning', snapshot, workspace: failed.record.workspace });
+    expect(error).toMatchObject({ code: 'AGENT_SUBMISSION_FAILED' });
+    const source = (await jobRow(failedId)).checkpoint as { agent: Record<string, unknown> };
+    expect(record.openOptions).toEqual([{ continueFrom: source.agent, retainStages: true }]);
+    // 不再写作与字数校正：只有去表格一条提示词（假 Agent 的现场记下的已发出阶段是基础编排，所以发完整的阶段要求；只发“继续之前的任务”
+    // 见 tests/technicalPlan/contentGenerationJob.test.ts）。
+    expect(record.prompts).toHaveLength(1);
+    expect(record.prompts[0]).toContain('现在执行去表格');
+    // 开始日志与桌面版 continuingTableCleanup 相同：只有“继续正文任务”一行，不数已有正文。
+    expect(logs[0]).toBe(`继续正文任务，共 ${LEAVES.length} 个小节。`);
+    expect(logs[1]).toMatch(/^文本模型并发上限：/);
+    expect((await jobRow(retryId)).checkpoint.task).toMatchObject({ tableCleanup: (failedTask as { tableCleanup: unknown }).tableCleanup });
   });
 
   it('不能重试：没有失败的任务、会话不能续用（快照被替换或没有检查点）、输入已变化、前置条件不满足；全文重新生成的重试沿用 regenerate', async () => {

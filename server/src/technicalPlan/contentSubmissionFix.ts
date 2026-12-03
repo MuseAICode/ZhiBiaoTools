@@ -15,8 +15,9 @@
 //    （桌面版直接抛出 JSON 的解析错误）；清单只用来确定小节，其余内容不使用（清单在工作区中，Agent 可以改写）；
 // 2. 复查的规则：与 8.10c3a 的提交校验相同（含 Web 版另加的受限 HTML 检查、过大的小节）；图片保护开始后另比对图片块（8.10d4，保护开始时的
 //    记录、原始图片块，桌面版 expectedImages：派发前与子会话结束后都按保护开始时的记录，未进入保护时不比对）；残留数据表格
-//    （requireNoDataTables）随 8.10e；
-// 3. 结果中各节的 facts（桌面版 inspectSectionArtifact 的 has_data_tables）不给出，随 8.10e；
+//    （requireNoDataTables）不检查：桌面版只在进入去表格后检查，而本工具只在写作（与 8.10f 的一致性审计）阶段开放，都在去表格之前，
+//    去表格与之后的格式检测都不开放本工具（8.10e5b 说明）；
+// 3. 结果中各节的 facts（桌面版 inspectSectionArtifact 的 has_data_tables）不给出（同上，去表格之前恒为保留表格）；
 // 4. 结果的上限：长时工具的结果至多 AGENT_TOOL_REQUEST_RESULT_MAX_BYTES（迁移 0047），超过 CONTENT_SUBMISSION_FIX_RESULT_MAX_BYTES 时
 //    unresolved 改为只含小节、状态与截断的说明（完整的问题在下一次提交校验的清单中），仍超过时从末尾省略并给出省略数；
 // 5. “请等待上一批生成或编辑任务全部结束”：每个任务同时至多一个未关闭的长时工具请求（迁移 0047，409），不另行检查；同一小节不能被两批
@@ -163,7 +164,7 @@ export interface SubmissionFixOptions {
   };
   /** 本任务的编辑状态（与 8.10f 的一致性修复共用，createContentSectionEditActivity）。 */
   readonly activity: ContentSectionEditActivity;
-  /** 本批的表格保留要求（桌面版 () => !requireNoDataTables；去表格阶段随 8.10e，此前保留原表格）。 */
+  /** 本批的表格保留要求（桌面版 () => !requireNoDataTables；本工具只在去表格之前的阶段开放，省略时保留原表格，见文件头差异第 2 项）。 */
   readonly preserveDataTables?: () => boolean;
   /** 本任务的图片保护（与 check-word-count 共用）：保护开始后复查时比对图片块；不给出时不比对。 */
   readonly protection?: Pick<ContentImageProtection, 'recorded'>;

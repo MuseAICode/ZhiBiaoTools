@@ -1179,7 +1179,19 @@ Agent 在写作阶段写完全部正文与配图后调用 `check-word-count` 统
 - **阶段**：阶段名 `word-adjusting`（序号 2），提示词与桌面版相同（续跑时要求已发出则只发“继续之前的任务”），只开 `adjust-word-count` 与 `request-termination`；`adjust-word-count` 在 `longTools` 中由执行者执行（7.60 节），状态随每条提示词之后的检查点保存。提交校验与写作阶段相同（结果清单、各节、图片保护的图片块、配图产物）。提交通过而字数校正还没有完成（Agent 没有调用工具就结束）时重发阶段提示词（与桌面版相同）。
 - **完成**：写完成日志，各目标小节以提交校验读到的内容整体重新入库（`saveContentWritingResult`，带输入签名，配图引用换成图片产物 id），运行进度写入各节字数。
 - **续跑与重试**：正文已入库后续跑不再写作、直接进入本阶段；本阶段结束后续跑不再打开沙箱。字数校正中失败可以重试（`contentGenerationRetrySourceIn`：正文已入库、本阶段还没有结束），与桌面版相同走写作中失败的续接（开始日志相同），接着失败任务的会话与本阶段的状态。
-- 本阶段结束后，去表格（8.10e5b）与一致性审计（8.10f）接入之前，任务以 `TECHNICAL_PLAN_CONTENT_STAGE_UNAVAILABLE` 结束。
+- 本阶段结束后进入去表格（7.64 节，8.10e5b）；本阶段返回之后的写作状态（进入字数校正时图片保护随之进入），交给去表格沿用。整体重新入库由 `resaveContentWriting` 完成，与去表格共用。
+
+### 7.64 实现（路线图 8.10e5b）：去表格阶段接入任务
+
+模块 `server/src/technicalPlan/contentTableCleanupStage.ts`，取代桌面版 `runContentGenerationAgent` 中去表格的部分（`finishConsistency` 的进入判断、`table-cleaning` 阶段的提示词、工具限制、提交校验与 `continueTask`）。#149 用户决定：一致性审计（8.10f）接入之前，去表格接在字数校正之后；8.10f 接入时插到两者之间，最终顺序与桌面版相同。
+
+- **进入**：字数校正结束之后，在同一会话中。生成配置的表格需求不是“不要”时本阶段随即结束（检查点中记为跳过）；否则进入图片保护（已进入时不变）、建立 `remove-section-tables` 的状态（`createTableCleanupState`，7.61 节）并保存检查点。桌面版进入时没有日志，这里同样没有。
+- **阶段**：阶段名 `table-cleaning`（序号 4，3 留给一致性审计），提示词与桌面版相同（`buildTableCleanupPrompt`；续跑时要求已发出则只发“继续之前的任务”），只开 `remove-section-tables` 与 `request-termination`；`remove-section-tables` 在 `longTools` 中由执行者执行（7.62 节），状态随每条提示词之后的检查点保存。
+- **提交校验**：写作阶段的检查之外，工具已提交（复查之后）时加入残留数据表格（`collectTableSubmissionIssues`，`quality` 级别；复查后保留表格的小节豁免），与桌面版相同；残留表格写进问题清单（`table` 类型）。只有 `quality` 问题时提交校验仍给出结果（`contentSubmissionReport` 只在有阻塞问题时不给出），提交策略按次数放行后照常入库。提交通过而工具还没有提交（Agent 没有调用工具就结束）时重发阶段提示词。
+- **完成**：`completeTableCleanup`，写完成日志（与桌面版相同），以提交校验读到的内容整体重新入库（同 7.63 节）。
+- **续跑与重试**：字数校正结束后续跑进入本阶段；本阶段结束后续跑不再打开沙箱。去表格中失败可以重试（`contentGenerationRetrySourceIn`：本阶段还没有结束），已进入去表格时开始日志只有“继续正文任务”一行（桌面版 `continuingTableCleanup`），接着失败任务的会话与本阶段的状态。
+- **提交问题修复**：`fix-submission-issues` 不在本阶段的工具中（与桌面版相同），桌面版按去表格状态设置的 `preserveDataTables` 与修复后复查的残留表格只在去表格之后仍开放该工具的阶段起作用，桌面版之后的格式检测同样不开放它，所以不接入。
+- 本阶段结束后，一致性审计（8.10f）、格式检测（8.10h）等接入之前，任务以 `TECHNICAL_PLAN_CONTENT_STAGE_UNAVAILABLE` 结束。
 
 ## 8. 部署架构
 

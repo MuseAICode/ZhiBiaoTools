@@ -113,6 +113,9 @@ const writingStage = await import('../../src/technicalPlan/contentWritingStage.t
 const { CONTENT_IMAGE_NOT_GENERATED_MESSAGE } = await import('../../src/technicalPlan/contentImageArtifacts.ts');
 const imageProtectionModule = await import('../../src/technicalPlan/contentImageProtection.ts');
 const writingModule = await import('../../src/technicalPlan/contentWriting.ts');
+const tableModule = await import('../../src/technicalPlan/contentTableCleanup.ts');
+const tableStage = await import('../../src/technicalPlan/contentTableCleanupStage.ts');
+const submissionModule = await import('../../src/technicalPlan/contentSubmission.ts');
 
 // 桌面版依赖 client/ 的 ajv、cheerio 等（CI 的 server 任务不安装 client/ 的依赖）：ajv 换成 server/ 中同一版本（8.20.0）的，只在基础编排之后
 // 的阶段用到的 cheerio、docx、electron、image-size、mime-types 换成桩（任意属性与调用都返回桩本身，模块加载时读取的常量不报错），
@@ -378,7 +381,7 @@ interface FakeRun {
   removed: string[][];
   /** 工作区（readFiles 读取；baseline.write、writeFiles 写入）。 */
   workspace: Map<string, string>;
-  /** 字数校正阶段中 adjust-word-count 的结果（8.10e5a）。 */
+  /** 字数校正阶段中 adjust-word-count、去表格阶段中 remove-section-tables 的结果（8.10e5a / 8.10e5b）。 */
   toolResults: unknown[];
 }
 
@@ -404,6 +407,10 @@ function fakeAgent(
     originals?: Record<string, string>;
     /** 字数校正阶段每条提示词是否调用 adjust-word-count（依次取，用完后为调用；8.10e5a）。 */
     wordAdjustCalls?: boolean[];
+    /** 去表格阶段每条提示词是否调用 remove-section-tables（依次取，用完后为调用；8.10e5b）。 */
+    tableCleanupCalls?: boolean[];
+    /** 去表格阶段调用工具之后、提交之前 Agent 写出的文件（8.10e5b）。 */
+    afterTableCleanup?: Record<string, string>;
   } = {},
 ): { agent: JobAgent; record: FakeRun } {
   const workspace = new Map(Object.entries(options.files ?? {}));
@@ -422,6 +429,7 @@ function fakeAgent(
     toolResults: [],
   };
   const wordAdjustCalls = [...(options.wordAdjustCalls ?? [])];
+  const tableCleanupCalls = [...(options.tableCleanupCalls ?? [])];
   const resumed = options.resumed ?? false;
   const originals = new Map(Object.entries(options.originals ?? {}).map(([path, content]) => [path, Buffer.from(content, 'utf8')]));
   const run = {
@@ -474,6 +482,10 @@ function fakeAgent(
       if (stage.stage === 'generating') for (const [path, content] of Object.entries(options.writingFiles ?? {})) workspace.set(path, content);
       if (stage.stage === 'word-adjusting' && (wordAdjustCalls.shift() ?? true)) {
         record.toolResults.push(await stage.longTools!['adjust-word-count']!({ requestId: `req-${record.stages.length}`, args: {}, signal: new AbortController().signal }));
+      }
+      if (stage.stage === 'table-cleaning' && (tableCleanupCalls.shift() ?? true)) {
+        record.toolResults.push(await stage.longTools!['remove-section-tables']!({ requestId: `req-${record.stages.length}`, args: {}, signal: new AbortController().signal }));
+        for (const [path, content] of Object.entries(options.afterTableCleanup ?? {})) workspace.set(path, content);
       }
       record.checkpoints.after = stage.checkpointAfterPrompt?.() ?? null;
       const report = await stage.validate({ attempt: 1, restored: [] });
@@ -854,7 +866,7 @@ describe('正文生成：续跑、会话与输入变化', () => {
     expect(second.record.checkpoints.explicit).toEqual([]);
   });
 
-  it('编排已保存后续跑：不再编排，直接进入写作阶段；字数校正结束后不打开沙箱、以固定错误结束；checkpoint 形状不对时失败', async () => {
+  it('编排已保存后续跑：不再编排，直接进入写作阶段；去表格结束后不打开沙箱、以固定错误结束；checkpoint 形状不对时失败', async () => {
     const { agent, record } = fakeAgent({ resumed: true });
     const server = await runServer(agent, { checkpoint: { agent: {}, task: { signature: 'sig-1', planningTargetIds: [], planned: true, targetIds: [LEAF(2)] } } });
     expect(server.error).toMatchObject(WRITING_REACHED);
@@ -866,7 +878,10 @@ describe('正文生成：续跑、会话与输入变化', () => {
     const writing = { targetIds: [LEAF(2)], planningHandoff: false, localRegeneration: false, generate: { attempts: {}, warmups: 0 }, protection: { active: false }, saved: true };
     const done = fakeAgent({ resumed: true });
     const finished = await runServer(done.agent, {
-      checkpoint: { agent: {}, task: { signature: 'sig-1', planningTargetIds: [], planned: true, targetIds: [LEAF(2)], writing, wordAdjust: { tool: null, saved: true } } },
+      checkpoint: {
+        agent: {},
+        task: { signature: 'sig-1', planningTargetIds: [], planned: true, targetIds: [LEAF(2)], writing, wordAdjust: { tool: null, saved: true }, tableCleanup: { tool: null, saved: true } },
+      },
     });
     expect(finished.error).toMatchObject(STAGE_UNAVAILABLE);
     expect(done.record.opened).toEqual([]);
@@ -890,6 +905,14 @@ describe('正文生成：续跑、会话与输入变化', () => {
       { signature: 'sig-1', writing, wordAdjust: { tool: { adjust: null, attempts: {}, warmups: 0 } } },
       { signature: 'sig-1', writing, wordAdjust: { tool: null, saved: true, extra: 1 } },
       { signature: 'sig-1', writing, wordAdjust: 'skipped' },
+      // 8.10e5b：去表格的状态（只能在字数校正结束之后；跳过时随即结束；进入时须有去表格状态；已结束时去表格已完成）。
+      { signature: 'sig-1', writing, wordAdjust: { tool: null }, tableCleanup: { tool: null, saved: true } },
+      { signature: 'sig-1', writing, tableCleanup: { tool: null, saved: true } },
+      { signature: 'sig-1', writing, wordAdjust: { tool: null, saved: true }, tableCleanup: { tool: null } },
+      { signature: 'sig-1', writing, wordAdjust: { tool: null, saved: true }, tableCleanup: { tool: { cleanup: null, attempts: {} } } },
+      { signature: 'sig-1', writing, wordAdjust: { tool: null, saved: true }, tableCleanup: { tool: { cleanup: { status: 'running' }, attempts: {} } } },
+      { signature: 'sig-1', writing, wordAdjust: { tool: null, saved: true }, tableCleanup: { tool: { cleanup: tableModule.createTableCleanupState(), attempts: {} }, saved: true } },
+      { signature: 'sig-1', writing, wordAdjust: { tool: null, saved: true }, tableCleanup: { tool: null, saved: true, extra: 1 } },
     ]) {
       const broken = await runServer(fakeAgent().agent, { checkpoint: { task } });
       expect(broken.error).toMatchObject({ code: 'TECHNICAL_PLAN_FAILED' });
@@ -1136,8 +1159,10 @@ describe('正文写作阶段（8.10c3c1）', () => {
     expect(server.logs.at(-2)).toBe(`正文写作完成，6 个小节的正文已保存，共 ${total} 字。`);
     // 8.10e5a：未开启字数修复，不进入字数校正（日志与桌面版相同），本阶段随即结束；不再打开字数校正阶段、不再入库。
     expect(server.logs.at(-1)).toMatch(new RegExp(`^首次正文生成：本轮目标 \\d+ 字，实际 ${total} 字；未开启字数修复，进入一致性审计。$`));
-    expect(record.checkpoints.explicit.at(-2)).toMatchObject({ task: { writing: { saved: true } }, progress: 85 });
-    expect(record.checkpoints.explicit.at(-1)).toMatchObject({ task: { writing: { saved: true }, wordAdjust: { tool: null, saved: true } }, progress: 86 });
+    expect(record.checkpoints.explicit.at(-3)).toMatchObject({ task: { writing: { saved: true } }, progress: 85 });
+    expect(record.checkpoints.explicit.at(-2)).toMatchObject({ task: { writing: { saved: true }, wordAdjust: { tool: null, saved: true } }, progress: 86 });
+    // 8.10e5b：表格需求不是“不要”，不进入去表格（与桌面版 finishConsistency 相同），本阶段随即结束。
+    expect(record.checkpoints.explicit.at(-1)).toMatchObject({ task: { wordAdjust: { tool: null, saved: true }, tableCleanup: { tool: null, saved: true } }, progress: 90 });
     expect(record.stages.map((stage) => stage.stage)).toEqual(['content-planning', 'generating']);
     // 8.10d5b：作废的范围是本任务记下的配图产物（这里没有）与参与写作的任务创建的图片；作废了配图时写一条日志。
     expect(saved.input.images).toEqual({ artifactIds: [], jobIds: ['job-1'] });
@@ -1498,7 +1523,7 @@ describe('正文写作中失败后重试（8.10c3c2）', () => {
     expect(fake.writingSaved).toHaveLength(1);
     expect(fake.writingSaved[0]!.input.bodies.map((body: { nodeId: string }) => body.nodeId)).toEqual(AI_LEAVES);
     expect(fake.writingSaved[0]!.input.images).toEqual({ artifactIds: ['00000000-0000-4000-8000-00000000a001'], jobIds: [FAILED, 'job-1'] });
-    expect(record.checkpoints.explicit.at(-2)).toMatchObject({ task: { planned: true, targetIds: AI_LEAVES, writing: { saved: true } }, progress: 85 });
+    expect(record.checkpoints.explicit.at(-3)).toMatchObject({ task: { planned: true, targetIds: AI_LEAVES, writing: { saved: true } }, progress: 85 });
     expect(record.workspace.get('任务/正文生成.json')).toBe('{}');
   });
 
@@ -1515,9 +1540,9 @@ describe('正文写作中失败后重试（8.10c3c2）', () => {
     expect((record.checkpoints.explicit[0]!.task as any).writing).toMatchObject({ targetIds: AI_LEAVES, planningHandoff: true, localRegeneration: false });
   });
 
-  it('不能续接：字数校正已结束（8.10e5a）、没有本轮目标时失败，不打开沙箱', async () => {
+  it('不能续接：去表格已结束（8.10e5b）、没有本轮目标时失败，不打开沙箱', async () => {
     for (const task of [
-      failedTask({ writing: { ...writing, saved: true }, wordAdjust: { tool: null, saved: true } }),
+      failedTask({ writing: { ...writing, saved: true }, wordAdjust: { tool: null, saved: true }, tableCleanup: { tool: null, saved: true } }),
       failedTask({ targetIds: [] }),
       failedTask({ targetIds: undefined }),
     ]) {
@@ -1632,7 +1657,7 @@ describe('字数校正阶段（8.10e5a）', () => {
     expect(Object.keys(saved.input.runtime.section_words)).toEqual(AI_LEAVES);
     expect(saved.input.runtime.phase).toBe('generating');
     expect(server.logs.at(-1)).toMatch(/^字数校正后的正文已保存，6 个小节，共 \d+ 字。$/);
-    expect(record.checkpoints.explicit.at(-1)).toMatchObject({ task: { writing: { saved: true }, wordAdjust: { tool: { adjust: { status: 'completed' } }, saved: true } }, progress: 88 });
+    expect(record.checkpoints.explicit.at(-2)).toMatchObject({ task: { writing: { saved: true }, wordAdjust: { tool: { adjust: { status: 'completed' } }, saved: true } }, progress: 88 });
   });
 
   it('Agent 没有调用工具就结束：重发阶段提示词（与桌面版 continueTask 相同），调用后完成', async () => {
@@ -1680,7 +1705,10 @@ describe('字数校正阶段（8.10e5a）', () => {
     expect(server.logs.at(-1)).toMatch(/^首次正文生成：本轮目标 36000 字，实际 \d+ 字；进入一致性审计。$/);
     expect(stagesOf(record)).toEqual([]);
     expect(fake.writingSaved).toEqual([]);
-    expect(record.checkpoints.explicit).toEqual([{ task: task({ wordAdjust: { tool: null, saved: true } }), progress: 86 }]);
+    expect(record.checkpoints.explicit).toEqual([
+      { task: task({ wordAdjust: { tool: null, saved: true } }), progress: 86 },
+      { task: task({ wordAdjust: { tool: null, saved: true }, tableCleanup: { tool: null, saved: true } }), progress: 90 },
+    ]);
     // 各节都不足 100 字：没有可调整的小节。
     const short = Object.fromEntries(AI_LEAVES.map((id) => [contentSectionFile(id), '<p id="s_p001">短</p>']));
     fake.state = baseState({ contentGenerationPlans: plans, contentGenerationRuntime: runtime, contentGenerationOptions: { ...OPTIONS, wordCountRepair: true } });
@@ -1740,6 +1768,238 @@ describe('字数校正阶段（8.10e5a）', () => {
       expect(server.error).toMatchObject(STAGE_UNAVAILABLE);
       expect(record.stages.map((stage) => stage.stage)).toEqual(['word-adjusting']);
       expect(record.stages[0]!.prompt).toContain('现在执行字数校正');
+    });
+  });
+});
+
+describe('去表格阶段（8.10e5b）', () => {
+  const { contentSectionFile } = writingModule;
+  // 桌面版的阶段工具（顶层任务的 report-failure 即 request-termination）。
+  const desktopTableTools = loadDesktop('../../../client/electron/services/contentGenerationTableTools.cjs') as { TABLE_CLEANUP_TOOLS: string[] };
+  const plan = { writing_focus: '重点', target_words: 1000, image_suitability_score: 1, knowledge: { item_ids: [] }, table: { needed: false, purpose: '' } };
+  const plans = Object.fromEntries(AI_LEAVES.map((id) => [id, { plan_version: 6, plan, table_requirement: 'none' }]));
+  const runtime = { generation_started: true, phase: 'generating', completed_stages: ['planning'], section_words: {}, pending_item_ids: [] };
+  const paragraph = (n: number) => `<!-- app:block -->\n<p id="s_p001">第 ${n} 节说明施工组织安排与责任分工。</p>`;
+  const table = (days: number) =>
+    `<!-- app:block -->\n<table id="s_t001" data-app-preset="headerRow"><caption>工期安排</caption><thead><tr><th scope="col">项目</th><th scope="col">天数</th></tr></thead><tbody><tr><td>工期</td><td>${days}</td></tr></tbody></table>`;
+  // 第 1、2 节各有一个数据表格（工期 31、32 天），其余没有表格。
+  const sectionHtml = (n: number) => (n <= 2 ? `${paragraph(n)}\n\n${table(30 + n)}` : paragraph(n));
+  const manifest = JSON.stringify({ sections: AI_LEAVES.map((id) => ({ section_id: id, file: contentSectionFile(id), words: 10 })) });
+  const files = { ...Object.fromEntries(AI_LEAVES.map((id, index) => [contentSectionFile(id), sectionHtml(index + 1)])), '正文生成结果.json': manifest };
+  const writing = {
+    targetIds: AI_LEAVES,
+    planningHandoff: true,
+    localRegeneration: false,
+    generate: { attempts: {}, warmups: 0 },
+    protection: { active: false },
+    images: { assets: {} },
+    imageGeneration: { attempts: {} },
+    jobIds: ['job-1'],
+    saved: true,
+  };
+  const task = (overrides: Record<string, unknown> = {}) => ({
+    signature: 'sig-1',
+    planningTargetIds: [],
+    planned: true,
+    targetIds: AI_LEAVES,
+    writing,
+    wordAdjust: { tool: null, saved: true },
+    ...overrides,
+  });
+  /** 转换的回复：按原表的天数写成段落（fail 中的天数给出不可用的回复，两次都不可用即本表失败、保留原表）。 */
+  const converter = (fail: readonly number[] = []) => {
+    const calls: string[] = [];
+    const ai = {
+      async chat(request: { stepKey: string; messages: { content: string }[] }) {
+        calls.push(request.stepKey);
+        const days = Number(/<td>(\d+)<\/td>/.exec(request.messages.map((message) => message.content).join('\n'))![1]);
+        const content = fail.includes(days) ? '无法转换' : `<p>工期 ${days} 天</p>`;
+        return { requestId: 'r', content, reasoningContent: '', toolCalls: [], finishReason: 'stop', aborted: false, reused: false, usage: {}, billing: { status: 'billed', amount: 0n } };
+      },
+    };
+    return { ai, calls };
+  };
+  const stagesOf = (record: FakeRun) => record.stages.filter((stage) => stage.stage === 'table-cleaning');
+
+  beforeEach(() => {
+    fake.state = baseState({ contentGenerationPlans: plans, contentGenerationRuntime: runtime, contentGenerationOptions: { ...OPTIONS, tableRequirement: 'none' } });
+  });
+
+  it('进入：表格需求为“不要”时进入图片保护并保存状态；阶段的提示词、工具与桌面版相同，remove-section-tables 由执行者执行；完成后写完成日志、整体重新入库', async () => {
+    const { ai, calls } = converter();
+    const { agent, record } = fakeAgent({ resumed: true, files });
+    const server = await runServer(agent, { checkpoint: { agent: {}, task: task() }, ai });
+    expect(server.error).toMatchObject(STAGE_UNAVAILABLE);
+    // 不再写作、不再字数校正。
+    expect(record.stages.map((stage) => stage.stage)).toEqual(['table-cleaning']);
+    expect(record.written.filter((item) => item.group === 'content-writing-inputs')).toEqual([]);
+    // 进入：图片保护（没有图片：记录为空，不登记）与去表格的初始状态随检查点保存（桌面版进入时没有日志）。
+    const entered = record.checkpoints.explicit[0]!;
+    expect(entered.progress).toBe(90);
+    expect((entered.task as any).writing.protection).toEqual({ active: true });
+    expect((entered.task as any).wordAdjust).toEqual({ tool: null, saved: true });
+    expect((entered.task as any).tableCleanup).toEqual({ tool: { cleanup: tableModule.createTableCleanupState(), attempts: {} } });
+    // 阶段：与桌面版 table-cleaning 相同。
+    const stage = stagesOf(record)[0]!;
+    expect(stage.stageIndex).toBe(4);
+    expect(stage.prompt).toBe(tableModule.buildTableCleanupPrompt(tableModule.createTableCleanupState()));
+    expect(stage.tools).toEqual(desktopTableTools.TABLE_CLEANUP_TOOLS.map((tool) => (tool === 'report-failure' ? 'request-termination' : tool)));
+    expect(stage.tools).toEqual(tableStage.CONTENT_TABLE_CLEANUP_TOOLS);
+    expect(Object.keys(stage.longTools!)).toEqual(['remove-section-tables']);
+    expect(stage.outputFile).toBe('正文生成结果.json');
+    expect(stage.maxExecutionRetries).toBe(1);
+    expect(await stage.retryPrompt!({ reason: 'x', attempt: 1, maxRetries: 1 })).toBe('继续之前的任务');
+    // 工具执行：两个表格各一次请求，写回工作区；提示词之后的检查点带上工具的状态（已提交、待完成）。
+    expect(calls).toHaveLength(2);
+    expect(record.toolResults).toEqual([{ sections: 2, converted: 2, remaining: [] }]);
+    const after = (record.checkpoints.after as any).tableCleanup.tool;
+    expect(after.cleanup).toMatchObject({ status: 'running', submission: {}, completed_section_ids: [LEAF(1), LEAF(2)] });
+    expect(Object.values(after.attempts)).toEqual([1, 1]);
+    // 提交校验：工具已提交，没有残留表格。
+    expect(record.reports.at(-1)!.issues).toEqual([]);
+    // 完成：完成日志与桌面版 onTableCleanupProgress 相同，整体重新入库（转换后的内容）。
+    expect(server.logs).toContain('去表格完成，已处理 2 个小节，图片表格保留。');
+    expect(fake.writingSaved).toHaveLength(1);
+    const saved = fake.writingSaved[0]!;
+    expect(saved.signature).toBe('sig-1');
+    expect(saved.input.bodies.map((body: { nodeId: string }) => body.nodeId)).toEqual(AI_LEAVES);
+    for (const [index, body] of (saved.input.bodies as { html: string }[]).entries()) {
+      expect(body.html).toBe(record.workspace.get(contentSectionFile(AI_LEAVES[index]!)));
+      expect(body.html).not.toContain('<table');
+    }
+    expect(saved.input.bodies[0].html).toContain('工期 31 天');
+    expect(saved.input.images).toEqual({ artifactIds: [], jobIds: ['job-1'] });
+    expect(saved.input.runtime.phase).toBe('generating');
+    expect(server.logs.at(-1)).toMatch(/^去表格后的正文已保存，6 个小节，共 \d+ 字。$/);
+    expect(record.checkpoints.explicit.at(-1)).toMatchObject({
+      task: { writing: { saved: true, protection: { active: true } }, wordAdjust: { saved: true }, tableCleanup: { tool: { cleanup: { status: 'completed', submission: null } }, saved: true } },
+      progress: 92,
+    });
+  });
+
+  it('表格需求不是“不要”：不进入（与桌面版 finishConsistency 相同），本阶段随即结束，不读取各节、不进入图片保护', async () => {
+    fake.state = baseState({ contentGenerationPlans: plans, contentGenerationRuntime: runtime, contentGenerationOptions: { ...OPTIONS, tableRequirement: 'light' } });
+    const { agent, record } = fakeAgent({ resumed: true, files });
+    const server = await runServer(agent, { checkpoint: { agent: {}, task: task() } });
+    expect(server.error).toMatchObject(STAGE_UNAVAILABLE);
+    expect(record.stages).toEqual([]);
+    expect(fake.writingSaved).toEqual([]);
+    expect(record.checkpoints.explicit).toEqual([{ task: task({ tableCleanup: { tool: null, saved: true } }), progress: 90 }]);
+  });
+
+  it('Agent 没有调用工具就结束：不检查残留表格，重发阶段提示词（与桌面版 continueTask 相同），调用后完成', async () => {
+    const { ai } = converter();
+    const { agent, record } = fakeAgent({ resumed: true, files, tableCleanupCalls: [false, false, true] });
+    const server = await runServer(agent, { checkpoint: { agent: {}, task: task() }, ai });
+    expect(server.error).toMatchObject(STAGE_UNAVAILABLE);
+    const stages = stagesOf(record);
+    expect(stages).toHaveLength(3);
+    expect(stages[1]!.prompt).toBe(stages[0]!.prompt);
+    expect(stages[2]!.prompt).toBe(stages[0]!.prompt);
+    // 工具提交之前各节仍有表格，但不报残留表格（与桌面版 validateContentStageSubmission 相同）。
+    expect(record.reports[0]!.issues).toEqual([]);
+    expect(fake.writingSaved).toHaveLength(1);
+  });
+
+  it('提交校验的残留数据表格（与桌面版 collectTableSubmissionIssues 相同）：工具提交后仍有表格的小节为 quality 问题，复查后保留表格的小节豁免；问题清单含 table 类型', async () => {
+    // 第 2 节转换失败（保留原表，复查后记为保留表格的小节）；工具返回后 Agent 又在第 3 节写入一个表格。
+    const { ai } = converter([32]);
+    const third = `${paragraph(3)}\n\n${table(33)}`;
+    const { agent, record } = fakeAgent({ resumed: true, files, afterTableCleanup: { [contentSectionFile(LEAF(3))]: third } });
+    const server = await runServer(agent, { checkpoint: { agent: {}, task: task() }, ai });
+    expect(server.error).toMatchObject(STAGE_UNAVAILABLE);
+    expect(record.toolResults[0]).toMatchObject({ sections: 2, converted: 1, remaining: [{ title: expect.any(String), reason: '没有输出段落或列表' }] });
+    const issues = record.reports.at(-1)!.issues;
+    expect(issues).toEqual([{ severity: 'quality', message: tableModule.CONTENT_TABLE_ISSUE_MESSAGE }]);
+    // 只有 quality 问题时提交校验给出结果，提交策略放行后照常入库。
+    expect(record.reports.at(-1)!.value).toMatchObject({ sections: expect.any(Array) });
+    expect(fake.writingSaved).toHaveLength(1);
+    // quality 问题不阻塞（提交策略按次数放行，见 src/agent/submission.ts），完成日志列出保留表格的小节。
+    const final = (record.checkpoints.explicit.at(-1)!.task as any).tableCleanup.tool.cleanup;
+    expect(server.logs).toContain(tableModule.tableCleanupCompletedLog(final));
+    expect(server.logs.find((line) => line.startsWith('去表格结束'))).toMatch(/^去表格结束：转换 1 节，1 节保留表格——/);
+    // 问题清单（修复说明）中的残留表格与桌面版 contentSubmissionInstructions 相同，归入小节问题。
+    const inspected = { section: { section_id: LEAF(3), title: '第三节', file: contentSectionFile(LEAF(3)), words: 10 }, facts: tableModule.contentSectionFacts(third) };
+    const repair = submissionModule.contentSubmissionRepair(tableModule.collectTableSubmissionIssues([inspected]), { mode: 'normal', protectionActive: true });
+    expect(JSON.parse(repair.issuesFile!.content).issues).toEqual([{ ...inspected.section, type: 'table', severity: 'quality', message: tableModule.CONTENT_TABLE_ISSUE_MESSAGE, fixable: true }]);
+    expect(repair.prompt).toContain('由你直接修改对应小节');
+    // 最低目标修复只列阻塞问题（与桌面版相同）。
+    expect(submissionModule.contentSubmissionRepair(tableModule.collectTableSubmissionIssues([inspected]), { mode: 'minimum', protectionActive: true }).issuesFile).toBeNull();
+  });
+
+  it('续跑（要求已发出）：只发“继续之前的任务”，不再进入，工具状态沿用 checkpoint（已提交时不再调用模型）', async () => {
+    const first = fakeAgent({ resumed: true, files });
+    await runServer(first.agent, { checkpoint: { agent: {}, task: task() }, ai: converter().ai });
+    const submitted = (first.record.checkpoints.after as any).tableCleanup.tool;
+    fake.writingSaved = [];
+    const { ai, calls } = converter();
+    const { agent, record } = fakeAgent({ resumed: true, files: Object.fromEntries(first.record.workspace), promptedStage: 'table-cleaning' });
+    const server = await runServer(agent, { checkpoint: { agent: {}, task: task({ writing: { ...writing, protection: { active: true } }, tableCleanup: { tool: submitted } }) }, ai });
+    expect(server.error).toMatchObject(STAGE_UNAVAILABLE);
+    expect(stagesOf(record)[0]!.prompt).toBe('继续之前的任务');
+    expect(record.checkpoints.explicit.filter((item) => item.progress === 90)).toEqual([]);
+    expect(calls).toEqual([]);
+    expect(record.toolResults[0]).toEqual(tableModule.tableCleanupResult(submitted.cleanup));
+    expect(fake.writingSaved).toHaveLength(1);
+  });
+
+  it('接在字数校正之后：图片保护沿用字数校正进入时的状态（不重新记录）', async () => {
+    const { ai } = converter();
+    const { agent, record } = fakeAgent({ resumed: true, files });
+    const protectedWriting = { ...writing, protection: { active: true } };
+    const server = await runServer(agent, { checkpoint: { agent: {}, task: task({ writing: protectedWriting }) }, ai });
+    expect(server.error).toMatchObject(STAGE_UNAVAILABLE);
+    expect((record.checkpoints.explicit[0]!.task as any).writing).toEqual(protectedWriting);
+    expect(fake.writingSaved).toHaveLength(1);
+  });
+
+  it('入库时签名不符失败；模型未选择时暂停', async () => {
+    fake.writingSignature = 'other';
+    const changed = await runServer(fakeAgent({ resumed: true, files }).agent, { checkpoint: { agent: {}, task: task() }, ai: converter().ai });
+    expect(changed.error).toMatchObject({ code: 'TECHNICAL_PLAN_INPUT_CHANGED' });
+    fake.writingSignature = null;
+    const { JobModelUnavailableError } = await import('../../src/jobs/definitions.ts');
+    fake.model = new JobError('AI_MODEL_NOT_CONFIGURED', '尚未选择文本模型，请先在设置中选择模型');
+    const paused = await runServer(fakeAgent({ resumed: true, files }).agent, { checkpoint: { agent: {}, task: task() }, ai: converter().ai });
+    expect(paused.error).toBeInstanceOf(JobModelUnavailableError);
+    expect(fake.writingSaved).toEqual([]);
+  });
+
+  describe('去表格中失败后重试（与桌面版 continuingTableCleanup 相同）', () => {
+    const FAILED = '00000000-0000-4000-8000-0000000000f1';
+    const SOURCE = { version: 1, session: 's.jsonl', stage: 'table-cleaning', stageIndex: 4, promptedStage: 'table-cleaning', snapshot: 'snap-1' };
+
+    it('接着失败任务的会话（保留阶段）：不再写作与字数校正，沿用去表格的状态，只发“继续之前的任务”；开始日志与桌面版相同（不数已有正文）；完成后入库', async () => {
+      const entered = task({ writing: { ...writing, protection: { active: true } }, tableCleanup: { tool: { cleanup: tableModule.createTableCleanupState(), attempts: {} } } });
+      fake.retry = { jobId: FAILED, regenerate: false, state: structuredClone(SOURCE), task: entered };
+      const desktopRun = await runDesktop(
+        // 桌面版按运行进度的阶段判断（进入去表格时为 table-cleaning）。
+        { ...fake.state, contentGenerationRuntime: { ...runtime, phase: 'table-cleaning' }, desktopContentGenerationTask: { status: 'error', stats: { content: {} } } },
+        null,
+        { retryFailedSections: true },
+        { phase: 'table-cleaning', prompted_stage: 'table-cleaning' },
+      );
+      const { agent, record } = fakeAgent({ stage: 'table-cleaning', promptedStage: 'table-cleaning', files });
+      const server = await runServer(agent, { retryOf: FAILED, ai: converter().ai });
+      expect(server.error).toMatchObject(STAGE_UNAVAILABLE);
+      expect(record.opened).toEqual([{ continueFrom: SOURCE, retainStages: true }]);
+      expect(record.stages.map((stage) => stage.stage)).toEqual(['table-cleaning']);
+      expect(record.stages[0]!.prompt).toBe('继续之前的任务');
+      const startLogs = server.logs.slice(0, server.logs.indexOf('全文一致性审计为必做阶段，正文扩写完成后将使用 Agent 检查并修复事实冲突。') + 1);
+      expect(startLogs[0]).toBe('继续正文任务，共 6 个小节。');
+      expect(startLogs[1]).toMatch(/^文本模型并发上限：/);
+      expect(desktopRun.logs.slice(0, startLogs.length)).toEqual(startLogs);
+      expect(fake.writingSaved).toHaveLength(1);
+    });
+
+    it('字数校正已结束、去表格状态还没有保存（进入时失败）：重试时进入去表格', async () => {
+      fake.retry = { jobId: FAILED, regenerate: false, state: structuredClone({ ...SOURCE, stage: 'generating', stageIndex: 1, promptedStage: 'generating' }), task: task() };
+      const { agent, record } = fakeAgent({ stage: 'generating', promptedStage: 'generating', files });
+      const server = await runServer(agent, { retryOf: FAILED, ai: converter().ai });
+      expect(server.error).toMatchObject(STAGE_UNAVAILABLE);
+      expect(record.stages.map((stage) => stage.stage)).toEqual(['table-cleaning']);
+      expect(record.stages[0]!.prompt).toContain('现在执行去表格');
+      expect(server.logs.slice(0, 2)).toEqual(['继续正文任务，共 6 个小节。', '已有正文 6 节保留，不重新生成；本次补齐 0 节。']);
     });
   });
 });

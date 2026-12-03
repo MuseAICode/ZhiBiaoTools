@@ -23,8 +23,15 @@ import { JobError, JobInterruptedError, JobStorageQuotaError, type JobContext } 
 import { bindContentImageArtifacts } from './contentImageArtifacts.ts';
 import { createContentImageProtection } from './contentImageProtection.ts';
 import type { ContentWordControl, LeafContext } from './contentPlanning.ts';
-import { createContentImageAssets } from './contentSectionImageRender.ts';
-import { contentSubmissionRepair, contentSubmissionReport, type ContentSectionSummary, type ContentSubmissionFile, type ContentSubmissionIssue } from './contentSubmission.ts';
+import { createContentImageAssets, type ContentImageAssets } from './contentSectionImageRender.ts';
+import {
+  contentSubmissionRepair,
+  contentSubmissionReport,
+  type ContentSectionSummary,
+  type ContentSubmissionFile,
+  type ContentSubmissionIssue,
+  type ContentSubmissionTarget,
+} from './contentSubmission.ts';
 import {
   ADJUST_WORD_COUNT_TOOL,
   buildWordAdjustPrompt,
@@ -110,10 +117,16 @@ export interface ContentWordAdjustStageInput {
   readonly wordControl: ContentWordControl;
 }
 
+/** 字数校正阶段的结果：本阶段的状态与之后的写作状态（进入字数校正时图片保护随之进入）。 */
+export interface ContentWordAdjustStageResult {
+  readonly writing: ContentWritingState;
+  readonly wordAdjust: ContentWordAdjustStageState;
+}
+
 /** 字数校正阶段（见文件头）。本阶段结束（跳过或校正后的正文已入库）后返回它的状态。 */
-export async function runContentWordAdjustStage(input: ContentWordAdjustStageInput): Promise<ContentWordAdjustStageState> {
+export async function runContentWordAdjustStage(input: ContentWordAdjustStageInput): Promise<ContentWordAdjustStageResult> {
   const { context, run, projectId, signature, state, leaves } = input;
-  if (input.wordAdjust?.saved) return input.wordAdjust;
+  if (input.wordAdjust?.saved) return { writing: input.writing, wordAdjust: input.wordAdjust };
   const { db, tenant } = context;
   const { files, materials, submissionTargets } = await prepareContentWritingMaterials({
     context,
@@ -144,7 +157,7 @@ export async function runContentWordAdjustStage(input: ContentWordAdjustStageInp
     if (!plan?.jobs.length) {
       const skipped: ContentWordAdjustStageState = { tool: null, saved: true };
       await run.checkpoint({ ...input.taskState, writing, wordAdjust: skipped }, 86);
-      return skipped;
+      return { writing, wordAdjust: skipped };
     }
     // 先记录图片保护（已进入时不变），字数校正以此比对图片块（与桌面版 imageProtection.enter(WORD_ADJUST_TOOLS) 相同）。
     // 记录过大（含图片的表格与图片块合计超过上限）时 enter 给出的是交给 Agent 的说明；这里不在工具调用中，按任务失败结束。
@@ -212,10 +225,35 @@ export async function runContentWordAdjustStage(input: ContentWordAdjustStageInp
   await context.log(wordAdjustCompletedLog(finished.adjust!));
 
   // 入库：提交校验读到的同一份内容整体替换（与写作阶段相同）。
-  const accepted = checked.last;
-  const bodies = submissionTargets.map((target) => ({
+  await resaveContentWriting({ context, projectId, signature, state, writing, targets: submissionTargets, files: checked.last.files, sections, assets, label: '字数校正' });
+  const result: ContentWordAdjustStageState = { tool: finished, saved: true };
+  const after: ContentWritingState = { ...writing, protection: protection.state() };
+  await run.checkpoint({ ...input.taskState, writing: after, wordAdjust: result }, 88);
+  return { writing: after, wordAdjust: result };
+}
+
+/**
+ * 阶段结束后的整体重新入库（字数校正 8.10e5a、去表格 8.10e5b 共用）：各目标小节以提交校验读到的同一份内容替换（saveContentWritingResult，
+ * 带输入签名；配图引用换成图片产物 id，作废范围与写作阶段相同），运行进度写入各节字数；之后写一条“<label>后的正文已保存”日志。
+ */
+export async function resaveContentWriting(input: {
+  readonly context: JobContext<unknown>;
+  readonly projectId: string;
+  readonly signature: string;
+  readonly state: TechnicalPlanState;
+  readonly writing: ContentWritingState;
+  readonly targets: readonly ContentSubmissionTarget[];
+  /** 提交校验读到的文件（通过时各目标小节都在其中且已读出）。 */
+  readonly files: ReadonlyMap<string, ContentSubmissionFile>;
+  readonly sections: readonly ContentSectionSummary[];
+  readonly assets: Pick<ContentImageAssets, 'artifactId'>;
+  readonly label: string;
+}): Promise<void> {
+  const { context, projectId, signature, state, writing, targets, files, sections, assets } = input;
+  const { db, tenant } = context;
+  const bodies = targets.map((target) => ({
     nodeId: target.id,
-    html: bindContentImageArtifacts(accepted.files.get(target.file)!.data!.toString('utf8'), (path) => assets.artifactId(path)),
+    html: bindContentImageArtifacts(files.get(target.file)!.data!.toString('utf8'), (path) => assets.artifactId(path)),
   }));
   let written: Awaited<ReturnType<typeof saveContentWritingResult>>;
   try {
@@ -239,8 +277,5 @@ export async function runContentWordAdjustStage(input: ContentWordAdjustStageInp
   }
   if (!written) throw new JobError('TECHNICAL_PLAN_INPUT_CHANGED', '招标文件、解析结果、原方案、目录、生成配置或全局事实已变化，本次结果已丢弃，请重新开始');
   const totalWords = sections.reduce((sum, section) => sum + section.words, 0);
-  await context.log(`字数校正后的正文已保存，${bodies.length} 个小节，共 ${totalWords} 字。`);
-  const result: ContentWordAdjustStageState = { tool: finished, saved: true };
-  await run.checkpoint({ ...input.taskState, writing: { ...writing, protection: protection.state() }, wordAdjust: result }, 88);
-  return result;
+  await context.log(`${input.label}后的正文已保存，${bodies.length} 个小节，共 ${totalWords} 字。`);
 }
