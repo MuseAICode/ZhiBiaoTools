@@ -34,9 +34,9 @@ export const AGENT_TOOLS: readonly AgentToolDefinition<any, any>[] = Object.free
   renderMermaidImageTool,
   // 8.10d3b：AI 生图与 HTML / Mermaid 源码生成后转图、入库并逐张回填（长时工具，由执行者执行）；图片保护期间交回 Agent。
   generateSectionImagesTool,
-  // 8.10e2：字数校正阶段的逐节改写（长时工具，由执行者执行）；随 8.10e5 加入字数校正阶段的提示词。
+  // 8.10e2：字数校正阶段的逐节改写（长时工具，由执行者执行）；8.10e5a 起在字数校正阶段的提示词中启用。
   adjustWordCountTool,
-  // 8.10e4：去表格阶段的逐表转换（长时工具，由执行者执行）；随 8.10e5 加入去表格阶段的提示词。
+  // 8.10e4：去表格阶段的逐表转换（长时工具，由执行者执行）；8.10e5b 起在去表格阶段的提示词中启用。
   removeSectionTablesTool,
 ]);
 

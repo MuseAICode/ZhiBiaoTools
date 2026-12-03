@@ -536,7 +536,8 @@ async function contentProject(member: Member): Promise<{ projectId: string; inje
   const injectedId = randomUUID();
   const cleanId = randomUUID();
   await saveBidItems(appDb, member.context, projectId, { projectOverview: { status: 'success', content: '某市智慧水务平台' } });
-  await saveContentGenerationOptions(appDb, member.context, projectId, { tableRequirement: 'none', imageQuantity: 0 });
+  // 表格需求不是“不要”：本测试只看写作阶段，字数校正（未开启字数修复）与去表格（8.10e5b）随即跳过，任务在写作之后以固定错误结束。
+  await saveContentGenerationOptions(appDb, member.context, projectId, { tableRequirement: 'light', imageQuantity: 0 });
   await saveGeneratedOutline(appDb, member.context, projectId, {
     outlineData: {
       outline: [
