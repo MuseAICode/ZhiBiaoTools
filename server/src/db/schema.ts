@@ -1362,7 +1362,8 @@ export interface AgentJobLimitOverridesTable {
 
 /**
  * Agent 任务的每次执行（迁移 0036_agent_job_runs，8.3d）：认领时写入，续租时推进 last_seen_at，结束时 ended_at = last_seen_at；
- * 每日 Agent 运行时长按此现算。时间取数据库时间，应用角色只能写入标识；结束后整行不能再改（触发器 AR001）。
+ * 每日 Agent 运行时长按此现算。时间取数据库时间（语句执行时的 clock_timestamp()，迁移 0050），应用角色只能写入标识；
+ * 结束后整行不能再改（触发器 AR001）。
  */
 export interface AgentJobRunsTable {
   run_id: ColumnType<string, string, never>;
