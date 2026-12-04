@@ -65,6 +65,7 @@ e) **许可证合规**：本项目为闭源商业授权。新增第三方依赖�
 ## 已计划的依赖漏洞修复
 
 - **cross-spawn 命令注入（GHSA-ghv9-86vm-4v8m，critical）**：见下面“已接受风险”中的同一编号。**计划**：2026-12-12（7.1.0 发布满两周）用 `overrides` 把 client 与 agent 沙箱的 `cross-spawn` 固定到 `7.1.0`，单独开 PR，并移除临时豁免。
+- **tar 多项高危（GHSA-mhqm-9wj8-w7r4、GHSA-7c32-79xj-j3jp 等 node-tar 符号链接逃逸、PAX 头解析与资源耗尽类公告，high）**：仅 `client/package-lock.json`，`tar@7.5.22` 由开发依赖 `electron-builder`（`app-builder-lib`、`@electron/rebuild` → `node-gyp`）引入，只在打包与重建原生模块时使用，不进入应用运行时与安装包；client 的 CI 审计门为 critical 级，不拦截，无需豁免。全部公告在 `tar` 8.0.2 修复（7.x 无修复版），8.0.2 于 2026-11-28 发布，未满两周。**计划**：2026-12-12（8.0.2 发布满两周）在 client 的 `package.json` 中用 `overrides` 把 `tar` 精确固定到 `8.0.2`（或届时发布已满两周、且修复全部公告的更新版本），重新生成 lockfile，单独开 PR，按自动合并规则处理。这是跨主版本覆盖（`app-builder-lib` 与 `node-gyp` 声明 `^7`），须在 PR 中验证 `npm ci`（含 `postinstall` 的 `electron-builder install-app-deps`）与打包流程正常；不兼容时停下并向用户说明。
 
 ## 已接受风险（CI 审计豁免）
 
