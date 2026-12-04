@@ -107,16 +107,22 @@ export async function shouldDeferAgentClaim(
   return Number(rows[0]?.ahead ?? 0) >= limit;
 }
 
-/** 认领成功后在同一事务中记下本次执行的开始（只对 Agent 任务，RLS 另外检查）。 */
+/**
+ * 认领成功后在同一事务中记下本次执行的开始（只对 Agent 任务，RLS 另外检查）。started_at 由数据库取 clock_timestamp()（迁移 0050），
+ * 即拿到组织咨询锁之后的实际时刻，不是事务开始时间：前一个执行结束并提交之后才认领的执行，开始时间不早于前者的结束时间。
+ */
 export async function startAgentJobRun(trx: Trx, run: { orgId: string; jobId: string; runId: string }): Promise<void> {
   await trx.insertInto('agent_job_runs').values({ org_id: run.orgId, job_id: run.jobId, run_id: run.runId }).execute();
 }
 
-/** 续租时推进本次执行的 last_seen_at；返回是否是 Agent 任务的执行（不是时什么都不改）。 */
+/**
+ * 续租时推进本次执行的 last_seen_at；返回是否是 Agent 任务的执行（不是时什么都不改）。时刻取 clock_timestamp()（拿到行锁之后的
+ * 实际时刻，迁移 0050）：now() 是事务开始时间，先开事务、后拿到锁时会比已提交的 last_seen_at 早，被守卫触发器拒绝。
+ */
 export async function touchAgentJobRun(trx: Trx, runId: string): Promise<boolean> {
   const rows = await trx
     .updateTable('agent_job_runs')
-    .set({ last_seen_at: sql<Date>`now()` })
+    .set({ last_seen_at: sql<Date>`clock_timestamp()` })
     .where('run_id', '=', runId)
     .where('ended_at', 'is', null)
     .returning('run_id')
@@ -124,14 +130,13 @@ export async function touchAgentJobRun(trx: Trx, runId: string): Promise<boolean
   return rows.length > 0;
 }
 
-/** 执行结束（正常结束、中止、暂停）：本次执行计到 now()。 */
+/** 执行结束（正常结束、中止、暂停）：本次执行计到结束的实际时刻（clock_timestamp()，同一条语句中两列取同一个值）。 */
 export async function endAgentJobRun(trx: Trx, runId: string): Promise<void> {
-  await trx
-    .updateTable('agent_job_runs')
-    .set({ last_seen_at: sql<Date>`now()`, ended_at: sql<Date>`now()` })
-    .where('run_id', '=', runId)
-    .where('ended_at', 'is', null)
-    .execute();
+  // 两列须相等（CHECK agent_job_runs_time_shape）：SET 中的列引用取的是旧值，clock_timestamp() 每次调用又不同，所以先取一次再写两列。
+  await sql`
+    UPDATE agent_job_runs SET last_seen_at = clock.at, ended_at = clock.at
+    FROM (SELECT clock_timestamp() AS at) clock
+    WHERE agent_job_runs.run_id = ${runId} AND agent_job_runs.ended_at IS NULL`.execute(trx);
 }
 
 /** 执行者失联（租约过期）后由对账收尾：只计到最后一次续租，失联的那段不计入。 */

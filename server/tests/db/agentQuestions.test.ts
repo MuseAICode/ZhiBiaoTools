@@ -776,6 +776,7 @@ describe('回滚 0039', () => {
     await database.destroy();
     const migrator = connect(testDb.ownerConfig);
     try {
+      expect((await migrateDown(migrator)).results?.map((result) => result.migrationName)).toEqual(['0050_agent_job_run_clock']);
       expect((await migrateDown(migrator)).results?.map((result) => result.migrationName)).toEqual(['0049_artifact_job']);
       expect((await migrateDown(migrator)).results?.map((result) => result.migrationName)).toEqual(['0048_default_image_model']);
       expect((await migrateDown(migrator)).results?.map((result) => result.migrationName)).toEqual(['0047_agent_tool_requests']);

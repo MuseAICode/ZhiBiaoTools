@@ -753,6 +753,7 @@ describe('迁移 0041', () => {
 
     const owner = connect(testDb.ownerConfig);
     try {
+      expect((await migrateDown(owner)).results?.map((result) => result.migrationName)).toEqual(['0050_agent_job_run_clock']);
       expect((await migrateDown(owner)).results?.map((result) => result.migrationName)).toEqual(['0049_artifact_job']);
       expect((await migrateDown(owner)).results?.map((result) => result.migrationName)).toEqual(['0048_default_image_model']);
       expect((await migrateDown(owner)).results?.map((result) => result.migrationName)).toEqual(['0047_agent_tool_requests']);
