@@ -13,6 +13,7 @@ import { generateSectionImagesTool } from '../technicalPlan/contentSectionImageG
 import { adjustWordCountTool } from '../technicalPlan/contentWordAdjustTool.ts';
 import { removeSectionTablesTool } from '../technicalPlan/contentTableCleanupTool.ts';
 import { recheckSectionsTool } from '../technicalPlan/contentConsistencyLedger.ts';
+import { completeConsistencyRoundTool, repairSectionsTool, searchSectionsTool } from '../technicalPlan/contentConsistencyTools.ts';
 
 export const AGENT_TOOLS: readonly AgentToolDefinition<any, any>[] = Object.freeze([
   // 8.4b：Agent 报告无法继续，执行者据此结束任务（AGENT_REPORTED_FAILURE）。
@@ -41,6 +42,10 @@ export const AGENT_TOOLS: readonly AgentToolDefinition<any, any>[] = Object.free
   removeSectionTablesTool,
   // 8.10f2：一致性审计中台账核对失败的小节的重新核对（长时工具，由执行者执行）；8.10f4 起在一致性审计阶段的提示词中启用。
   recheckSectionsTool,
+  // 8.10f3：一致性审计的检索、并发修复与结论登记（长时工具，由执行者执行）；8.10f4 起在一致性审计阶段的提示词中启用。
+  searchSectionsTool,
+  repairSectionsTool,
+  completeConsistencyRoundTool,
 ]);
 
 export const agentToolRegistry = createAgentToolRegistry(AGENT_TOOLS);
