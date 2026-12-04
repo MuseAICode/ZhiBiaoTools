@@ -32,6 +32,13 @@ export const AUDIT_ALLOWLIST = Object.freeze([
     reason:
       'cross-spawn 7.0.x 在 Windows 上启动批处理文件时的命令注入，经 @earendil-works/pi-coding-agent 引入；Pi 只在 process.platform === "win32" 时调用 cross-spawn（agent 沙箱是 Linux，不调用），桌面客户端没有发布流程；修复版 7.1.0 发布未满两周（用户确认的例外，见 CLAUDE.md）。',
   }),
+  Object.freeze({
+    id: 'GHSA-m6qr-m48x-3xhh',
+    until: '2026-12-12',
+    scopes: Object.freeze(['server/sandbox/agent']),
+    reason:
+      'cross-spawn 7.0.4～7.0.6 在 Windows 上经 cmd.exe 执行时反斜杠转义错误导致的参数注入（只影响 Windows，公告写明其他平台不受影响），经 @earendil-works/pi-coding-agent 引入；agent 沙箱是 Linux，Pi 不调用 cross-spawn；修复版 7.1.0 发布未满两周，与 GHSA-ghv9-86vm-4v8m 同日升级（用户确认的例外，见 CLAUDE.md）。client 的审计门为 critical 级，该公告为 high，不需要豁免。',
+  }),
 ]);
 
 /** 从 advisory 的 url 取出公告编号（末段）。 */

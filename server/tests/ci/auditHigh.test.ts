@@ -95,6 +95,41 @@ function crossSpawnAudit(): AuditReport {
   };
 }
 
+// GHSA-m6qr-m48x-3xhh（cross-spawn 参数注入，high，只影响 Windows）：只在 agent 沙箱（拦截 high）临时豁免，与 GHSA-ghv9-86vm-4v8m 同日到期。
+const CROSS_SPAWN_ARGS = 'GHSA-m6qr-m48x-3xhh';
+/** 还原 agent 沙箱当前的 npm audit 形状：cross-spawn 同时带两个根公告（critical 与 high）。 */
+function crossSpawnBothAudit(): AuditReport {
+  const audit = crossSpawnAudit();
+  audit.vulnerabilities!['cross-spawn']!.via!.push({ url: `https://github.com/advisories/${CROSS_SPAWN_ARGS}`, severity: 'high', title: 'cross-spawn: Argument injection on Windows via backslashes before a double quote' });
+  return audit;
+}
+
+describe('ci-audit-high：GHSA-m6qr-m48x-3xhh', () => {
+  const NOW = new Date('2026-12-04T00:00:00Z');
+  const EXPIRY = new Date('2026-12-12T00:00:00Z');
+
+  it('只在 agent 沙箱生效，到期日与 GHSA-ghv9-86vm-4v8m 相同', () => {
+    const entry = AUDIT_ALLOWLIST.find((item) => item.id === CROSS_SPAWN_ARGS)!;
+    expect(entry).toMatchObject({ until: '2026-12-12', scopes: ['server/sandbox/agent'] });
+    expect(entry.until).toBe(AUDIT_ALLOWLIST.find((item) => item.id === CROSS_SPAWN)!.until);
+  });
+
+  it('agent 沙箱：到期前两个编号都放行，到期当天起两个都恢复拦截', () => {
+    const before = evaluateAudit(crossSpawnBothAudit(), NOW, AUDIT_ALLOWLIST, { scope: 'server/sandbox/agent', level: 'high' });
+    expect(before.ok).toBe(true);
+    expect(before.active.map((a) => a.id).sort()).toEqual([CROSS_SPAWN, CROSS_SPAWN_ARGS].sort());
+    const after = evaluateAudit(crossSpawnBothAudit(), EXPIRY, AUDIT_ALLOWLIST, { scope: 'server/sandbox/agent', level: 'high' });
+    expect(after.ok).toBe(false);
+    expect(after.blocking.map((a) => a.id).sort()).toEqual([CROSS_SPAWN, CROSS_SPAWN_ARGS].sort());
+  });
+
+  it('不进入其他位置：client 的 high 级审计与 server 根依赖仍拦截该编号；client 的 critical 门不受它影响', () => {
+    expect(evaluateAudit(crossSpawnBothAudit(), NOW, AUDIT_ALLOWLIST, { scope: 'client', level: 'high' }).blocking.map((a) => a.id)).toEqual([CROSS_SPAWN_ARGS]);
+    expect(evaluateAudit(crossSpawnBothAudit(), NOW, AUDIT_ALLOWLIST, { scope: 'server' }).blocking.map((a) => a.id).sort()).toEqual([CROSS_SPAWN, CROSS_SPAWN_ARGS].sort());
+    expect(evaluateAudit(crossSpawnBothAudit(), NOW, AUDIT_ALLOWLIST, { scope: 'client', level: 'critical' }).ok).toBe(true);
+  });
+});
+
 describe('ci-audit-high：审计位置与拦截级别', () => {
   const NOW = new Date('2026-12-01T00:00:00Z');
   const EXPIRY = new Date('2026-12-12T00:00:00Z');
@@ -114,7 +149,8 @@ describe('ci-audit-high：审计位置与拦截级别', () => {
       const after = evaluateAudit(crossSpawnAudit(), EXPIRY, AUDIT_ALLOWLIST, options);
       expect(after.ok, options.scope).toBe(false);
       expect(after.blocking.map((a) => a.id)).toEqual([CROSS_SPAWN]);
-      expect(after.expired.map((e) => e.id)).toEqual([CROSS_SPAWN]);
+      // agent 沙箱另有同日到期的 GHSA-m6qr-m48x-3xhh（本次未出现，只列为已到期）。
+      expect(after.expired.map((e) => e.id)).toEqual(options.scope === 'client' ? [CROSS_SPAWN] : [CROSS_SPAWN, 'GHSA-m6qr-m48x-3xhh']);
     }
   });
 

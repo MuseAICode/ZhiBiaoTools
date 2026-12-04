@@ -324,8 +324,8 @@ jobs:
         run: npm audit --audit-level=high
 
       # agent 沙箱镜像中的 Pi 运行时（@earendil-works/pi-coding-agent、pi-ai，8.6b）与 json-validation 用的 ajv（8.6c2a），版本取自 client/package-lock.json。
-      # 经同一个脚本：只放行列出 server/sandbox/agent、未到期的公告（当前为 GHSA-ghv9-86vm-4v8m：cross-spawn，Pi 只在 Windows 上调用，
-      # 沙箱是 Linux；到期日 2026-12-12），其余 high/critical 仍使 CI 失败。
+      # 经同一个脚本：只放行列出 server/sandbox/agent、未到期的公告（当前为 cross-spawn 的 GHSA-ghv9-86vm-4v8m 与 GHSA-m6qr-m48x-3xhh，
+      # 都只影响 Windows，Pi 只在 Windows 上调用，沙箱是 Linux；到期日 2026-12-12），其余 high/critical 仍使 CI 失败。
       - name: npm audit agent sandbox dependencies (fail on high, scoped allowlist)
         working-directory: server/sandbox/agent
         run: node ../../scripts/ci-audit-high.mjs --scope=server/sandbox/agent
