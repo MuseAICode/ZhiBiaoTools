@@ -16,7 +16,9 @@
 // - adjust-word-count（8.10e2）：名称、标签与说明和桌面版及 worker 一侧（contentWordAdjust.ts）相同，长时调用的处理与 check-word-count 相同；
 // - remove-section-tables（8.10e4）：名称、标签与说明和桌面版及 worker 一侧（contentTableCleanup.ts）相同，长时调用的处理与 adjust-word-count 相同；
 // - recheck-sections（8.10f2）：名称、标签、说明与参数和桌面版 contentGenerationConsistencyTools.cjs 及 worker 一侧（contentConsistency.ts）
-//   相同（参数另限定长度与项数），长时调用的处理与 adjust-word-count 相同。
+//   相同（参数另限定长度与项数），长时调用的处理与 adjust-word-count 相同；
+// - search-sections、repair-sections、complete-consistency-round（8.10f3）：同上（search-sections 改为 sequential，参数另封闭并限定长度与
+//   项数），长时调用的处理与 recheck-sections 相同。
 // 真实的 Pi 经真实路由调用桩的流程见 tests/agent/piBusinessTools.test.ts。
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
@@ -42,6 +44,15 @@ import { REMOVE_SECTION_TABLES_TOOL_DESCRIPTION, REMOVE_SECTION_TABLES_TOOL_LABE
 import { removeSectionTablesTool } from '../../src/technicalPlan/contentTableCleanupTool.ts';
 import { RECHECK_SECTIONS_TOOL_DESCRIPTION, RECHECK_SECTIONS_TOOL_LABEL } from '../../src/technicalPlan/contentConsistency.ts';
 import { recheckSectionsTool } from '../../src/technicalPlan/contentConsistencyLedger.ts';
+import {
+  COMPLETE_CONSISTENCY_ROUND_TOOL_DESCRIPTION,
+  COMPLETE_CONSISTENCY_ROUND_TOOL_LABEL,
+  REPAIR_SECTIONS_TOOL_DESCRIPTION,
+  REPAIR_SECTIONS_TOOL_LABEL,
+  SEARCH_SECTIONS_TOOL_DESCRIPTION,
+  SEARCH_SECTIONS_TOOL_LABEL,
+} from '../../src/technicalPlan/contentConsistency.ts';
+import { completeConsistencyRoundTool, repairSectionsTool, searchSectionsTool } from '../../src/technicalPlan/contentConsistencyTools.ts';
 import { CONTENT_IMAGES_LIST_FILE as SERVER_IMAGES_LIST_FILE, SECTION_IMAGE_TOOL_LABELS, sectionImageToolDescriptions } from '../../src/technicalPlan/contentSectionImages.ts';
 import { CONTENT_SUBMISSION_ISSUES_FILE as SERVER_ISSUES_FILE } from '../../src/technicalPlan/contentSubmission.ts';
 import { CONTENT_SECTIONS_TASK_FILE as SERVER_TASK_FILE } from '../../src/technicalPlan/contentSectionWriting.ts';
@@ -122,14 +133,14 @@ function workspace(files: Record<string, string>): string {
 describe('桩的定义', () => {
   it('参数 schema 与 worker 登记的相同；面向模型的名字：request-termination 为 report-failure', () => {
     const stubs = createBusinessToolStubs({ Type, names: [...BUSINESS_TOOLS], call: noop, end: () => {} });
-    const server = { 'ask-user': askUserTool, 'report-failure': reportFailureTool, 'request-termination': requestTerminationTool, 'generate-sections': generateSectionsTool, 'check-word-count': checkWordCountTool, 'fix-submission-issues': submissionFixTool, 'list-section-images': listSectionImagesTool, 'apply-section-images': applySectionImagesTool, 'generate-section-images': generateSectionImagesTool, 'render-html-image': renderHtmlImageTool, 'render-mermaid-image': renderMermaidImageTool, 'adjust-word-count': adjustWordCountTool, 'remove-section-tables': removeSectionTablesTool, 'recheck-sections': recheckSectionsTool } as const;
+    const server = { 'ask-user': askUserTool, 'report-failure': reportFailureTool, 'request-termination': requestTerminationTool, 'generate-sections': generateSectionsTool, 'check-word-count': checkWordCountTool, 'fix-submission-issues': submissionFixTool, 'list-section-images': listSectionImagesTool, 'apply-section-images': applySectionImagesTool, 'generate-section-images': generateSectionImagesTool, 'render-html-image': renderHtmlImageTool, 'render-mermaid-image': renderMermaidImageTool, 'adjust-word-count': adjustWordCountTool, 'remove-section-tables': removeSectionTablesTool, 'recheck-sections': recheckSectionsTool, 'search-sections': searchSectionsTool, 'repair-sections': repairSectionsTool, 'complete-consistency-round': completeConsistencyRoundTool } as const;
     BUSINESS_TOOLS.forEach((name, index) => {
       expect(constraints(stubs[index]!.parameters)).toEqual(constraints(server[name].argumentsSchema));
       expect(stubs[index]!.name).toBe(modelToolName(name));
       // 生产登记中有同名的工具。
       expect(agentToolRegistry.get(name)).toBeDefined();
     });
-    expect(stubs.map((stub) => stub.name)).toEqual(['ask-user', 'report-failure', 'report-failure', 'generate-sections', 'check-word-count', 'fix-submission-issues', 'list-section-images', 'apply-section-images', 'generate-section-images', 'render-html-image', 'render-mermaid-image', 'adjust-word-count', 'remove-section-tables', 'recheck-sections']);
+    expect(stubs.map((stub) => stub.name)).toEqual(['ask-user', 'report-failure', 'report-failure', 'generate-sections', 'check-word-count', 'fix-submission-issues', 'list-section-images', 'apply-section-images', 'generate-section-images', 'render-html-image', 'render-mermaid-image', 'adjust-word-count', 'remove-section-tables', 'recheck-sections', 'search-sections', 'repair-sections', 'complete-consistency-round']);
     expect(stubs[2]!.label).toBe('请求终止任务');
     // 问题按纯文本显示（#84）：提示中不要求 Markdown。
     expect(stubs[0]!.promptGuidelines!.join('\n')).toContain('不要使用 Markdown');
@@ -208,6 +219,36 @@ describe('桩的定义', () => {
     delete relaxed.properties.section_ids.maxItems;
     delete relaxed.properties.section_ids.items.maxLength;
     expect(constraints(relaxed)).toEqual(constraints(desktop.parameters));
+  });
+
+  it('search-sections、repair-sections、complete-consistency-round：名称、标签、说明与参数说明与桌面版及 worker 一侧相同（参数另封闭并限定长度与项数）', () => {
+    const dir = workspace({});
+    const names = ['search-sections', 'repair-sections', 'complete-consistency-round'];
+    const stubs = createBusinessToolStubs({ Type, names, call: noop, end: () => {}, workspaceDir: dir });
+    const desktop = desktopConsistency.createContentGenerationConsistencyTools({}, { Type, workspaceDir: dir });
+    const server = {
+      'search-sections': { label: SEARCH_SECTIONS_TOOL_LABEL, description: SEARCH_SECTIONS_TOOL_DESCRIPTION },
+      'repair-sections': { label: REPAIR_SECTIONS_TOOL_LABEL, description: REPAIR_SECTIONS_TOOL_DESCRIPTION },
+      'complete-consistency-round': { label: COMPLETE_CONSISTENCY_ROUND_TOOL_LABEL, description: COMPLETE_CONSISTENCY_ROUND_TOOL_DESCRIPTION },
+    } as const;
+    /** 去掉 Web 版另加的上限与封闭（additionalProperties、maxItems、maxLength）。 */
+    const relax = (schema: unknown): unknown => {
+      if (Array.isArray(schema)) return schema.map(relax);
+      if (typeof schema !== 'object' || schema === null) return schema;
+      return Object.fromEntries(Object.entries(schema).filter(([key]) => !['additionalProperties', 'maxItems', 'maxLength'].includes(key)).map(([key, value]) => [key, relax(value)]));
+    };
+    const descriptions = (schema: unknown) => Object.fromEntries(Object.entries((JSON.parse(JSON.stringify(schema)) as { properties: Record<string, { description?: string }> }).properties).map(([key, value]) => [key, value.description]));
+    names.forEach((name, index) => {
+      const stub = stubs[index]!;
+      const tool = desktop.find((item) => item.name === name)!;
+      expect({ name: stub.name, label: stub.label, description: stub.description }).toEqual({ name: tool.name, label: tool.label, description: tool.description });
+      expect({ label: stub.label, description: stub.description }).toEqual(server[name as keyof typeof server]);
+      // 桌面版 search-sections 为并行执行，这里与其他长时工具相同为 sequential。
+      expect(stub.executionMode).toBe('sequential');
+      expect(tool.executionMode).toBe(name === 'search-sections' ? undefined : 'sequential');
+      expect(descriptions(stub.parameters)).toEqual(descriptions(tool.parameters));
+      expect(constraints(relax(JSON.parse(JSON.stringify(stub.parameters))))).toEqual(constraints(relax(JSON.parse(JSON.stringify(tool.parameters)))));
+    });
   });
 
   it('fix-submission-issues：名称、标签与说明与桌面版相同；问题清单路径与 worker 一侧相同', () => {
@@ -500,6 +541,19 @@ describe('桩的行为', () => {
     const result = await run.list[0]!.execute('c', args, undefined, (update) => updates.push(update));
     expect(run.calls).toEqual([0, 1, 2].map(() => ({ name: 'recheck-sections', args })));
     expect(updates).toHaveLength(2);
+    expect(result).toEqual({ content: [{ type: 'text', text: JSON.stringify(done) }], details: done });
+    expect(run.ended).toEqual([]);
+  });
+
+  it.each(['search-sections', 'repair-sections', 'complete-consistency-round'])('%s：pending 时以相同参数再次调用并给出进度提示；结果按紧凑的 JSON 交给模型', async (name) => {
+    const pending = { completed: false, pending: true, message: 'm' };
+    const done = { total: 1, success: 1, unresolved: [] };
+    const run = stubs([pending, done], [name]);
+    const updates: unknown[] = [];
+    const args = { keywords: ['k'] };
+    const result = await run.list[0]!.execute('c', args, undefined, (update) => updates.push(update));
+    expect(run.calls).toEqual([0, 1].map(() => ({ name, args })));
+    expect(updates).toHaveLength(1);
     expect(result).toEqual({ content: [{ type: 'text', text: JSON.stringify(done) }], details: done });
     expect(run.ended).toEqual([]);
   });

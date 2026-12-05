@@ -1220,6 +1220,19 @@ Agent 在写作阶段写完全部正文与配图后调用 `check-word-count` 统
 
 阶段接入任务（进入、状态与进度、阶段提示词与工具、检查点保存计数、失败日志）随 8.10f4。进度报告不移植。
 
+### 7.67 实现（路线图 8.10f3）：search-sections、repair-sections 与 complete-consistency-round 的执行
+
+模块 `server/src/technicalPlan/contentConsistencyTools.ts`，取代桌面版 `contentGenerationConsistencyTools.cjs` 中这三个工具的 execute，以及它们用到的任务文件与程序清单的读写；按桌面版的顺序组合 7.65 节的纯逻辑，三个工具都是长时工具（7.44 节），执行方式同 7.66 节的 `recheck-sections`（测试经执行函数重放 8.10f1 对照数据中的 5 次检索、4 次修复与结论登记）。不调用文本模型、不涉及计费；修复的子会话经 7.48 节的 `editContentSections` 在同一沙箱内并发执行。
+
+- **材料与审计范围**：目标、已完成小节、完整目录、受限 HTML 生成规范与事实处理要求由调用方给出（8.10f4 取服务端生成的材料），不读工作区中的副本；已完成小节中文件存在的才是参考小节（经 `run.readFiles` 只确认存在、不读内容）。
+- **search-sections**：参数 `keywords`（至少一项、每项 1～1000 个字符，至多 100 项）与可选的 `section_ids`（每项至多 64 个字符，至多 2000 项）；只读出要检索的小节，经 `searchConsistencySections` 检索（至多 80 条、400 字片段）。要检索的小节文件不存在或过大时交回 Agent；结果超过长时工具结果的上限时从末尾去掉命中、`truncated` 为 true。与桌面版相同，不检查审计状态；桌面版为并行执行，这里与其他长时工具相同为 sequential。
+- **repair-sections**：参数为空对象，任务在 `任务/一致性修复.json`（预置 Schema；Web 版另限定至多 2000 项、section_id 至多 64 个字符，不是 JSON 时给出固定说明）。审计状态不在比对修复中时交回 Agent；`planConsistencyRepair` 决定派发的小节 → 读出各派发小节修复前的 HTML（不存在或过大时交回 Agent，不登记）→ 登记待完成项并保存状态 → `editContentSections`（标题“一致性修复”，预读本节输入；子会话结束后按提交校验的规则复查本节，图片块与派发前的当前文件比对）→ 成功的小节移出待完成项、记入已修复并保存状态 → 各节结果附修复前后改动的段落 → 按小节累积写进 `程序清单/一致性修复结果.json`（上次的清单不可用时重新累积，超过 32 MiB 时只写本批）→ 交给模型统计与未成功项（超过上限时按 `fix-submission-issues` 的方式精简）。子会话的致命错误（余额不足、任务上限、模型不可用、中止、沙箱失败）中止本批并按该错误结束执行，此时只保存了派发前的登记。
+- **complete-consistency-round**：参数 `summary`（至多 20000 个字符）、`remaining_issues`（每条至多 4000 个字符，至多 500 条）与可选的 `manually_checked_section_ids`（同 `section_ids`），不接受多余的键。审计状态不在比对修复中、还有编辑批次未结束时交回 Agent；否则只登记结论并保存状态，返回 `{ submitted: true }`。提交校验与结束审计随 8.10f4。
+- **状态**：执行函数经调用方给出的 `get` / `save` 读写审计状态（7.65 节的 `ConsistencyState`），保存方式由 8.10f4 决定。
+- **登记**：`src/agent/toolRegistry.ts`、`src/agent/entry.ts`、沙箱的 `protocol.mjs` / `tools.mjs`（桩沿用桌面版的名称、标签、说明与参数说明，pending 时以相同参数再次调用）、内容生成任务的 `agentTools`；只在一致性审计阶段的提示词中启用（8.10f4）。
+
+阶段接入任务（进入、阶段提示词与工具、提交校验、结束审计与入库）随 8.10f4。进度报告不移植。
+
 ## 8. 部署架构
 
 ### 8.0 部署位置（已决定，第 9 节第 13、14 项）

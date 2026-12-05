@@ -17,7 +17,9 @@
 //   generate-section-images（8.10d3b）与转图的两个工具相同；adjust-word-count（8.10e2）与 check-word-count 相同，名称与说明沿用
 //   桌面版 contentGenerationWordTools.cjs；remove-section-tables（8.10e4）与 adjust-word-count 相同，名称与说明沿用桌面版
 //   contentGenerationTableTools.cjs；recheck-sections（8.10f2）与 adjust-word-count 相同，名称、说明与参数沿用桌面版
-//   contentGenerationConsistencyTools.cjs；
+//   contentGenerationConsistencyTools.cjs；search-sections、repair-sections、complete-consistency-round（8.10f3）相同，名称、说明与
+//   参数沿用桌面版 contentGenerationConsistencyTools.cjs（参数另有长度与项数上限，search-sections 改为 sequential：每个任务同时至多
+//   一个未关闭的长时工具请求）；
 // - report-failure 报告成功、request-termination 收到 { terminated: true } 后立即结束 Pi 会话（不再调用任何工具），
 //   入口报告 REPORTED_FAILURE（8.4b 登记）；
 // - request-termination 收到 { terminated: false } 时把 instruction（放宽后的执行要求）作为工具结果交给模型；
@@ -512,6 +514,92 @@ function recheckSectionsStub({ Type, call }) {
   };
 }
 
+/** 与 src/technicalPlan/contentConsistency.ts 的 SEARCH_SECTIONS_TOOL_DESCRIPTION 相同（桌面版 contentGenerationConsistencyTools.cjs）。 */
+const SEARCH_SECTIONS_DESCRIPTION = '在本轮目标小节及已完成参考小节的最新正文纯文本中按关键词检索段落，任一关键词命中即返回小节及段落 ID，用于定位具体矛盾；参考小节结果标记 reference=true，只读。检索文本不含 HTML 标记和图片提示词。';
+/** keywords 的上限（与 src/technicalPlan/contentConsistencyTools.ts 的 CONSISTENCY_SEARCH_KEYWORDS_MAX、CONSISTENCY_SEARCH_KEYWORD_MAX_LENGTH 相同）。 */
+const SEARCH_KEYWORDS_MAX = 100;
+const SEARCH_KEYWORD_MAX_LENGTH = 1000;
+
+/**
+ * search-sections 的桩（桌面版 contentGenerationConsistencyTools.cjs 的名称、说明与参数）：worker 的执行者检索审计范围的最新正文。
+ * 桌面版为并行执行；这里与其他长时工具相同为 sequential（每个任务同时至多一个未关闭的长时工具请求）。
+ */
+function searchSectionsStub({ Type, call }) {
+  return {
+    name: 'search-sections',
+    label: '检索正文小节',
+    description: SEARCH_SECTIONS_DESCRIPTION,
+    executionMode: 'sequential',
+    parameters: Type.Object(
+      {
+        keywords: Type.Array(Type.String({ minLength: 1, maxLength: SEARCH_KEYWORD_MAX_LENGTH }), { minItems: 1, maxItems: SEARCH_KEYWORDS_MAX, description: '关键词，按原文字面匹配，不支持正则。' }),
+        section_ids: Type.Optional(Type.Array(Type.String({ maxLength: SECTION_ID_MAX_LENGTH }), { maxItems: SECTION_IDS_MAX_ITEMS, description: '可选，限定检索的小节 ID；不填检索全部审计范围。' })),
+      },
+      { additionalProperties: false },
+    ),
+    execute: async (_toolCallId, params, signal, onUpdate) => {
+      const result = await callLongTool(call, 'search-sections', params, signal, onUpdate, '正在检索正文小节，完成后自动返回结果');
+      // 与桌面版相同：结果按紧凑的 JSON 交给模型。
+      return { content: [{ type: 'text', text: JSON.stringify(result) }], details: result };
+    },
+  };
+}
+
+/** 与 src/technicalPlan/contentConsistency.ts 的 REPAIR_SECTIONS_TOOL_DESCRIPTION 相同（桌面版 contentGenerationConsistencyTools.cjs）。 */
+const REPAIR_SECTIONS_DESCRIPTION = `主 Agent 确定统一结论后，读取 任务/一致性修复.json 中需要修改的目标小节，分配给子任务并发修复。格式为 {"rules":"可选，统一修复规则","sections":[{"section_id":"从台账“小节目录”原样复制的本轮目标小节 ID","instructions":"本节具体矛盾：段落 ID、矛盾内容及统一结论；只需按 rules 修改时填空字符串"}]}。rules 适用于本次派发的每个小节：同一取值需要在多个小节统一时写明统一后的取值及适用范围，子任务在各自小节按规则修改相关表述。写完再调用对应工具提交。文件内容即本次派发的任务，再次派发前按需改写。各子任务原生 edit 自己的小节，只改与矛盾直接相关的内容，保留图片，不检查或调整字数。返回 total、success 和 unresolved：ID 错误、参考小节、正在编辑或缺少要求的项未执行并说明原因，其他小节照常修复，未成功项返回主 Agent，在本轮提交时统一处理；程序清单/一致性修复结果.json 按小节累积本轮各次派发的最新状态及成功项的 changes（改动段落修改前后的纯文本）。`;
+
+/** repair-sections 的桩（桌面版 contentGenerationConsistencyTools.cjs 的名称与说明）：worker 的执行者在同一沙箱中用并发子会话修复各节。 */
+function repairSectionsStub({ Type, call }) {
+  return {
+    name: 'repair-sections',
+    label: '并发修复一致性问题',
+    description: REPAIR_SECTIONS_DESCRIPTION,
+    executionMode: 'sequential',
+    parameters: Type.Object({}, { additionalProperties: false }),
+    execute: async (_toolCallId, params, signal, onUpdate) => {
+      const result = await callLongTool(call, 'repair-sections', params, signal, onUpdate, '正在并发修复一致性问题，完成后自动返回结果');
+      // 与桌面版相同：结果按紧凑的 JSON 交给模型。
+      return { content: [{ type: 'text', text: JSON.stringify(result) }], details: result };
+    },
+  };
+}
+
+/** 上限与 src/technicalPlan/contentConsistencyTools.ts 的 COMPLETE_CONSISTENCY_ROUND_TOOL_OPTIONS 相同。 */
+const SUMMARY_MAX_LENGTH = 20000;
+const REMAINING_ISSUE_MAX_LENGTH = 4000;
+const REMAINING_ISSUES_MAX = 500;
+
+/** complete-consistency-round 的桩（桌面版 contentGenerationConsistencyTools.cjs 的名称、说明与参数）：worker 的执行者登记本轮结论。 */
+function completeConsistencyRoundStub({ Type, call }) {
+  return {
+    name: 'complete-consistency-round',
+    label: '提交一致性审计结论',
+    description: '本轮处理后提交真实审计结论，由程序统一校验；接受后结束审计并进入后续流程。',
+    executionMode: 'sequential',
+    parameters: Type.Object(
+      {
+        summary: Type.String({ maxLength: SUMMARY_MAX_LENGTH }),
+        remaining_issues: Type.Array(Type.String({ maxLength: REMAINING_ISSUE_MAX_LENGTH }), {
+          maxItems: REMAINING_ISSUES_MAX,
+          description: '只记录确实无法在本轮修复的矛盾，注明小节、证据和原因；可以统一的矛盾须在提交前修复。为空表示本次目标内无已知未解决矛盾。',
+        }),
+        manually_checked_section_ids: Type.Optional(
+          Type.Array(Type.String({ maxLength: SECTION_ID_MAX_LENGTH }), {
+            maxItems: SECTION_IDS_MAX_ITEMS,
+            description: '台账“核对失败的小节”中，重新核对仍未成功、已由你读取原文自行核对问题和事实的小节 ID；没有核对失败的小节时不填。',
+          }),
+        ),
+      },
+      { additionalProperties: false },
+    ),
+    execute: async (_toolCallId, params, signal, onUpdate) => {
+      const result = await callLongTool(call, 'complete-consistency-round', params, signal, onUpdate, '正在登记一致性审计结论，完成后自动返回结果');
+      // 与桌面版相同：结果按紧凑的 JSON 交给模型。
+      return { content: [{ type: 'text', text: JSON.stringify(result) }], details: result };
+    },
+  };
+}
+
 const STUBS = Object.freeze({
   'ask-user': askUserStub,
   'report-failure': reportFailureStub,
@@ -527,6 +615,9 @@ const STUBS = Object.freeze({
   'adjust-word-count': adjustWordCountStub,
   'remove-section-tables': removeSectionTablesStub,
   'recheck-sections': recheckSectionsStub,
+  'search-sections': searchSectionsStub,
+  'repair-sections': repairSectionsStub,
+  'complete-consistency-round': completeConsistencyRoundStub,
 });
 
 /** 业务工具（worker 一侧的名字）面向模型的工具名。 */
