@@ -10,7 +10,7 @@
 import { execFileSync } from 'node:child_process';
 
 /** 可以使用本脚本的审计位置（CI 中对应的 lockfile 目录）。 */
-export const AUDIT_SCOPES = Object.freeze(['server', 'client', 'server/sandbox/agent']);
+export const AUDIT_SCOPES = Object.freeze(['server', 'client', 'server/sandbox/agent', 'server/sandbox/render-mermaid']);
 
 /** 各拦截级别要拦截的严重级别（与 npm audit 的 --audit-level 一致）。 */
 const LEVELS = Object.freeze({ high: new Set(['high', 'critical']), critical: new Set(['critical']) });
@@ -27,10 +27,31 @@ export const AUDIT_ALLOWLIST = Object.freeze([
   // 曾登记的 GHSA-fc5q-39xc-vjpf（picomatch ReDoS）已于 2026-11-18 被公告方撤回（判定不是安全问题），npm audit 不再报告，已移除（#140）。
   Object.freeze({
     id: 'GHSA-ghv9-86vm-4v8m',
-    until: '2026-12-12',
+    until: '2026-12-13',
     scopes: Object.freeze(['client', 'server/sandbox/agent']),
     reason:
-      'cross-spawn 7.0.x 在 Windows 上启动批处理文件时的命令注入，经 @earendil-works/pi-coding-agent 引入；Pi 只在 process.platform === "win32" 时调用 cross-spawn（agent 沙箱是 Linux，不调用），桌面客户端没有发布流程；修复版 7.1.0 发布未满两周（用户确认的例外，见 CLAUDE.md）。',
+      'cross-spawn 7.0.x 在 Windows 上启动批处理文件时的命令注入，经 @earendil-works/pi-coding-agent 引入；Pi 只在 process.platform === "win32" 时调用 cross-spawn（agent 沙箱是 Linux，不调用），桌面客户端没有发布流程；修复版 7.1.0 发布未满两周；与另两项 cross-spawn 公告统一到期，升级到同时修复三者的 7.1.1（2026-11-28T23:09Z 发布，2026-12-13 满两周；用户确认的例外，见 CLAUDE.md）。',
+  }),
+  Object.freeze({
+    id: 'GHSA-m6qr-m48x-3xhh',
+    until: '2026-12-13',
+    scopes: Object.freeze(['server/sandbox/agent']),
+    reason:
+      'cross-spawn 7.0.4～7.0.6 在 Windows 上经 cmd.exe 执行时反斜杠转义错误导致的参数注入（只影响 Windows，公告写明其他平台不受影响），经 @earendil-works/pi-coding-agent 引入；agent 沙箱是 Linux，Pi 不调用 cross-spawn；修复版 7.1.0 发布未满两周，与 GHSA-ghv9-86vm-4v8m 同日升级到 7.1.1（用户确认的例外，见 CLAUDE.md）。client 的审计门为 critical 级，该公告为 high，不需要豁免。',
+  }),
+  Object.freeze({
+    id: 'GHSA-w3gc-668g-rf8f',
+    until: '2026-12-13',
+    scopes: Object.freeze(['server/sandbox/agent']),
+    reason:
+      'cross-spawn <7.1.1 在 Windows 上命令不是普通程序名或路径（含引号、空格等，或 options.env 的 PATHEXT）时绕过批处理文件检测、经 cmd.exe 的命令注入（公告与 7.1.1 发布说明写明只影响 Windows），经 @earendil-works/pi-coding-agent 引入；agent 沙箱是 Linux，Pi 不调用 cross-spawn；修复版 7.1.1 于 2026-11-28T23:09Z 发布，2026-12-13 满两周，与另两项同日升级（用户确认的例外，见 CLAUDE.md）。client 的审计门为 critical 级，该公告为 high，不需要豁免。',
+  }),
+  Object.freeze({
+    id: 'GHSA-hrxw-jjj6-2g2j',
+    until: '2026-12-06',
+    scopes: Object.freeze(['server/sandbox/render-mermaid']),
+    reason:
+      'DOMPurify <3.5.0 在启用 SAFE_FOR_TEMPLATES 时，嵌套 <form> 使模板表达式在重新解析后重组，经 mermaid@11.17.2 引入；mermaid 不启用 SAFE_FOR_TEMPLATES，render-mermaid 沙箱锁定 dompurifyConfig（图表指令不能改），沙箱断网、只输出 PNG；修复版 3.5.0 发布未满两周，2026-12-06 用 overrides 升级（用户确认的例外，见 CLAUDE.md）。',
   }),
 ]);
 
