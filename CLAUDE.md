@@ -64,7 +64,7 @@ e) **许可证合规**：本项目为闭源商业授权。新增第三方依赖�
 
 ## 已计划的依赖漏洞修复
 
-- **cross-spawn 命令注入与参数注入（GHSA-ghv9-86vm-4v8m，critical；GHSA-m6qr-m48x-3xhh，high）**：见下面“已接受风险”中的同一编号。两者都在 7.1.0 修复。**计划**：2026-12-12（7.1.0 发布满两周）用 `overrides` 把 client 与 agent 沙箱的 `cross-spawn` 固定到 `7.1.0`，单独开 PR，并移除两项临时豁免。
+- **cross-spawn 命令注入与参数注入（GHSA-ghv9-86vm-4v8m，critical；GHSA-m6qr-m48x-3xhh、GHSA-w3gc-668g-rf8f，high）**：见下面“已接受风险”中的同一编号。前两项在 7.1.0 修复，GHSA-w3gc-668g-rf8f 只在 7.1.1 修复，所以升级目标为 `7.1.1`（2026-11-28T23:09Z 发布）。**计划**：2026-12-13（7.1.1 发布满两周）用 `overrides` 把 client 与 agent 沙箱的 `cross-spawn` 精确固定到 `7.1.1`，单独开 PR，并移除三项临时豁免。
 - **tar 多项高危（GHSA-mhqm-9wj8-w7r4、GHSA-7c32-79xj-j3jp 等 node-tar 符号链接逃逸、PAX 头解析与资源耗尽类公告，high）**：仅 `client/package-lock.json`，`tar@7.5.22` 由开发依赖 `electron-builder`（`app-builder-lib`、`@electron/rebuild` → `node-gyp`）引入，只在打包与重建原生模块时使用，不进入应用运行时与安装包；client 的 CI 审计门为 critical 级，不拦截，无需豁免。全部公告在 `tar` 8.0.2 修复（7.x 无修复版），8.0.2 于 2026-11-28 发布，未满两周。**计划**：2026-12-12（8.0.2 发布满两周）在 client 的 `package.json` 中用 `overrides` 把 `tar` 精确固定到 `8.0.2`（或届时发布已满两周、且修复全部公告的更新版本），重新生成 lockfile，单独开 PR，按自动合并规则处理。这是跨主版本覆盖（`app-builder-lib` 与 `node-gyp` 声明 `^7`），须在 PR 中验证 `npm ci`（含 `postinstall` 的 `electron-builder install-app-deps`）与打包流程正常；不兼容时停下并向用户说明。
 
 ## 已接受风险（CI 审计豁免）
@@ -72,18 +72,26 @@ e) **许可证合规**：本项目为闭源商业授权。新增第三方依赖�
 - CI 中以下三处的审计门由 `server/scripts/ci-audit-high.mjs` 执行（取代裸 `npm audit --audit-level=...`，因为后者无法按编号放行单个公告），以 `--scope` 指明审计位置、`--level` 保持原来的拦截级别：`Server typecheck / test / audit` 的 server 根依赖（`--scope=server`，high）与 agent 沙箱（`--scope=server/sandbox/agent`，high），`Client build / syntax / audit` 的 client（`--scope=client --level=critical`）。该脚本的 `AUDIT_ALLOWLIST` 对**个别公告**给出**带到期日、限定位置**的临时豁免：只放行白名单中、列出本位置、且未到期的公告，其余达到拦截级别的一律使 CI 失败；到期后该项自动失效、恢复拦截。逻辑由 `server/tests/ci/auditHigh.test.ts` 验证。
 - 新增豁免须同时满足：确属开发期 / 测试期风险、不进入生产运行时与安装包；只写明具体公告编号（不放行整包或整类）；限定审计位置；带到期日；并在本节登记理由、范围与到期日。**例外**：进入生产或沙箱运行时的依赖，只有在用户逐项确认、且逐个 lockfile 说明运行时是否会走到受影响的代码之后，才能临时豁免，到期日不超过修复版本满两周之日。其他 lockfile 的审计步骤（parse / export / export-desktop / render-mermaid / render-layout 沙箱）不走该豁免，仍是裸 `npm audit --audit-level=high`。
 - **当前豁免**：
-  - **GHSA-ghv9-86vm-4v8m**（cross-spawn 在 Windows 上启动批处理文件时可被命令注入，critical），到期日 **2026-12-12**，**用户确认的例外**（受影响的是生产与沙箱运行时依赖）。
+  - **GHSA-ghv9-86vm-4v8m**（cross-spawn 在 Windows 上启动批处理文件时可被命令注入，critical），到期日 **2026-12-13**（原为 7.1.0 满两周的 2026-12-12；用户决定与另两项统一到 7.1.1 满两周之日），**用户确认的例外**（受影响的是生产与沙箱运行时依赖）。
     - **范围**（2026-12-01 逐个 lockfile 核对）：
       - `client/package-lock.json`：`cross-spawn@7.0.6`，生产依赖 `@earendil-works/pi-coding-agent@0.80.10` 引入（另有开发依赖 `cross-env`、`patch-package`、`electron-builder` 引入同一版本）。Pi 在 Electron Main 进程中加载（`electron/services/pi/piSessionFactory.cjs`），**只在 `process.platform === 'win32'` 时调用 cross-spawn**（`dist/utils/child-process.js`），其他平台用 `node:child_process`。所以 Windows 桌面客户端的运行时会走到受影响的代码；本仓库没有发布客户端安装包的流程（CI 不打包、不发布）。另外，Pi 的 bash 工具本来就按设计在用户本机执行 Agent 给出的命令。豁免范围：`--scope=client`。
       - `server/sandbox/agent/package-lock.json`：`cross-spawn@7.0.6`，由同一个 Pi 运行时引入，进入 agent 沙箱镜像。沙箱是 Linux（gVisor），Pi 不调用 cross-spawn，**运行时不会走到受影响的代码**。豁免范围：`--scope=server/sandbox/agent`。
       - `server/package-lock.json` 与其他沙箱（parse、export、export/desktop、render-mermaid、render-layout）的 lockfile：不含 cross-spawn，不豁免。
     - **暂不修复的原因**：修复版 `cross-spawn` 7.1.0 于 2026-11-28 发布（7.1.1、7.1.2、8.0.0 在之后几小时内接连发布），未满“发布超过两周”。
-    - **到期后**：2026-12-12 起脚本不再放行该编号，CI 恢复失败。届时在 client 与 agent 沙箱的 `package.json` 中用 `overrides` 把 `cross-spawn` 精确固定到 `7.1.0`（遵守 `save-exact`），重新生成两份 lockfile，单独开 PR，并移除本条与白名单项。
-  - **GHSA-m6qr-m48x-3xhh**（cross-spawn 7.0.4～7.0.6 在 Windows 上经 `cmd.exe` 执行时，双引号前或参数末尾的反斜杠没有正确加倍，参数可被拆分或吞并，即参数注入；不能执行其他命令；high），到期日 **2026-12-12**（与 GHSA-ghv9-86vm-4v8m 同日升级），**用户确认的例外**（受影响的是沙箱运行时依赖）。
+    - **到期后**：2026-12-13 起脚本不再放行该编号，CI 恢复失败。届时在 client 与 agent 沙箱的 `package.json` 中用 `overrides` 把 `cross-spawn` 精确固定到 `7.1.1`（遵守 `save-exact`），重新生成两份 lockfile，单独开 PR，并移除本条与白名单项。
+  - **GHSA-m6qr-m48x-3xhh**（cross-spawn 7.0.4～7.0.6 在 Windows 上经 `cmd.exe` 执行时，双引号前或参数末尾的反斜杠没有正确加倍，参数可被拆分或吞并，即参数注入；不能执行其他命令；high），到期日 **2026-12-13**（与 GHSA-ghv9-86vm-4v8m 同日升级），**用户确认的例外**（受影响的是沙箱运行时依赖）。
     - **平台**：公告写明只影响 Windows（“Other platforms aren't affected”）；cross-spawn 7.1.0 的发布说明把它与 GHSA-ghv9-86vm-4v8m 一起列为“affect Windows only”并在 7.1.0 修复（6.x 在 6.0.7 修复）。
     - **范围**（2026-12-04 逐个 lockfile 核对）：
       - `server/sandbox/agent/package-lock.json`：`cross-spawn@7.0.6`，由 Pi 运行时引入，进入 agent 沙箱镜像。沙箱是 Linux（gVisor），Pi 只在 `process.platform === 'win32'` 时调用 cross-spawn，**运行时不会走到受影响的代码**。豁免范围：`--scope=server/sandbox/agent`。
-      - `client/package-lock.json`：同一个 `cross-spawn@7.0.6`，Windows 桌面客户端的运行时会走到受影响的代码（同上一条）；但 client 的审计门为 critical 级，该公告为 high，不拦截，**不豁免**，随 2026-12-12 的升级一并修复。
+      - `client/package-lock.json`：同一个 `cross-spawn@7.0.6`，Windows 桌面客户端的运行时会走到受影响的代码（同上一条）；但 client 的审计门为 critical 级，该公告为 high，不拦截，**不豁免**，随 2026-12-13 的升级一并修复。
       - `server/package-lock.json` 与其他沙箱的 lockfile：不含 cross-spawn，不豁免。
     - **暂不修复的原因**：修复版 7.1.0 于 2026-11-28 发布，未满“发布超过两周”。
-    - **到期后**：与 GHSA-ghv9-86vm-4v8m 同一个 PR 升级到 `7.1.0`，并移除本条与白名单项。
+    - **到期后**：与 GHSA-ghv9-86vm-4v8m 同一个 PR 升级到 `7.1.1`，并移除本条与白名单项。
+  - **GHSA-w3gc-668g-rf8f**（cross-spawn <7.1.1 在 Windows 上，命令不是普通程序名或路径时——含双引号、空格、制表符、逗号、分号或 `=`，以末尾空白结尾，或 `options.env` 的 PATHEXT 使 `cmd.exe` 找到批处理文件——绕过批处理文件检测，参数只按普通程序转义，带不可信参数时可被命令注入；high，CVSS 8.1），到期日 **2026-12-13**（7.1.1 发布满两周，与另两项同日升级），**用户确认的例外**（受影响的是沙箱运行时依赖）。
+    - **平台**：公告的影响说明只针对 Windows（“Applications are affected if they run on Windows, ...”）；cross-spawn 7.1.1 的发布说明写明“affects Windows only”。7.1.0 **不**修复，修复版为 7.1.1 与 6.0.8。
+    - **范围**（2026-12-05 逐个 lockfile 核对）：
+      - `server/sandbox/agent/package-lock.json`：`cross-spawn@7.0.6`，由 Pi 运行时引入，进入 agent 沙箱镜像。沙箱是 Linux（gVisor），Pi 只在 `process.platform === 'win32'` 时调用 cross-spawn，**运行时不会走到受影响的代码**。豁免范围：`--scope=server/sandbox/agent`。
+      - `client/package-lock.json`：同一个 `cross-spawn@7.0.6`，Windows 桌面客户端的运行时会走到受影响的代码；但 client 的审计门为 critical 级，该公告为 high，不拦截，**不豁免**，随 2026-12-13 的升级一并修复。
+      - `server/package-lock.json` 与其他沙箱的 lockfile：不含 cross-spawn，不豁免。
+    - **暂不修复的原因**：修复版 7.1.1 于 2026-11-28T23:09Z 发布，未满“发布超过两周”。
+    - **到期后**：与另两项同一个 PR 升级到 `7.1.1`，并移除本条与白名单项。

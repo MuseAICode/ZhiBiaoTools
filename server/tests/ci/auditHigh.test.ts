@@ -97,46 +97,62 @@ function crossSpawnAudit(): AuditReport {
 
 // GHSA-m6qr-m48x-3xhh（cross-spawn 参数注入，high，只影响 Windows）：只在 agent 沙箱（拦截 high）临时豁免，与 GHSA-ghv9-86vm-4v8m 同日到期。
 const CROSS_SPAWN_ARGS = 'GHSA-m6qr-m48x-3xhh';
-/** 还原 agent 沙箱当前的 npm audit 形状：cross-spawn 同时带两个根公告（critical 与 high）。 */
+const CROSS_SPAWN_CMD = 'GHSA-w3gc-668g-rf8f';
+/** 还原 agent 沙箱当前的 npm audit 形状：cross-spawn 同时带三个根公告（一个 critical、两个 high）。 */
 function crossSpawnBothAudit(): AuditReport {
   const audit = crossSpawnAudit();
-  audit.vulnerabilities!['cross-spawn']!.via!.push({ url: `https://github.com/advisories/${CROSS_SPAWN_ARGS}`, severity: 'high', title: 'cross-spawn: Argument injection on Windows via backslashes before a double quote' });
+  audit.vulnerabilities!['cross-spawn']!.via!.push(
+    { url: `https://github.com/advisories/${CROSS_SPAWN_ARGS}`, severity: 'high', title: 'cross-spawn: Argument injection on Windows via backslashes before a double quote' },
+    { url: `https://github.com/advisories/${CROSS_SPAWN_CMD}`, severity: 'high', title: 'cross-spawn: Command injection on Windows when the command is not a plain program name or path' },
+  );
   return audit;
 }
+const ALL_CROSS_SPAWN = () => [CROSS_SPAWN, CROSS_SPAWN_ARGS, CROSS_SPAWN_CMD].sort();
 
-describe('ci-audit-high：GHSA-m6qr-m48x-3xhh', () => {
+describe('ci-audit-high：GHSA-m6qr-m48x-3xhh 与 GHSA-w3gc-668g-rf8f', () => {
   const NOW = new Date('2026-12-04T00:00:00Z');
-  const EXPIRY = new Date('2026-12-12T00:00:00Z');
+  const EXPIRY = new Date('2026-12-13T00:00:00Z');
 
-  it('只在 agent 沙箱生效，到期日与 GHSA-ghv9-86vm-4v8m 相同', () => {
-    const entry = AUDIT_ALLOWLIST.find((item) => item.id === CROSS_SPAWN_ARGS)!;
-    expect(entry).toMatchObject({ until: '2026-12-12', scopes: ['server/sandbox/agent'] });
-    expect(entry.until).toBe(AUDIT_ALLOWLIST.find((item) => item.id === CROSS_SPAWN)!.until);
+  it('两项都只在 agent 沙箱生效，三个 cross-spawn 编号统一到期日 2026-12-13', () => {
+    for (const id of [CROSS_SPAWN_ARGS, CROSS_SPAWN_CMD]) {
+      expect(AUDIT_ALLOWLIST.find((item) => item.id === id), id).toMatchObject({ until: '2026-12-13', scopes: ['server/sandbox/agent'] });
+    }
+    expect(AUDIT_ALLOWLIST.find((item) => item.id === CROSS_SPAWN)!.until).toBe('2026-12-13');
   });
 
-  it('agent 沙箱：到期前两个编号都放行，到期当天起两个都恢复拦截', () => {
-    const before = evaluateAudit(crossSpawnBothAudit(), NOW, AUDIT_ALLOWLIST, { scope: 'server/sandbox/agent', level: 'high' });
-    expect(before.ok).toBe(true);
-    expect(before.active.map((a) => a.id).sort()).toEqual([CROSS_SPAWN, CROSS_SPAWN_ARGS].sort());
+  it('agent 沙箱：到期前三个编号都放行（12-12 当天仍放行），2026-12-13 当天起三个都恢复拦截', () => {
+    for (const now of [NOW, new Date('2026-12-12T23:59:59Z')]) {
+      const before = evaluateAudit(crossSpawnBothAudit(), now, AUDIT_ALLOWLIST, { scope: 'server/sandbox/agent', level: 'high' });
+      expect(before.ok).toBe(true);
+      expect(before.active.map((a) => a.id).sort()).toEqual(ALL_CROSS_SPAWN());
+    }
     const after = evaluateAudit(crossSpawnBothAudit(), EXPIRY, AUDIT_ALLOWLIST, { scope: 'server/sandbox/agent', level: 'high' });
     expect(after.ok).toBe(false);
-    expect(after.blocking.map((a) => a.id).sort()).toEqual([CROSS_SPAWN, CROSS_SPAWN_ARGS].sort());
+    expect(after.blocking.map((a) => a.id).sort()).toEqual(ALL_CROSS_SPAWN());
   });
 
-  it('不进入其他位置：client 的 high 级审计与 server 根依赖仍拦截该编号；client 的 critical 门不受它影响', () => {
-    expect(evaluateAudit(crossSpawnBothAudit(), NOW, AUDIT_ALLOWLIST, { scope: 'client', level: 'high' }).blocking.map((a) => a.id)).toEqual([CROSS_SPAWN_ARGS]);
-    expect(evaluateAudit(crossSpawnBothAudit(), NOW, AUDIT_ALLOWLIST, { scope: 'server' }).blocking.map((a) => a.id).sort()).toEqual([CROSS_SPAWN, CROSS_SPAWN_ARGS].sort());
+  it('agent 沙箱中其他新的 high/critical 仍使 CI 失败', () => {
+    const audit = crossSpawnBothAudit();
+    audit.vulnerabilities!['ajv'] = { severity: 'high', via: [{ url: 'https://github.com/advisories/GHSA-zzzz-yyyy-xxxx', severity: 'high', title: 'new' }] };
+    const result = evaluateAudit(audit, NOW, AUDIT_ALLOWLIST, { scope: 'server/sandbox/agent', level: 'high' });
+    expect(result.ok).toBe(false);
+    expect(result.blocking.map((a) => a.id)).toEqual(['GHSA-zzzz-yyyy-xxxx']);
+  });
+
+  it('不进入其他位置：client 的 high 级审计与 server 根依赖仍拦截这两个编号；client 的 critical 门不受它影响', () => {
+    expect(evaluateAudit(crossSpawnBothAudit(), NOW, AUDIT_ALLOWLIST, { scope: 'client', level: 'high' }).blocking.map((a) => a.id).sort()).toEqual([CROSS_SPAWN_ARGS, CROSS_SPAWN_CMD].sort());
+    expect(evaluateAudit(crossSpawnBothAudit(), NOW, AUDIT_ALLOWLIST, { scope: 'server' }).blocking.map((a) => a.id).sort()).toEqual(ALL_CROSS_SPAWN());
     expect(evaluateAudit(crossSpawnBothAudit(), NOW, AUDIT_ALLOWLIST, { scope: 'client', level: 'critical' }).ok).toBe(true);
   });
 });
 
 describe('ci-audit-high：审计位置与拦截级别', () => {
   const NOW = new Date('2026-12-01T00:00:00Z');
-  const EXPIRY = new Date('2026-12-12T00:00:00Z');
+  const EXPIRY = new Date('2026-12-13T00:00:00Z');
 
-  it('白名单中的 cross-spawn 一项只在 client 与 agent 沙箱生效，到期日 2026-12-12', () => {
+  it('白名单中的 cross-spawn 一项只在 client 与 agent 沙箱生效，到期日 2026-12-13', () => {
     const entry = AUDIT_ALLOWLIST.find((item) => item.id === CROSS_SPAWN)!;
-    expect(entry).toMatchObject({ until: '2026-12-12', scopes: ['client', 'server/sandbox/agent'] });
+    expect(entry).toMatchObject({ until: '2026-12-13', scopes: ['client', 'server/sandbox/agent'] });
     expect(AUDIT_ALLOWLIST.every((item) => item.scopes.length > 0 && item.scopes.every((scope) => AUDIT_SCOPES.includes(scope)))).toBe(true);
   });
 
@@ -150,7 +166,7 @@ describe('ci-audit-high：审计位置与拦截级别', () => {
       expect(after.ok, options.scope).toBe(false);
       expect(after.blocking.map((a) => a.id)).toEqual([CROSS_SPAWN]);
       // agent 沙箱另有同日到期的 GHSA-m6qr-m48x-3xhh（本次未出现，只列为已到期）。
-      expect(after.expired.map((e) => e.id)).toEqual(options.scope === 'client' ? [CROSS_SPAWN] : [CROSS_SPAWN, 'GHSA-m6qr-m48x-3xhh']);
+      expect(after.expired.map((e) => e.id)).toEqual(options.scope === 'client' ? [CROSS_SPAWN] : [CROSS_SPAWN, CROSS_SPAWN_ARGS, CROSS_SPAWN_CMD]);
     }
   });
 
