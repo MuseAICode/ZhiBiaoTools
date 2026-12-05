@@ -10,7 +10,7 @@
 import { execFileSync } from 'node:child_process';
 
 /** 可以使用本脚本的审计位置（CI 中对应的 lockfile 目录）。 */
-export const AUDIT_SCOPES = Object.freeze(['server', 'client', 'server/sandbox/agent']);
+export const AUDIT_SCOPES = Object.freeze(['server', 'client', 'server/sandbox/agent', 'server/sandbox/render-mermaid']);
 
 /** 各拦截级别要拦截的严重级别（与 npm audit 的 --audit-level 一致）。 */
 const LEVELS = Object.freeze({ high: new Set(['high', 'critical']), critical: new Set(['critical']) });
@@ -31,6 +31,13 @@ export const AUDIT_ALLOWLIST = Object.freeze([
     scopes: Object.freeze(['client', 'server/sandbox/agent']),
     reason:
       'cross-spawn 7.0.x 在 Windows 上启动批处理文件时的命令注入，经 @earendil-works/pi-coding-agent 引入；Pi 只在 process.platform === "win32" 时调用 cross-spawn（agent 沙箱是 Linux，不调用），桌面客户端没有发布流程；修复版 7.1.0 发布未满两周（用户确认的例外，见 CLAUDE.md）。',
+  }),
+  Object.freeze({
+    id: 'GHSA-hrxw-jjj6-2g2j',
+    until: '2026-12-06',
+    scopes: Object.freeze(['server/sandbox/render-mermaid']),
+    reason:
+      'DOMPurify <3.5.0 在启用 SAFE_FOR_TEMPLATES 时，嵌套 <form> 使模板表达式在重新解析后重组，经 mermaid@11.17.2 引入；mermaid 不启用 SAFE_FOR_TEMPLATES，render-mermaid 沙箱锁定 dompurifyConfig（图表指令不能改），沙箱断网、只输出 PNG；修复版 3.5.0 发布未满两周，2026-12-06 用 overrides 升级（用户确认的例外，见 CLAUDE.md）。',
   }),
 ]);
 

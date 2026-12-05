@@ -138,8 +138,65 @@ describe('ci-audit-high：审计位置与拦截级别', () => {
   it('命令行参数：--scope 必须是已登记的位置，--level 只能是 high 或 critical', () => {
     expect(parseArgs(['--scope=client', '--level=critical'])).toEqual({ scope: 'client', level: 'critical' });
     expect(parseArgs(['--scope=server/sandbox/agent'])).toEqual({ scope: 'server/sandbox/agent', level: 'high' });
+    expect(parseArgs(['--scope=server/sandbox/render-mermaid'])).toEqual({ scope: 'server/sandbox/render-mermaid', level: 'high' });
     for (const argv of [[], ['--scope=server/sandbox/parse'], ['--scope=client', '--level=moderate'], ['--scope=client', '--level=toString'], ['--scope=client', 'extra']]) {
       expect(parseArgs(argv), argv.join(' ')).toBeNull();
     }
+  });
+});
+
+const DOMPURIFY_HIGH = 'GHSA-hrxw-jjj6-2g2j';
+const DOMPURIFY_MODERATE = 'GHSA-qm7q-q8h9-jg8q';
+const MERMAID = 'server/sandbox/render-mermaid';
+
+/** render-mermaid 沙箱 npm audit 的真实形状（2026-12-04）：dompurify 带一个 high、一个 moderate 公告，katex 链为 low。 */
+function dompurifyAudit(): AuditReport {
+  return {
+    vulnerabilities: {
+      dompurify: {
+        severity: 'high',
+        via: [
+          { url: `https://github.com/advisories/${DOMPURIFY_MODERATE}`, severity: 'moderate', title: 'DOMPurify SAFE_FOR_TEMPLATES bypass (orphaned end tags)' },
+          { url: `https://github.com/advisories/${DOMPURIFY_HIGH}`, severity: 'high', title: 'DOMPurify SAFE_FOR_TEMPLATES bypass (nested form)' },
+        ],
+      },
+      katex: { severity: 'low', via: [{ url: 'https://github.com/advisories/GHSA-238p-pmpm-9mq7', severity: 'low', title: 'KaTeX' }] },
+      mermaid: { severity: 'low', via: ['katex'] },
+    },
+  };
+}
+
+describe('ci-audit-high：GHSA-hrxw-jjj6-2g2j（dompurify，render-mermaid 沙箱）', () => {
+  it('只在 render-mermaid 沙箱生效，到期日 2026-12-06', () => {
+    const entry = AUDIT_ALLOWLIST.find((item) => item.id === DOMPURIFY_HIGH)!;
+    expect(entry).toMatchObject({ until: '2026-12-06', scopes: [MERMAID] });
+    expect(AUDIT_SCOPES).toContain(MERMAID);
+  });
+
+  it('到期前放行（moderate 与 low 不拦截），2026-12-06 当天起恢复拦截', () => {
+    const before = evaluateAudit(dompurifyAudit(), new Date('2026-12-05T23:59:59Z'), AUDIT_ALLOWLIST, { scope: MERMAID });
+    expect(before).toMatchObject({ ok: true, blocking: [], highPackages: ['dompurify'] });
+    expect(before.active.map((a) => a.id)).toEqual([DOMPURIFY_HIGH]);
+    const after = evaluateAudit(dompurifyAudit(), new Date('2026-12-06T00:00:00Z'), AUDIT_ALLOWLIST, { scope: MERMAID });
+    expect(after.ok).toBe(false);
+    expect(after.blocking.map((a) => a.id)).toEqual([DOMPURIFY_HIGH]);
+    expect(after.expired.map((e) => e.id)).toEqual([DOMPURIFY_HIGH]);
+  });
+
+  it('render-mermaid 沙箱中其他新的 high/critical 仍使 CI 失败；其他位置的白名单项不进入本位置', () => {
+    const audit = dompurifyAudit();
+    audit.vulnerabilities!['playwright-core'] = { severity: 'critical', via: [{ url: 'https://github.com/advisories/GHSA-aaaa-bbbb-cccc', severity: 'critical', title: 'new' }] };
+    const result = evaluateAudit(audit, new Date('2026-12-05T00:00:00Z'), AUDIT_ALLOWLIST, { scope: MERMAID });
+    expect(result.ok).toBe(false);
+    expect(result.blocking.map((a) => a.id)).toEqual(['GHSA-aaaa-bbbb-cccc']);
+    expect(result.active.map((a) => a.id)).toEqual([DOMPURIFY_HIGH]);
+    // cross-spawn 的豁免不在本位置生效。
+    expect(evaluateAudit(crossSpawnAudit(), new Date('2026-12-05T00:00:00Z'), AUDIT_ALLOWLIST, { scope: MERMAID }).ok).toBe(false);
+  });
+
+  it('不在 server 根依赖与 client 放行同一编号', () => {
+    const now = new Date('2026-12-05T00:00:00Z');
+    expect(evaluateAudit(dompurifyAudit(), now, AUDIT_ALLOWLIST, { scope: 'server' }).blocking.map((a) => a.id)).toEqual([DOMPURIFY_HIGH]);
+    expect(evaluateAudit(dompurifyAudit(), now, AUDIT_ALLOWLIST, { scope: 'client', level: 'high' }).blocking.map((a) => a.id)).toEqual([DOMPURIFY_HIGH]);
   });
 });

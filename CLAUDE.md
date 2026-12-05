@@ -65,12 +65,13 @@ e) **许可证合规**：本项目为闭源商业授权。新增第三方依赖�
 ## 已计划的依赖漏洞修复
 
 - **cross-spawn 命令注入（GHSA-ghv9-86vm-4v8m，critical）**：见下面“已接受风险”中的同一编号。**计划**：2026-12-12（7.1.0 发布满两周）用 `overrides` 把 client 与 agent 沙箱的 `cross-spawn` 固定到 `7.1.0`，单独开 PR，并移除临时豁免。
+- **dompurify SAFE_FOR_TEMPLATES 绕过（GHSA-hrxw-jjj6-2g2j，high；另有 GHSA-qm7q-q8h9-jg8q，moderate）**：见下面“已接受风险”中的同一编号。两者都在 3.5.0 修复。**计划**：2026-12-06（3.5.0 发布满两周）在 render-mermaid 沙箱与 client 的 `package.json` 中用 `overrides` 把 `dompurify` 精确固定到 `3.5.0`，重新生成两份 lockfile，单独开 PR（涉及沙箱运行时依赖，等用户确认后合并），并移除该临时豁免。
 - **tar 多项高危（GHSA-mhqm-9wj8-w7r4、GHSA-7c32-79xj-j3jp 等 node-tar 符号链接逃逸、PAX 头解析与资源耗尽类公告，high）**：仅 `client/package-lock.json`，`tar@7.5.22` 由开发依赖 `electron-builder`（`app-builder-lib`、`@electron/rebuild` → `node-gyp`）引入，只在打包与重建原生模块时使用，不进入应用运行时与安装包；client 的 CI 审计门为 critical 级，不拦截，无需豁免。全部公告在 `tar` 8.0.2 修复（7.x 无修复版），8.0.2 于 2026-11-28 发布，未满两周。**计划**：2026-12-12（8.0.2 发布满两周）在 client 的 `package.json` 中用 `overrides` 把 `tar` 精确固定到 `8.0.2`（或届时发布已满两周、且修复全部公告的更新版本），重新生成 lockfile，单独开 PR，按自动合并规则处理。这是跨主版本覆盖（`app-builder-lib` 与 `node-gyp` 声明 `^7`），须在 PR 中验证 `npm ci`（含 `postinstall` 的 `electron-builder install-app-deps`）与打包流程正常；不兼容时停下并向用户说明。
 
 ## 已接受风险（CI 审计豁免）
 
-- CI 中以下三处的审计门由 `server/scripts/ci-audit-high.mjs` 执行（取代裸 `npm audit --audit-level=...`，因为后者无法按编号放行单个公告），以 `--scope` 指明审计位置、`--level` 保持原来的拦截级别：`Server typecheck / test / audit` 的 server 根依赖（`--scope=server`，high）与 agent 沙箱（`--scope=server/sandbox/agent`，high），`Client build / syntax / audit` 的 client（`--scope=client --level=critical`）。该脚本的 `AUDIT_ALLOWLIST` 对**个别公告**给出**带到期日、限定位置**的临时豁免：只放行白名单中、列出本位置、且未到期的公告，其余达到拦截级别的一律使 CI 失败；到期后该项自动失效、恢复拦截。逻辑由 `server/tests/ci/auditHigh.test.ts` 验证。
-- 新增豁免须同时满足：确属开发期 / 测试期风险、不进入生产运行时与安装包；只写明具体公告编号（不放行整包或整类）；限定审计位置；带到期日；并在本节登记理由、范围与到期日。**例外**：进入生产或沙箱运行时的依赖，只有在用户逐项确认、且逐个 lockfile 说明运行时是否会走到受影响的代码之后，才能临时豁免，到期日不超过修复版本满两周之日。其他 lockfile 的审计步骤（parse / export / export-desktop / render-mermaid / render-layout 沙箱）不走该豁免，仍是裸 `npm audit --audit-level=high`。
+- CI 中以下四处的审计门由 `server/scripts/ci-audit-high.mjs` 执行（取代裸 `npm audit --audit-level=...`，因为后者无法按编号放行单个公告），以 `--scope` 指明审计位置、`--level` 保持原来的拦截级别：`Server typecheck / test / audit` 的 server 根依赖（`--scope=server`，high）、agent 沙箱（`--scope=server/sandbox/agent`，high）与 render-mermaid 沙箱（`--scope=server/sandbox/render-mermaid`，high），`Client build / syntax / audit` 的 client（`--scope=client --level=critical`）。该脚本的 `AUDIT_ALLOWLIST` 对**个别公告**给出**带到期日、限定位置**的临时豁免：只放行白名单中、列出本位置、且未到期的公告，其余达到拦截级别的一律使 CI 失败；到期后该项自动失效、恢复拦截。逻辑由 `server/tests/ci/auditHigh.test.ts` 验证。
+- 新增豁免须同时满足：确属开发期 / 测试期风险、不进入生产运行时与安装包；只写明具体公告编号（不放行整包或整类）；限定审计位置；带到期日；并在本节登记理由、范围与到期日。**例外**：进入生产或沙箱运行时的依赖，只有在用户逐项确认、且逐个 lockfile 说明运行时是否会走到受影响的代码之后，才能临时豁免，到期日不超过修复版本满两周之日。其他 lockfile 的审计步骤（parse / export / export-desktop / render-layout 沙箱）不走该豁免，仍是裸 `npm audit --audit-level=high`。
 - **当前豁免**：
   - **GHSA-ghv9-86vm-4v8m**（cross-spawn 在 Windows 上启动批处理文件时可被命令注入，critical），到期日 **2026-12-12**，**用户确认的例外**（受影响的是生产与沙箱运行时依赖）。
     - **范围**（2026-12-01 逐个 lockfile 核对）：
@@ -79,3 +80,12 @@ e) **许可证合规**：本项目为闭源商业授权。新增第三方依赖�
       - `server/package-lock.json` 与其他沙箱（parse、export、export/desktop、render-mermaid、render-layout）的 lockfile：不含 cross-spawn，不豁免。
     - **暂不修复的原因**：修复版 `cross-spawn` 7.1.0 于 2026-11-28 发布（7.1.1、7.1.2、8.0.0 在之后几小时内接连发布），未满“发布超过两周”。
     - **到期后**：2026-12-12 起脚本不再放行该编号，CI 恢复失败。届时在 client 与 agent 沙箱的 `package.json` 中用 `overrides` 把 `cross-spawn` 精确固定到 `7.1.0`（遵守 `save-exact`），重新生成两份 lockfile，单独开 PR，并移除本条与白名单项。
+  - **GHSA-hrxw-jjj6-2g2j**（DOMPurify <3.5.0 在调用方启用 `SAFE_FOR_TEMPLATES` 时，嵌套 `<form>` 使模板表达式在清理结果被重新解析后重组，high），到期日 **2026-12-06**，**用户确认的例外**（受影响的是沙箱运行时依赖）。
+    - **触发条件**：只在调用 `DOMPurify.sanitize` 时启用 `SAFE_FOR_TEMPLATES` 选项才会触发。mermaid 11.17.2 调用 DOMPurify 时只传 `FORBID_TAGS` 或 `config.dompurifyConfig`，不启用该选项；render-mermaid 沙箱的页面（`server/sandbox/render-mermaid/page.js`）不设置 `dompurifyConfig`，并把它列入 `SECURE_KEYS`，图表内的 init 指令与 frontmatter 不能修改，所以**运行时不会走到受影响的代码**。
+    - **隔离**：render-mermaid 沙箱在 gVisor 中断网运行，`securityLevel: 'strict'`、关闭 HTML 标签，只输出 PNG，不把清理后的 HTML 返回给浏览器。
+    - **范围**（2026-12-05 逐个 lockfile 核对）：
+      - `server/sandbox/render-mermaid/package-lock.json`：`dompurify@3.4.17`，由 `mermaid@11.17.2` 引入，进入沙箱镜像。豁免范围：`--scope=server/sandbox/render-mermaid`。
+      - `client/package-lock.json`：同一个 `dompurify@3.4.17`（mermaid 引入）；client 的审计门为 critical 级，该公告为 high，不拦截，**不豁免**，随 2026-12-06 的升级一并修复。
+      - `server/package-lock.json` 与其他沙箱的 lockfile：不含 dompurify，不豁免。
+    - **暂不修复的原因**：修复版 3.5.0 于 2026-11-22 发布，未满“发布超过两周”。
+    - **到期后**：2026-12-06 起脚本不再放行该编号，render-mermaid 沙箱的审计恢复失败。届时按“已计划的依赖漏洞修复”升级到 `3.5.0`，并移除本条与白名单项。

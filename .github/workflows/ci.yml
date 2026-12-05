@@ -336,9 +336,11 @@ jobs:
         run: npm audit --audit-level=high
 
       # render-mermaid 沙箱镜像中的依赖（mermaid 与 playwright-core，8.8b），版本分别取自 client/package-lock.json 与 export 沙箱。
-      - name: npm audit render-mermaid sandbox dependencies (fail on high)
+      # 经同一个脚本：只放行列出 server/sandbox/render-mermaid、未到期的公告（当前为 GHSA-hrxw-jjj6-2g2j：dompurify，只在启用
+      # SAFE_FOR_TEMPLATES 时触发，mermaid 不启用；到期日 2026-12-06），其余 high/critical 仍使 CI 失败。
+      - name: npm audit render-mermaid sandbox dependencies (fail on high, scoped allowlist)
         working-directory: server/sandbox/render-mermaid
-        run: npm audit --audit-level=high
+        run: node ../../scripts/ci-audit-high.mjs --scope=server/sandbox/render-mermaid
 
       # render-layout 沙箱镜像构建阶段的依赖（@docx-editor.dev/core 与 esbuild，8.8c，版本取自 client/package-lock.json）与 playwright-core（与 export 沙箱相同）。
       - name: npm audit render-layout sandbox dependencies (fail on high)
