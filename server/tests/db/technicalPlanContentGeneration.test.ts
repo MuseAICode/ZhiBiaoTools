@@ -279,6 +279,11 @@ function scriptedAgent(output: string, save: (checkpoint: Record<string, unknown
     wasPrompted(stage: string) {
       return this.promptedStage === stage;
     },
+    // 交接压缩（8.10f4 进入一致性审计前）：不改变会话。
+    compactionPending: null,
+    async compact() {
+      return 'compacted' as const;
+    },
     baseline: {
       async write(_sandbox: unknown, group: string, files: { path: string; data: Buffer }[]) {
         for (const file of files) {
@@ -312,6 +317,10 @@ function scriptedAgent(output: string, save: (checkpoint: Record<string, unknown
         targets.forEach((target, index) => workspace.set(target.file, (options.sections ?? sectionHtml)(index + 1)));
         workspace.set('正文生成结果.json', JSON.stringify({ sections: targets.map((target) => ({ section_id: target.id, file: target.file, words: 10 })) }));
       }
+      // 一致性审计（8.10f4）：没有矛盾，直接提交结论（失败的用例在提交前停下）。
+      if (stage.stage === 'auditing' && options.fail !== 'auditing') {
+        await stage.longTools!['complete-consistency-round']!({ requestId: 'req-audit', args: { summary: '未发现矛盾', remaining_issues: [] }, signal: new AbortController().signal });
+      }
       if (stage.checkpointAfterPrompt) await save({ agent: agentState, task: stage.checkpointAfterPrompt() });
       if (options.fail === true || options.fail === stage.stage) throw new JobError('AGENT_SUBMISSION_FAILED', '提交校验未通过');
       const report = await stage.validate({ attempt: 1, restored: [] });
@@ -340,6 +349,14 @@ function scriptedAgent(output: string, save: (checkpoint: Record<string, unknown
   };
   return { agent, record };
 }
+
+/** 一致性审计的台账核对（8.10f4，步骤键 content-consistency-*）：各节没有问题与事实；其余模型调用为程序错误。 */
+const consistencyAi = {
+  async chat(request: { stepKey: string }) {
+    if (!request.stepKey.startsWith('content-consistency-')) throw new TypeError(`unexpected model call: ${request.stepKey}`);
+    return { requestId: 'r', content: JSON.stringify({ issues: [], facts: [] }), reasoningContent: '', toolCalls: [], finishReason: 'stop', aborted: false, reused: false, usage: {}, billing: { status: 'billed', amount: 0n } };
+  },
+};
 
 const definition = createTechnicalPlanJobs().find((job) => job.type === CONTENT_GENERATION_JOB_TYPE)!;
 
@@ -378,7 +395,7 @@ async function execute(member: Member, projectId: string, jobId: string, output:
     async log(message) {
       logs.push(message);
     },
-    ai: null as never,
+    ai: consistencyAi as never,
     objectStore: memoryStore,
     sandbox: null,
     agentWorkspace: null,
@@ -850,8 +867,10 @@ describe('任务', () => {
     // 配图按生成配置给出（8.10d5c 起不再按无图）。
     expect(JSON.parse(record.files.get('正文编排决策.json')!).image_layout_quota.total_groups).toBe(1);
     expect(logs.some((line) => line.includes('配图功能尚未开放'))).toBe(false);
-    expect(record.prompts).toHaveLength(2);
+    // 基础编排、写作，之后一致性审计（8.10f4，必做阶段）。
+    expect(record.prompts).toHaveLength(3);
     expect(record.prompts[1]).toContain('基础编排已由程序处理并保存');
+    expect(record.prompts[2]).toContain('现在执行全文一致性审计');
     expect(state.contentGenerationTask).toMatchObject({ id: jobId, type: 'content-generation', status: 'failed', error: { code: 'TECHNICAL_PLAN_CONTENT_STAGE_UNAVAILABLE' } });
     expect((await jobRow(jobId)).checkpoint.task).toMatchObject({ signature: expect.any(String), planningTargetIds: LEAVES, planned: true, targetIds: LEAVES, writing: { saved: true } });
 
@@ -861,7 +880,8 @@ describe('任务', () => {
     const second = await execute(owner, projectId, again.json().job.id, planningOutput(LEAVES));
     expect(second.error).toMatchObject({ code: 'TECHNICAL_PLAN_CONTENT_STAGE_UNAVAILABLE' });
     expect(second.record.opened).toBe(1);
-    expect(second.record.prompts).toHaveLength(1);
+    // 写作与一致性审计（8.10f4）。
+    expect(second.record.prompts).toHaveLength(2);
     expect(second.logs).toContain('继续整体编排决策，共 3 个小节，复用 3 个历史编排。');
     const withoutTimes = (plans: Record<string, { updated_at: Date }>) => Object.fromEntries(Object.entries(plans).map(([id, { updated_at: _time, ...plan }]) => [id, plan]));
     expect(withoutTimes((await loadTechnicalPlan(appDb, owner.context, projectId)).contentGenerationPlans)).toEqual(withoutTimes(state.contentGenerationPlans));
@@ -1019,10 +1039,11 @@ describe('失败后重试（8.10b2）', () => {
     expect(error).toMatchObject({ code: 'TECHNICAL_PLAN_CONTENT_STAGE_UNAVAILABLE' });
     const source = (await jobRow(failedId)).checkpoint as { agent: Record<string, unknown> };
     expect(record.openOptions).toEqual([{ continueFrom: source.agent, retainStages: true }]);
-    // 不再编排：只有写作阶段一条提示词（按失败任务记下的交接方式），材料不重新放入，编排不变。
-    expect(record.prompts).toHaveLength(1);
+    // 不再编排：写作阶段一条提示词（按失败任务记下的交接方式），之后一致性审计；材料不重新放入（只写图片保护记录与一致性台账），编排不变。
+    expect(record.prompts).toHaveLength(2);
     expect(record.prompts[0]).toContain('基础编排已由程序处理并保存');
-    expect(record.files.size).toBe(0);
+    expect(record.prompts[1]).toContain('现在执行全文一致性审计');
+    expect([...record.files.keys()]).toEqual(['程序记录/图片保护记录.json', '正文一致性事实台账.json', '正文一致性事实台账.md']);
     expect(logs.slice(0, 2)).toEqual([`继续正文任务，共 ${LEAVES.length} 个小节。`, `已有正文 ${LEAVES.length} 节保留，不重新生成；本次补齐 0 节。`]);
     expect(logs.some((line) => line.startsWith('正文 Agent 开始'))).toBe(false);
     const state = await loadTechnicalPlan(appDb, owner.context, projectId);
@@ -1030,7 +1051,7 @@ describe('失败后重试（8.10b2）', () => {
     for (const [index, id] of LEAVES.entries()) {
       expect((await getSectionBody(appDb, owner.context, projectId, id))!.html).toBe(`<!-- app:block -->\n<p id="s_p001">第 ${index + 1} 节说明施工组织安排。</p>`);
     }
-    // 正文已入库、未开启字数修复时字数校正随即结束，表格需求不是“不要”时去表格也随即结束：不再可以重试（之后的阶段随 8.10f 起接入）。
+    // 正文已入库、未开启字数修复时字数校正随即结束，一致性审计提交结论后结束，表格需求不是“不要”时去表格也随即结束：不再可以重试（格式检测等随 8.10h 接入）。
     expect(state.contentGenerationRetryable).toBe(false);
     expect((await jobRow(retryId)).checkpoint.task).toMatchObject({ writing: { saved: true }, wordAdjust: { tool: null, saved: true }, tableCleanup: { tool: null, saved: true } });
 
@@ -1078,6 +1099,35 @@ describe('失败后重试（8.10b2）', () => {
     expect(logs.slice(0, 2)).toEqual([`继续正文任务，共 ${LEAVES.length} 个小节。`, `已有正文 ${LEAVES.length} 节保留，不重新生成；本次补齐 0 节。`]);
     expect(logs.some((line) => line.startsWith('首次正文生成'))).toBe(false);
     expect((await jobRow(retryId)).checkpoint.task).toMatchObject({ wordAdjust: (failedTask as { wordAdjust: unknown }).wordAdjust });
+  });
+
+  it('一致性审计中失败后可以重试（8.10f4）：字数校正已结束、审计还没有结束；重试不再写作与字数校正，接着失败任务的会话与审计状态', async () => {
+    const owner = await newOrg();
+    const projectId = await fixture(owner);
+    const snapshot = await insertSnapshot(owner, projectId);
+    const failedId = (await call(owner, 'POST', planUrl(projectId, '/content-generation'))).json().job.id as string;
+    const failed = await execute(owner, projectId, failedId, planningOutput(LEAVES), { fail: 'auditing', snapshot });
+    expect(failed.status).toBe('failed');
+    expect(failed.record.prompts.at(-1)).toContain('现在执行全文一致性审计');
+    const failedTask = (await jobRow(failedId)).checkpoint.task;
+    expect(failedTask).toMatchObject({ writing: { saved: true, protection: { active: true } }, wordAdjust: { tool: null, saved: true }, consistency: { audit: { status: 'running' } } });
+    expect((failedTask as { tableCleanup?: unknown }).tableCleanup).toBeUndefined();
+    expect((await loadTechnicalPlan(appDb, owner.context, projectId)).contentGenerationRetryable).toBe(true);
+
+    const retried = await call(owner, 'POST', planUrl(projectId, '/content-generation/retry'));
+    expect(retried.statusCode, retried.body).toBe(202);
+    const retryId = retried.json().job.id as string;
+    const { error, record, logs } = await execute(owner, projectId, retryId, planningOutput(LEAVES), { fail: 'auditing', snapshot, workspace: failed.record.workspace });
+    expect(error).toMatchObject({ code: 'AGENT_SUBMISSION_FAILED' });
+    const source = (await jobRow(failedId)).checkpoint as { agent: Record<string, unknown> };
+    expect(record.openOptions).toEqual([{ continueFrom: source.agent, retainStages: true }]);
+    // 不再写作与字数校正：只有一致性审计一条提示词（假 Agent 的现场记下的已发出阶段是基础编排，所以发完整的阶段要求）。
+    expect(record.prompts).toHaveLength(1);
+    expect(record.prompts[0]).toContain('现在执行全文一致性审计');
+    // 开始日志与桌面版 continuingConsistency 相同：只有“继续正文任务”一行，不数已有正文。
+    expect(logs[0]).toBe(`继续正文任务，共 ${LEAVES.length} 个小节。`);
+    expect(logs[1]).toMatch(/^文本模型并发上限：/);
+    expect((await jobRow(retryId)).checkpoint.task).toMatchObject({ consistency: { audit: { status: 'running' } } });
   });
 
   it('去表格中失败后可以重试（8.10e5b）：字数校正已结束、去表格还没有结束；重试不再写作与字数校正，接着失败任务的会话与去表格的状态', async () => {
