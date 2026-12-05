@@ -76,7 +76,7 @@ jobs:
           [ "$failed" -eq 0 ]
 
       # client 的 critical 审计门经 server/scripts/ci-audit-high.mjs（与 server 根依赖同一个脚本）：只放行 AUDIT_ALLOWLIST 中
-      # 列出 client、未到期的公告（当前为 GHSA-ghv9-86vm-4v8m：cross-spawn，到期日 2026-12-12），其余 critical 仍使 CI 失败；
+      # 列出 client、未到期的公告（当前为 GHSA-ghv9-86vm-4v8m：cross-spawn，到期日 2026-12-13），其余 critical 仍使 CI 失败；
       # 到期后自动恢复拦截。理由与范围见 CLAUDE.md「已接受风险（CI 审计豁免）」。
       - name: npm audit (fail on critical, scoped allowlist)
         run: node ../server/scripts/ci-audit-high.mjs --scope=client --level=critical
@@ -324,8 +324,8 @@ jobs:
         run: npm audit --audit-level=high
 
       # agent 沙箱镜像中的 Pi 运行时（@earendil-works/pi-coding-agent、pi-ai，8.6b）与 json-validation 用的 ajv（8.6c2a），版本取自 client/package-lock.json。
-      # 经同一个脚本：只放行列出 server/sandbox/agent、未到期的公告（当前为 GHSA-ghv9-86vm-4v8m：cross-spawn，Pi 只在 Windows 上调用，
-      # 沙箱是 Linux；到期日 2026-12-12），其余 high/critical 仍使 CI 失败。
+      # 经同一个脚本：只放行列出 server/sandbox/agent、未到期的公告（当前为 cross-spawn 的 GHSA-ghv9-86vm-4v8m、GHSA-m6qr-m48x-3xhh 与
+      # GHSA-w3gc-668g-rf8f，都只影响 Windows，Pi 只在 Windows 上调用，沙箱是 Linux；到期日 2026-12-13，届时升级到 7.1.1），其余 high/critical 仍使 CI 失败。
       - name: npm audit agent sandbox dependencies (fail on high, scoped allowlist)
         working-directory: server/sandbox/agent
         run: node ../../scripts/ci-audit-high.mjs --scope=server/sandbox/agent
@@ -336,9 +336,11 @@ jobs:
         run: npm audit --audit-level=high
 
       # render-mermaid 沙箱镜像中的依赖（mermaid 与 playwright-core，8.8b），版本分别取自 client/package-lock.json 与 export 沙箱。
-      - name: npm audit render-mermaid sandbox dependencies (fail on high)
+      # 经同一个脚本：只放行列出 server/sandbox/render-mermaid、未到期的公告（当前为 GHSA-hrxw-jjj6-2g2j：dompurify，只在启用
+      # SAFE_FOR_TEMPLATES 时触发，mermaid 不启用；到期日 2026-12-06），其余 high/critical 仍使 CI 失败。
+      - name: npm audit render-mermaid sandbox dependencies (fail on high, scoped allowlist)
         working-directory: server/sandbox/render-mermaid
-        run: npm audit --audit-level=high
+        run: node ../../scripts/ci-audit-high.mjs --scope=server/sandbox/render-mermaid
 
       # render-layout 沙箱镜像构建阶段的依赖（@docx-editor.dev/core 与 esbuild，8.8c，版本取自 client/package-lock.json）与 playwright-core（与 export 沙箱相同）。
       - name: npm audit render-layout sandbox dependencies (fail on high)
