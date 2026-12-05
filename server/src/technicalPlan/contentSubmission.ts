@@ -26,6 +26,7 @@ import { Ajv } from 'ajv';
 import { AGENT_SUBMISSION_MAX_ISSUES, AGENT_SUBMISSION_MAX_MESSAGE_CHARS, type AgentSubmissionReport } from '../agent/submission.ts';
 import { matchesContentImageRecord, type ContentImageRecord } from './contentImageProtection.ts';
 import { checkSectionHtml } from './contentSectionWriting.ts';
+import type { ContentConsistencyIssue } from './contentConsistency.ts';
 import type { ContentTableIssue } from './contentTableCleanup.ts';
 import { CONTENT_RESULT_FILE, CONTENT_RESULT_JSON_SCHEMA, SUBMISSION_FIX_PARALLEL_THRESHOLD, SUBMISSION_FIX_TOOL } from './contentWriting.ts';
 import { elementAttributes, findHtmlStructureIssues } from './htmlStructure.ts';
@@ -86,7 +87,7 @@ export interface ContentSectionIssue {
 }
 
 /** 去表格阶段的残留数据表格（8.10e5b，contentTableCleanup.ts 的 collectTableSubmissionIssues；quality 级别）也是小节问题。 */
-export type ContentSubmissionIssue = ContentManifestIssue | ContentSectionIssue | ContentTableIssue;
+export type ContentSubmissionIssue = ContentManifestIssue | ContentSectionIssue | ContentTableIssue | ContentConsistencyIssue;
 
 export interface ContentSubmissionInspection {
   /** 各目标小节的实际字数（与桌面版 result.sections 相同，按目标顺序）。 */

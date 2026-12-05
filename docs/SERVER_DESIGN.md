@@ -1179,19 +1179,19 @@ Agent 在写作阶段写完全部正文与配图后调用 `check-word-count` 统
 - **阶段**：阶段名 `word-adjusting`（序号 2），提示词与桌面版相同（续跑时要求已发出则只发“继续之前的任务”），只开 `adjust-word-count` 与 `request-termination`；`adjust-word-count` 在 `longTools` 中由执行者执行（7.60 节），状态随每条提示词之后的检查点保存。提交校验与写作阶段相同（结果清单、各节、图片保护的图片块、配图产物）。提交通过而字数校正还没有完成（Agent 没有调用工具就结束）时重发阶段提示词（与桌面版相同）。
 - **完成**：写完成日志，各目标小节以提交校验读到的内容整体重新入库（`saveContentWritingResult`，带输入签名，配图引用换成图片产物 id），运行进度写入各节字数。
 - **续跑与重试**：正文已入库后续跑不再写作、直接进入本阶段；本阶段结束后续跑不再打开沙箱。字数校正中失败可以重试（`contentGenerationRetrySourceIn`：正文已入库、本阶段还没有结束），与桌面版相同走写作中失败的续接（开始日志相同），接着失败任务的会话与本阶段的状态。
-- 本阶段结束后进入去表格（7.64 节，8.10e5b）；本阶段返回之后的写作状态（进入字数校正时图片保护随之进入），交给去表格沿用。整体重新入库由 `resaveContentWriting` 完成，与去表格共用。
+- 本阶段结束后进入一致性审计（7.68 节，8.10f4）；本阶段返回之后的写作状态（进入字数校正时图片保护随之进入），交给之后的阶段沿用。整体重新入库由 `resaveContentWriting` 完成，与一致性审计、去表格共用。
 
 ### 7.64 实现（路线图 8.10e5b）：去表格阶段接入任务
 
-模块 `server/src/technicalPlan/contentTableCleanupStage.ts`，取代桌面版 `runContentGenerationAgent` 中去表格的部分（`finishConsistency` 的进入判断、`table-cleaning` 阶段的提示词、工具限制、提交校验与 `continueTask`）。#149 用户决定：一致性审计（8.10f）接入之前，去表格接在字数校正之后；8.10f 接入时插到两者之间，最终顺序与桌面版相同。
+模块 `server/src/technicalPlan/contentTableCleanupStage.ts`，取代桌面版 `runContentGenerationAgent` 中去表格的部分（`finishConsistency` 的进入判断、`table-cleaning` 阶段的提示词、工具限制、提交校验与 `continueTask`）。#149 用户决定：一致性审计（8.10f）接入之前，去表格接在字数校正之后；8.10f4 起一致性审计插到两者之间（7.68 节），顺序与桌面版相同。
 
-- **进入**：字数校正结束之后，在同一会话中。生成配置的表格需求不是“不要”时本阶段随即结束（检查点中记为跳过）；否则进入图片保护（已进入时不变）、建立 `remove-section-tables` 的状态（`createTableCleanupState`，7.61 节）并保存检查点。桌面版进入时没有日志，这里同样没有。
+- **进入**：一致性审计结束之后（8.10f4 之前为字数校正结束之后），在同一会话中。生成配置的表格需求不是“不要”时本阶段随即结束（检查点中记为跳过）；否则进入图片保护（已进入时不变）、建立 `remove-section-tables` 的状态（`createTableCleanupState`，7.61 节）并保存检查点。桌面版进入时没有日志，这里同样没有。
 - **阶段**：阶段名 `table-cleaning`（序号 4，3 留给一致性审计），提示词与桌面版相同（`buildTableCleanupPrompt`；续跑时要求已发出则只发“继续之前的任务”），只开 `remove-section-tables` 与 `request-termination`；`remove-section-tables` 在 `longTools` 中由执行者执行（7.62 节），状态随每条提示词之后的检查点保存。
 - **提交校验**：写作阶段的检查之外，工具已提交（复查之后）时加入残留数据表格（`collectTableSubmissionIssues`，`quality` 级别；复查后保留表格的小节豁免），与桌面版相同；残留表格写进问题清单（`table` 类型）。只有 `quality` 问题时提交校验仍给出结果（`contentSubmissionReport` 只在有阻塞问题时不给出），提交策略按次数放行后照常入库。提交通过而工具还没有提交（Agent 没有调用工具就结束）时重发阶段提示词。
 - **完成**：`completeTableCleanup`，写完成日志（与桌面版相同），以提交校验读到的内容整体重新入库（同 7.63 节）。
-- **续跑与重试**：字数校正结束后续跑进入本阶段；本阶段结束后续跑不再打开沙箱。去表格中失败可以重试（`contentGenerationRetrySourceIn`：本阶段还没有结束），已进入去表格时开始日志只有“继续正文任务”一行（桌面版 `continuingTableCleanup`），接着失败任务的会话与本阶段的状态。
+- **续跑与重试**：一致性审计结束后续跑进入本阶段；本阶段结束后续跑不再打开沙箱。去表格中失败可以重试（`contentGenerationRetrySourceIn`：本阶段还没有结束），已进入去表格时开始日志只有“继续正文任务”一行（桌面版 `continuingTableCleanup`），接着失败任务的会话与本阶段的状态。
 - **提交问题修复**：`fix-submission-issues` 不在本阶段的工具中（与桌面版相同），桌面版按去表格状态设置的 `preserveDataTables` 与修复后复查的残留表格只在去表格之后仍开放该工具的阶段起作用，桌面版之后的格式检测同样不开放它，所以不接入。
-- 本阶段结束后，一致性审计（8.10f）、格式检测（8.10h）等接入之前，任务以 `TECHNICAL_PLAN_CONTENT_STAGE_UNAVAILABLE` 结束。
+- 本阶段结束后，格式检测（8.10h）等接入之前，任务以 `TECHNICAL_PLAN_CONTENT_STAGE_UNAVAILABLE` 结束。
 
 ### 7.65 实现（路线图 8.10f1）：一致性审计的纯逻辑
 
@@ -1232,6 +1232,21 @@ Agent 在写作阶段写完全部正文与配图后调用 `check-word-count` 统
 - **登记**：`src/agent/toolRegistry.ts`、`src/agent/entry.ts`、沙箱的 `protocol.mjs` / `tools.mjs`（桩沿用桌面版的名称、标签、说明与参数说明，pending 时以相同参数再次调用）、内容生成任务的 `agentTools`；只在一致性审计阶段的提示词中启用（8.10f4）。
 
 阶段接入任务（进入、阶段提示词与工具、提交校验、结束审计与入库）随 8.10f4。进度报告不移植。
+
+### 7.68 实现（路线图 8.10f4）：一致性审计阶段接入任务
+
+模块 `server/src/technicalPlan/contentConsistencyStage.ts`，取代桌面版 `runContentGenerationAgent` 中一致性审计的部分（`startAudit`、`extractLedger`、`auditing` 阶段的提示词、工具限制、提交校验与 `continueTask` 的审计分支）与 `contentGenerationTask.cjs` 中审计完成时的任务日志；组合 7.65～7.67 节。顺序与桌面版相同：写作 → 字数校正 → 一致性审计 → 去表格。
+
+- **进入**：字数校正结束之后，在同一会话中；与桌面版相同，一致性审计是必做阶段，不跳过。进入图片保护（已进入时不变；记录过大时按任务失败结束，同字数校正）、建立审计状态（`createConsistencyState`，核对中）并保存检查点（进度 89）。
+- **台账提取与交接压缩并行**（桌面版 `compact_before_prompt` + `await_before_prompt`）：审计状态为核对中且本阶段的要求还没有发出时，台账提取（7.66 节，检查正文变化）与一次可选的交接压缩（指令与桌面版 `compactionInstructions('一致性审计')` 逐字相同）同时进行；压缩被挤占而失败时等台账提取结束后补做一次，仍失败按原上下文继续。压缩本身出错（时限、中断、沙箱失败）时中止台账提取并结束执行。比对修复中续跑时只补齐缺失小节的核对、不压缩（与桌面版相同）；台账未变化时不重写、不再保存检查点。有核对失败的小节时写失败日志（与桌面版相同）；之后进入比对修复并保存检查点（核对计数随之保存，续跑时据此重算步骤键）。审计范围中的目标小节文件不存在或过大时按任务失败结束（`TECHNICAL_PLAN_CONTENT_INVALID`）。
+- **阶段**：阶段名 `auditing`（序号 3），提示词与桌面版 `buildConsistencyPrompt` 相同（审计范围中有参考小节时为新增小节审计；要求已发出时只发“继续之前的任务”），工具为桌面版 `CONSISTENCY_TOOLS`（`report-failure` 即 `request-termination`）。`search-sections`、`recheck-sections`、`repair-sections`、`complete-consistency-round` 与 `fix-submission-issues` 在 `longTools` 中由执行者执行；`repair-sections` 与 `fix-submission-issues` 共用同一个编辑状态。
+- **审计状态的保存**：各工具经 `get` / `save` 读写内存中的审计状态，随每条提示词之后的检查点保存——暂停或失败时工作区、会话与审计状态一起回到上一个检查点，三者一致（与其他长时工具的状态相同）。
+- **提交校验**：写作阶段的检查之外，结论已提交时加入 `collectConsistencySubmissionIssues`（审计范围按当前工作区确认，台账取受保护文件的登记原件），与桌面版相同。提交通过而结论还没有提交时只发“继续之前的任务”（桌面版 `continueTask`）。
+- **完成**：`completeConsistencyAudit`（遗留问题另加按次数放行的问题），写完成日志（与桌面版相同），以提交校验读到的内容整体重新入库（同 7.63 节），检查点记下本阶段结束（进度 90）。之后按表格需求进入去表格（7.64 节）。
+- **检查点**：任务状态新增 `consistency`（审计状态、台账核对计数、是否结束）；有它时字数校正必须已结束，去表格的状态要求一致性审计已结束；审计结束与入库在同一次执行中先后完成，状态为已结束而没有入库（或反之）的检查点不可用。
+- **续跑与重试**：一致性审计中失败可以重试（`contentGenerationRetrySourceIn` 接受 `consistency`），接着失败任务的会话与审计状态；已进入一致性审计（及之后的阶段）时开始日志只有“继续正文任务”一行（桌面版 `continuingConsistency`）。
+
+与桌面版的差异：结论接受后同一执行中随即入库、进入后续阶段，不会以已结束的状态发出提示词，此后的 `repair-sections` 按“当前不在可修复的一致性审计阶段”交回 Agent（7.67 节）；桌面版的分步进度不移植，任务进度为 89 / 90；台账提取中暂停后续跑时，Web 版的压缩与台账提取都在进入的检查点之后，续跑时重新并行执行两者（压缩已完成时会再压缩一次）。
 
 ## 8. 部署架构
 
