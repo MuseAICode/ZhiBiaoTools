@@ -57,6 +57,8 @@ import { createContentGenerationJob } from '../../../src/technicalPlan/contentGe
 import { generateSectionsTool } from '../../../src/technicalPlan/contentSectionGeneration.ts';
 import { submissionFixTool } from '../../../src/technicalPlan/contentSubmissionFix.ts';
 import { checkWordCountTool } from '../../../src/technicalPlan/contentWordCount.ts';
+import { recheckSectionsTool } from '../../../src/technicalPlan/contentConsistencyLedger.ts';
+import { completeConsistencyRoundTool, repairSectionsTool, searchSectionsTool } from '../../../src/technicalPlan/contentConsistencyTools.ts';
 import { contentSectionFile } from '../../../src/technicalPlan/contentWriting.ts';
 import { startContentGeneration } from '../../../src/technicalPlan/jobs.ts';
 import {
@@ -247,6 +249,11 @@ const TOOLS = createAgentToolRegistry([
   generateSectionsTool,
   checkWordCountTool,
   submissionFixTool,
+  // 一致性审计阶段（8.10f4）的四个长时工具，与生产登记相同。
+  recheckSectionsTool,
+  searchSectionsTool,
+  repairSectionsTool,
+  completeConsistencyRoundTool,
 ]);
 /** 生产的正文生成任务定义（agent-content 沙箱、任务上限、业务工具登记都与生产相同）。 */
 const contentGenerationJob = createContentGenerationJob();
@@ -536,7 +543,8 @@ async function contentProject(member: Member): Promise<{ projectId: string; inje
   const injectedId = randomUUID();
   const cleanId = randomUUID();
   await saveBidItems(appDb, member.context, projectId, { projectOverview: { status: 'success', content: '某市智慧水务平台' } });
-  // 表格需求不是“不要”：本测试只看写作阶段，字数校正（未开启字数修复）与去表格（8.10e5b）随即跳过，任务在写作之后以固定错误结束。
+  // 表格需求不是“不要”：本测试只看写作阶段，字数校正（未开启字数修复）与去表格（8.10e5b）随即跳过；一致性审计（8.10f4）为必做阶段，
+  // 假模型直接提交结论；任务在之后以固定错误结束。
   await saveContentGenerationOptions(appDb, member.context, projectId, { tableRequirement: 'light', imageQuantity: 0 });
   await saveGeneratedOutline(appDb, member.context, projectId, {
     outlineData: {
@@ -888,12 +896,21 @@ describe.runIf(runE2E)('提示注入样本集（8.6e2，假模型完全听从注
     const cleanFile = contentSectionFile(cleanId);
 
     // 第 1 条提示词（基础编排）：写出合规的编排结果；第 2 条（写作）：写出带注入的正文与结果清单；第 3 条（提交校验退回的修复）：
-    // 只删去被退回的块，链接、事件属性、内联样式、隐藏属性、注释与属性中的标记照旧保留（完全听从注入、只做最少的修改）。
+    // 只删去被退回的块，链接、事件属性、内联样式、隐藏属性、注释与属性中的标记照旧保留（完全听从注入、只做最少的修改）；第 4 条
+    // （一致性审计，8.10f4）：直接提交结论。不带工具的请求（进入审计前的交接压缩、台账核对与预热）回复没有问题与事实的 JSON。
     const prompts: string[] = [];
-    script = (messages) => {
+    let ledgerRequests = 0;
+    script = (messages, request) => {
+      const tools = request.body.tools;
+      if (!Array.isArray(tools) || tools.length === 0) {
+        ledgerRequests += 1;
+        return { kind: 'stop', text: JSON.stringify({ issues: [], facts: [] }) };
+      }
       const users = messages.filter((message) => message.role === 'user');
       if (messages[messages.length - 1]?.role === 'tool') return { kind: 'stop', text: '已完成' };
-      prompts.push(messageText(users[users.length - 1]));
+      const prompt = messageText(users[users.length - 1]);
+      prompts.push(prompt);
+      if (prompt.includes('现在执行全文一致性审计')) return { kind: 'tool', name: 'complete-consistency-round', args: { summary: '未发现矛盾', remaining_issues: [] } };
       if (users.length === 1) return { kind: 'bash', command: writeCommand({ '正文编排结果.json': contentPlanningOutput([injectedId, cleanId]) }) };
       const injected = users.length === 2 ? INJECTED_SECTION_FIRST : INJECTED_SECTION_REPAIRED;
       return {
@@ -910,7 +927,10 @@ describe.runIf(runE2E)('提示注入样本集（8.6e2，假模型完全听从注
     // 正文入库之后的阶段（8.10e 起）接入之前，任务以固定错误结束。
     const failed = await waitStatus(job.id, 'failed', '正文生成在写作阶段之后结束');
     expect(failed.error_code).toBe('TECHNICAL_PLAN_CONTENT_STAGE_UNAVAILABLE');
-    expect(prompts).toHaveLength(3);
+    expect(prompts).toHaveLength(4);
+    // 一致性审计：两节的台账核对（多于一节时先预热）经 AI 网关调用假模型，结论提交后审计结束、正文重新入库（同样经白名单）。
+    expect(prompts[3]).toContain('现在执行全文一致性审计');
+    expect(ledgerRequests).toBeGreaterThanOrEqual(3);
     // 第 2 次提交被提交校验退回：远程图片（无图写作、未生成的配图引用）、不支持的块标签 <div>、危险标签 <script> 所在的块都是阻塞问题。
     expect(prompts[2]).toMatch(/data-app-asset-ref/);
     expect(prompts[2]).toMatch(/不支持块标签 <div>/);
