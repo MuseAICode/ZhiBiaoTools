@@ -209,6 +209,12 @@ jobs:
         working-directory: server/sandbox/agent
         run: npm ci --omit=optional --ignore-scripts --no-audit --no-fund
 
+      # render-mermaid 沙箱的依赖（mermaid、playwright-core）：单元测试 tests/ci/bundledDompurify.test.ts 从镜像实际加载的
+      # mermaid.min.js 读取内置 DOMPurify 版本，与 CLAUDE.md 登记的已知缺口核对。
+      - name: Install render-mermaid sandbox dependencies (bundled DOMPurify check)
+        working-directory: server/sandbox/render-mermaid
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
       - name: Unit tests (Vitest)
         run: npm run test
 
