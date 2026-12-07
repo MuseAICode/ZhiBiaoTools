@@ -1,5 +1,5 @@
 // 小节 HTML 的结构检查（路线图第 8 步 8.10c2a；docs/SERVER_DESIGN.md 第 7.43 节），与桌面版 client/electron/utils/htmlStructure.cjs 的
-// findHtmlStructureIssues、assertHtmlStructure、closeOpenTemplates 相同（repairHtmlStructure 属整本导出的修复，随 8.12）。
+// findHtmlStructureIssues、assertHtmlStructure、closeOpenTemplates 相同（repairHtmlStructure 见 htmlStructureRepair.ts，8.10g2）。
 //
 // 桌面版用 cheerio（parse5 + htmlparser2 树）解析，这里直接用 parse5 的默认树，按 cheerio 的遍历规则还原同样的结果：
 // - 片段解析：cheerio 的 load(html, options, false) 即 parse5.parseFragment(html, { scriptingEnabled: true, ... })，上下文为空（template）；
@@ -19,12 +19,12 @@ type Template = DefaultTreeAdapterTypes.Template;
 // 空元素没有结束标签；可省略结束标签的元素会被后续标签自然结束，不会把后面的小节吞进来。
 const VOID_ELEMENTS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr']);
 const OPTIONAL_END_ELEMENTS = new Set(['p', 'li', 'dt', 'dd', 'rt', 'rp', 'optgroup', 'option', 'colgroup', 'caption', 'thead', 'tbody', 'tfoot', 'tr', 'td', 'th']);
-const FIGURE_SIZES = new Set(['square', 'wide', 'tall', 'panorama']);
+export const FIGURE_SIZES: ReadonlySet<string> = new Set(['square', 'wide', 'tall', 'panorama']);
 // `</` 后不是标签名时，解析器把它连同到下一个 > 为止的内容当注释丢弃。模型把工具调用标记（如 DSML）混入正文时出现，
 // 常见于把 </template> 写错或输出中途结束；注释内的文字跳过。
 const INVALID_END_TAG = /<!--[\s\S]*?(?:-->|$)|<\/(?![A-Za-z])[^>]*>?/g;
-const stripInvalidEndTags = (html: string): string => html.replace(INVALID_END_TAG, (match) => (match.startsWith('</') ? '' : match));
-const invalidEndTags = (html: string): RegExpExecArray[] => [...html.matchAll(INVALID_END_TAG)].filter((match) => match[0].startsWith('</'));
+export const stripInvalidEndTags = (html: string): string => html.replace(INVALID_END_TAG, (match) => (match.startsWith('</') ? '' : match));
+export const invalidEndTags = (html: string): RegExpExecArray[] => [...html.matchAll(INVALID_END_TAG)].filter((match) => match[0].startsWith('</'));
 
 export const isElement = (node: ChildNode | ParentNode): node is Element => 'tagName' in node;
 
@@ -66,7 +66,7 @@ export function attribute(node: Element, name: string): string | undefined {
 }
 
 // 只取属于该 figure 自身的图片，不含嵌套 figure 内的图片。
-function ownImages(figure: Element): Element[] {
+export function ownImages(figure: Element): Element[] {
   return descendants(figure).filter((node) => node.tagName === 'img' && closest(node, 'figure') === figure);
 }
 
