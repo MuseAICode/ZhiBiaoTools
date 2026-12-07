@@ -24,6 +24,7 @@ const LEVELS = Object.freeze({ high: new Set(['high', 'critical']), critical: ne
  * 到期后请删除该项或在修复后一并移除。
  */
 export const AUDIT_ALLOWLIST = Object.freeze([
+  // 曾登记的 GHSA-hrxw-jjj6-2g2j（dompurify，render-mermaid 沙箱，#156）已于 2026-12-06 用 overrides 升级到 3.5.0 修复，已移除。
   // 曾登记的 GHSA-fc5q-39xc-vjpf（picomatch ReDoS）已于 2026-11-18 被公告方撤回（判定不是安全问题），npm audit 不再报告，已移除（#140）。
   Object.freeze({
     id: 'GHSA-ghv9-86vm-4v8m',
@@ -45,13 +46,6 @@ export const AUDIT_ALLOWLIST = Object.freeze([
     scopes: Object.freeze(['server/sandbox/agent']),
     reason:
       'cross-spawn <7.1.1 在 Windows 上命令不是普通程序名或路径（含引号、空格等，或 options.env 的 PATHEXT）时绕过批处理文件检测、经 cmd.exe 的命令注入（公告与 7.1.1 发布说明写明只影响 Windows），经 @earendil-works/pi-coding-agent 引入；agent 沙箱是 Linux，Pi 不调用 cross-spawn；修复版 7.1.1 于 2026-11-28T23:09Z 发布，2026-12-13 满两周，与另两项同日升级（用户确认的例外，见 CLAUDE.md）。client 的审计门为 critical 级，该公告为 high，不需要豁免。',
-  }),
-  Object.freeze({
-    id: 'GHSA-hrxw-jjj6-2g2j',
-    until: '2026-12-06',
-    scopes: Object.freeze(['server/sandbox/render-mermaid']),
-    reason:
-      'DOMPurify <3.5.0 在启用 SAFE_FOR_TEMPLATES 时，嵌套 <form> 使模板表达式在重新解析后重组，经 mermaid@11.17.2 引入；mermaid 不启用 SAFE_FOR_TEMPLATES，render-mermaid 沙箱锁定 dompurifyConfig（图表指令不能改），沙箱断网、只输出 PNG；修复版 3.5.0 发布未满两周，2026-12-06 用 overrides 升级（用户确认的例外，见 CLAUDE.md）。',
   }),
 ]);
 

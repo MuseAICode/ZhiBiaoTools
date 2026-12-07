@@ -209,6 +209,12 @@ jobs:
         working-directory: server/sandbox/agent
         run: npm ci --omit=optional --ignore-scripts --no-audit --no-fund
 
+      # render-mermaid 沙箱的依赖（mermaid、playwright-core）：单元测试 tests/ci/bundledDompurify.test.ts 从镜像实际加载的
+      # mermaid.min.js 读取内置 DOMPurify 版本，与 CLAUDE.md 登记的已知缺口核对。
+      - name: Install render-mermaid sandbox dependencies (bundled DOMPurify check)
+        working-directory: server/sandbox/render-mermaid
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
       - name: Unit tests (Vitest)
         run: npm run test
 
@@ -336,8 +342,8 @@ jobs:
         run: npm audit --audit-level=high
 
       # render-mermaid 沙箱镜像中的依赖（mermaid 与 playwright-core，8.8b），版本分别取自 client/package-lock.json 与 export 沙箱。
-      # 经同一个脚本：只放行列出 server/sandbox/render-mermaid、未到期的公告（当前为 GHSA-hrxw-jjj6-2g2j：dompurify，只在启用
-      # SAFE_FOR_TEMPLATES 时触发，mermaid 不启用；到期日 2026-12-06），其余 high/critical 仍使 CI 失败。
+      # 经同一个脚本：只放行列出 server/sandbox/render-mermaid、未到期的公告（当前没有；曾豁免的 dompurify GHSA-hrxw-jjj6-2g2j
+      # 已用 overrides 升级到 3.5.0 修复），其余 high/critical 仍使 CI 失败。
       - name: npm audit render-mermaid sandbox dependencies (fail on high, scoped allowlist)
         working-directory: server/sandbox/render-mermaid
         run: node ../../scripts/ci-audit-high.mjs --scope=server/sandbox/render-mermaid
