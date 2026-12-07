@@ -1,9 +1,9 @@
 // AI 小节单独转换 Word 在真实 export-section 沙箱中的流程（路线图 8.10g1；src/export/section.ts、server/sandbox/export/entry.mjs 的
 // section 模式）：入库正文形态的受限 HTML（块分隔注释、figure、表格）与按需从对象存储读取的配图经真实的 Docker 驱动（CI 中为
-// gVisor）完成整个流程——新建沙箱、流式放入、执行登记的命令、取回并校验输出、销毁沙箱。
+// gVisor）完成整个流程——新建沙箱、流式放入、执行登记的命令、取回并校验输出、销毁沙箱。危险内容的清洗在入库时
+// （sectionBodies.ts 的白名单），这里放入的是入库后的形态。
 // - 非整本转换（与桌面版 createRestrictedHtmlDocx 相同）：正文进入 docx，PNG 配图原样嵌入，装饰在页眉页脚中；
 // - 没有放入的引用（不可见的产物）由助手原位提示，不使本节转换失败，imageWarnings 中只有它；
-// - 正文中的危险内容（入库前已被白名单去掉，这里直接放入）不进入文档。
 import { createHash, randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { describe, expect, it } from 'vitest';
@@ -67,7 +67,7 @@ describe.runIf(sandboxEnv.exportImage)('AI section in the export-section sandbox
       figure(good, '图 1 可用配图'),
       '<table data-app-preset="headerRow"><caption>工期安排</caption><thead><tr><th scope="col">项目</th><th scope="col">说明</th></tr></thead><tbody><tr><td>工期</td><td>90 天</td></tr></tbody></table>',
       figure(hidden, '图 2 不可见'),
-      '<p onclick="window.pwned=1">最后一段。</p><script>document.title="pwned-script"</script>',
+      '<p>最后一段。</p>',
     ].join('\n<!-- app:block -->\n');
     const objects = new Map([[`org/x/artifacts/${good}`, PNG]]);
     const store = {
@@ -89,7 +89,6 @@ describe.runIf(sandboxEnv.exportImage)('AI section in the export-section sandbox
     const docx = readZipEntries(output.docx);
     const text = docx.get('word/document.xml')!.toString('utf8');
     for (const expected of ['小节正文的第一段', '图 1 可用配图', '工期', '90 天', '最后一段']) expect(text, expected).toContain(expected);
-    for (const forbidden of ['pwned', 'onclick']) expect(text, forbidden).not.toContain(forbidden);
     expect(embeddedImages(docx).map(sha256)).toEqual([sha256(PNG)]);
     expect([...docx.keys()].some((name) => /^word\/header\d+\.xml$/.test(name))).toBe(true);
     expect(created).toHaveLength(1);
