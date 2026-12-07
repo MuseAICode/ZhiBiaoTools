@@ -40,7 +40,7 @@ import {
 import { createRemoveSectionTablesExecutor, parseRemoveSectionTablesState, type RemoveSectionTablesState } from './contentTableCleanupTool.ts';
 import { resaveContentWriting } from './contentWordAdjustStage.ts';
 import { readSectionHtml } from './contentWordAdjustTool.ts';
-import { contentTaskFileSchemas, CONTENT_RESULT_FILE, CONTENT_RESULT_JSON_SCHEMA } from './contentWriting.ts';
+import { CONTENT_RESULT_FILE } from './contentWriting.ts';
 import {
   CONTINUE_PROMPT,
   inspectWriting,
@@ -187,7 +187,7 @@ export async function runContentTableCleanupStage(input: ContentTableCleanupStag
       stageIndex: CONTENT_TABLE_CLEANUP_STAGE_INDEX,
       prompt,
       tools: CONTENT_TABLE_CLEANUP_TOOLS,
-      jsonSchemas: { [CONTENT_RESULT_FILE]: CONTENT_RESULT_JSON_SCHEMA, ...contentTaskFileSchemas() },
+      // 本阶段的工具没有 json-validation（与桌面版相同），不预置 Schema：执行者只在开放 json-validation 时接受 jsonSchemas（entry.ts）。
       outputFile: CONTENT_RESULT_FILE,
       // 与写作阶段相同（桌面版同一次 runTask 的 max_retries 1 + buildRetryPrompt）。
       maxExecutionRetries: 1,

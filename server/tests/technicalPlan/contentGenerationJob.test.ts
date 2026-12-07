@@ -521,6 +521,8 @@ function fakeAgent(
     async runStage(stage: AgentStageOptions<unknown>) {
       record.stages.push(stage);
       run.stage = stage.stage;
+      // 与沙箱入口相同（entry.ts 的 jsonSchemasField）：只在开放 json-validation 时接受预置 Schema。
+      if (stage.jsonSchemas && Object.keys(stage.jsonSchemas).length > 0 && !stage.tools.includes('json-validation')) throw new TypeError('invalid agent json schemas');
       if (stage.stage === 'generating' && (options.writing ?? 'stop') === 'stop') throw new JobError(WRITING_REACHED.code, 'writing reached');
       if (stage.stage === 'generating') for (const [path, content] of Object.entries(options.writingFiles ?? {})) workspace.set(path, content);
       if (stage.stage === 'word-adjusting' && (wordAdjustCalls.shift() ?? true)) {
@@ -1729,6 +1731,9 @@ describe('字数校正阶段（8.10e5a）', () => {
     expect(stage.prompt).toBe(wordModule.buildWordAdjustPrompt(adjust.adjust));
     expect(stage.tools).toEqual(desktopWordTools.WORD_ADJUST_TOOLS.map((tool) => (tool === 'report-failure' ? 'request-termination' : tool)));
     expect(stage.tools).toEqual(wordStage.CONTENT_WORD_ADJUST_TOOLS);
+    // 工具没有 json-validation：不预置 Schema（执行者只在开放 json-validation 时接受 jsonSchemas，否则沙箱入口拒绝整条提示词）。
+    expect(stage.tools).not.toContain('json-validation');
+    expect(stage.jsonSchemas).toBeUndefined();
     expect(Object.keys(stage.longTools!)).toEqual(['adjust-word-count']);
     expect(stage.outputFile).toBe('正文生成结果.json');
     expect(stage.maxExecutionRetries).toBe(1);
@@ -1945,6 +1950,9 @@ describe('去表格阶段（8.10e5b）', () => {
     expect(stage.prompt).toBe(tableModule.buildTableCleanupPrompt(tableModule.createTableCleanupState()));
     expect(stage.tools).toEqual(desktopTableTools.TABLE_CLEANUP_TOOLS.map((tool) => (tool === 'report-failure' ? 'request-termination' : tool)));
     expect(stage.tools).toEqual(tableStage.CONTENT_TABLE_CLEANUP_TOOLS);
+    // 工具没有 json-validation：不预置 Schema（执行者只在开放 json-validation 时接受 jsonSchemas，否则沙箱入口拒绝整条提示词）。
+    expect(stage.tools).not.toContain('json-validation');
+    expect(stage.jsonSchemas).toBeUndefined();
     expect(Object.keys(stage.longTools!)).toEqual(['remove-section-tables']);
     expect(stage.outputFile).toBe('正文生成结果.json');
     expect(stage.maxExecutionRetries).toBe(1);
@@ -2177,6 +2185,9 @@ describe('一致性审计阶段（8.10f4）', () => {
     expect(stage.prompt).toBe(consistencyModule.buildConsistencyPrompt({ status: 'running' }, { hasKnowledgeBase: true, incremental: false }));
     expect(stage.tools).toEqual(desktopConsistencyTools.CONSISTENCY_TOOLS.map((tool) => (tool === 'report-failure' ? 'request-termination' : tool)));
     expect(stage.tools).toEqual(consistencyStage.CONTENT_CONSISTENCY_TOOLS);
+    // 工具没有 json-validation：不预置 Schema（执行者只在开放 json-validation 时接受 jsonSchemas，否则沙箱入口拒绝整条提示词）。
+    expect(stage.tools).not.toContain('json-validation');
+    expect(stage.jsonSchemas).toBeUndefined();
     expect(Object.keys(stage.longTools!).sort()).toEqual(['complete-consistency-round', 'fix-submission-issues', 'recheck-sections', 'repair-sections', 'search-sections'].sort());
     expect(stage.outputFile).toBe('正文生成结果.json');
     expect(stage.maxExecutionRetries).toBe(1);

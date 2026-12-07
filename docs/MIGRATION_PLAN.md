@@ -4302,7 +4302,7 @@ CI 中用**脚本化的假模型**模拟“完全听从注入”的 Agent：读�
 
 - **模块**：`src/technicalPlan/contentConsistencyStage.ts`（新）：`runContentConsistencyStage`（进入、台账提取与交接压缩并行、阶段循环、完成与入库）、`parseContentConsistencyStageState`（检查点中的审计状态）、`CONTENT_CONSISTENCY_TOOLS`、`CONSISTENCY_COMPACTION_INSTRUCTIONS`。
 - **任务接入**：`contentGenerationJob.ts` 在字数校正与去表格之间调用本阶段；任务状态新增 `consistency`，顺序校验（审计要求字数校正已结束，去表格要求审计已结束）；审计中失败的重试（`retryingStageRun`，开始日志与桌面版 `continuingConsistency` 相同）。`store.ts` 的 `contentGenerationRetrySourceIn` 接受 `consistency`；`contentSubmission.ts` 的问题类型加入审计问题；暂停后续跑时的说明改为“格式检测等后续阶段尚未开放”。
-- **测试**：`tests/technicalPlan/contentGenerationJob.test.ts` 新增“一致性审计阶段”一组（11 个用例）：进入与检查点、压缩指令与桌面版源码逐字对照、台账提取与写入受保护分组、提示词与工具与桌面版对照、`longTools`、完成日志与重新入库、之后进入去表格；没有提交结论时只发“继续之前的任务”、接受的问题并入遗留问题；压缩失败后补做；个别小节核对失败的日志；小节文件不存在时任务失败；比对修复中续跑与核对中续跑；检查点不可用的各种形状；审计中失败后的重试（开始日志与桌面版 `runContentGenerationTask` 对照）与进入时失败后的重试。已有用例随新顺序调整（字数校正之后经过审计，去表格从审计已结束的检查点开始）；测试中不等待预热后的 1.5 秒。`tests/db/technicalPlanContentGeneration.test.ts`：假 Agent 支持交接压缩、在审计阶段提交结论，台账核对的模型调用由假 AI 回复；新增一致性审计中失败后的重试（真实数据库：接着失败任务的会话与审计状态，开始日志只有“继续正文任务”一行），已有用例的提示词数与写入的文件随新顺序调整。本机用 Node 24 与 PostgreSQL 16 跑通该文件（CI 为 PostgreSQL 17）。`tests/sandbox/docker/agentInjection.test.ts` 第 6 项（真实正文生成任务的端到端）：测试的工具登记加入四个审计工具，假模型对不带工具的请求（交接压缩、台账核对与预热）回复没有问题与事实的 JSON，在审计提示词上直接提交结论；本机没有 Docker 与 gVisor，以 CI 为准。
+- **测试**：`tests/technicalPlan/contentGenerationJob.test.ts` 新增“一致性审计阶段”一组（11 个用例）：进入与检查点、压缩指令与桌面版源码逐字对照、台账提取与写入受保护分组、提示词与工具与桌面版对照、`longTools`、完成日志与重新入库、之后进入去表格；没有提交结论时只发“继续之前的任务”、接受的问题并入遗留问题；压缩失败后补做；个别小节核对失败的日志；小节文件不存在时任务失败；比对修复中续跑与核对中续跑；检查点不可用的各种形状；审计中失败后的重试（开始日志与桌面版 `runContentGenerationTask` 对照）与进入时失败后的重试。已有用例随新顺序调整（字数校正之后经过审计，去表格从审计已结束的检查点开始）；测试中不等待预热后的 1.5 秒。`tests/db/technicalPlanContentGeneration.test.ts`：假 Agent 支持交接压缩、在审计阶段提交结论，台账核对的模型调用由假 AI 回复；新增一致性审计中失败后的重试（真实数据库：接着失败任务的会话与审计状态，开始日志只有“继续正文任务”一行），已有用例的提示词数与写入的文件随新顺序调整。本机用 Node 24 与 PostgreSQL 16 跑通该文件（CI 为 PostgreSQL 17）。`tests/sandbox/docker/agentInjection.test.ts` 第 6 项（真实正文生成任务的端到端）：测试的工具登记加入四个审计工具，假模型对不带工具的请求（交接压缩、台账核对与预热）回复没有问题与事实的 JSON，在审计提示词上直接提交结论；本机用 Docker 与 gVisor（runsc 20260810.0）跑通该文件 14 个用例（镜像中的 rg / fd / jq 因本机网络未安装，不影响这些用例）。
 
 **与桌面版的差异**（详见模块文件头）：
 
@@ -4310,6 +4310,8 @@ CI 中用**脚本化的假模型**模拟“完全听从注入”的 Agent：读�
 2. **入库与进度**：同字数校正——审计结束后整体重新入库一次；桌面版 `onConsistencyProgress` 的分步进度与运行进度的 `phase: 'auditing'` 不移植，任务进度为 89 / 90。
 3. **台账提取中暂停后续跑**：桌面版登记待补压缩，续跑时先压缩再补齐台账；Web 版两者都在进入的检查点之后，续跑时重新并行执行（压缩已完成时会再压缩一次）。
 4. **小节文件不存在或过大**：桌面版台账提取时抛出 fs 错误；这里按 `TECHNICAL_PLAN_CONTENT_INVALID` 结束任务（同字数校正、去表格进入时）。
+
+**顺带修复（8.10e5a / 8.10e5b 的遗留问题）**：字数校正、去表格与一致性审计三个阶段的工具都没有 `json-validation`（与桌面版相同），但原先照写作阶段传入了 `jsonSchemas`；执行者只在开放 `json-validation` 时接受预置 Schema（`entry.ts` 的 `jsonSchemasField`），否则整条提示词以 TypeError 失败（任务 `JOB_FAILED`）。假 `AgentRun` 不检查这一点，所以 8.10e5a / 8.10e5b 的单元测试没有发现；本 PR 接入审计后，沙箱端到端测试（注入样本第 6 项）首次在真实沙箱中走到写作之后的阶段，暴露了它。三个阶段改为不传 `jsonSchemas`，单元测试的假 `AgentRun` 按入口的规则检查，并断言这三个阶段不预置 Schema。
 
 **向后兼容**：此前保存的检查点中有去表格状态而没有审计状态的，按不可用处理（需重新开始）；正文生成尚未上线，不影响用户。
 
