@@ -2,6 +2,7 @@
 //   node /opt/export/entry.mjs preview     模板样张（export-preview 模板）
 //   node /opt/export/entry.mjs document    整本导出（export-document 模板）
 //   node /opt/export/entry.mjs feasibility 可研报告导出 Word（export-feasibility 模板，7.5b，见 feasibility.mjs）
+//   node /opt/export/entry.mjs section     AI 小节单独转换 Word（export-section 模板，8.10g1；与桌面版 createRestrictedHtmlDocx 的非整本转换相同）
 // 参数只有模式名，由模板写死，调用方不能追加。输入由 worker 经 copyIn 放进 /work：
 //   request.json   { html: 受限 HTML, export_format: 已规范化的导出模板配置, asset_types?: { 引用: MIME } }
 //   assets/…       配图（只有一层，文件名就是 data-app-asset-ref；worker 只放本项目可见的图片产物）
@@ -33,6 +34,9 @@ const MODES = Object.freeze({
   document: Object.freeze({ wholeDocument: true, helperTimeoutMs: 18 * 60_000, builtInAssets: false, convertWebp: true }),
   // 可研报告（7.5b）：桌面版的生成代码在本进程中运行（不经助手），时限与整本导出相同。
   feasibility: Object.freeze({ feasibility: true, buildTimeoutMs: 18 * 60_000, builtInAssets: false, convertWebp: true }),
+  // 小节转换（8.10g1）：与桌面版 convertContentSections / previewContentSection 相同，按非整本调用助手，配图来自 assets/、原样交给助手
+  // （桌面版小节转换不转换 WebP，助手按文件头识别，无法嵌入的原位提示）；时限比模板的命令墙钟（2 分钟）短。
+  section: Object.freeze({ wholeDocument: false, helperTimeoutMs: 105_000, builtInAssets: false, convertWebp: false }),
 });
 /** 镜像中桌面版的可研导出代码（与 client/electron 同一份，目录结构相同，依赖在 /opt/export/desktop/node_modules）。 */
 const DESKTOP_EXPORT_SERVICE = '/opt/export/desktop/electron/services/exportService.cjs';

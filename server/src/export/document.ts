@@ -139,17 +139,20 @@ export async function renderTechnicalPlanDocument(
 }
 
 /**
- * export-document / export-feasibility 共用的流程（调用方已按模板的输入规则检查过大小）：新建沙箱 → copyIn 放 request.json 与
- * 按需读取的配图 → 执行模板登记的 export 命令 → copyOut 并按 validate 校验 → 销毁。失败与中止的映射见 sandboxFailure。
+ * export-document / export-feasibility / export-section（8.10g1）共用的流程（调用方已按模板的输入规则检查过大小）：新建沙箱 →
+ * copyIn 放 request.json 与按需读取的配图 → 执行模板登记的 export 命令 → copyOut 并按 validate 校验 → 销毁。失败与中止的映射见
+ * sandboxFailure。progress 为 false 时不更新任务进度（小节转换在正文生成任务中执行，进度由该任务按节数决定）。
  */
 export async function runExportSandbox<T>(
   context: DocumentExportContext,
   objectStore: Pick<ObjectStore, 'get'>,
   run: {
-    template: Extract<SandboxTemplateName, 'export-document' | 'export-feasibility'>;
+    template: Extract<SandboxTemplateName, 'export-document' | 'export-feasibility' | 'export-section'>;
     request: Buffer;
     assets: readonly DocumentExportAsset[];
     validate: (files: readonly SandboxFile[]) => Promise<T>;
+    /** 是否更新任务进度（20 / 80），默认 true。 */
+    progress?: boolean;
   },
   options: DocumentExportOptions = {},
 ): Promise<T> {
@@ -170,11 +173,11 @@ export async function runExportSandbox<T>(
   try {
     try {
       await driver.copyIn(sandbox, files, { signal: context.signal });
-      await context.setProgress(20);
+      if (run.progress !== false) await context.setProgress(20);
       const result = await driver.exec(sandbox, 'export', [], { signal: context.signal });
       if (result.timedOut) throw new JobError('EXPORT_TIMEOUT', 'Word 导出超时，请减少正文内容或配图后重试');
       if (result.exitCode !== 0) throw entryFailure(exportEntryErrorCode(result.stdout));
-      await context.setProgress(80);
+      if (run.progress !== false) await context.setProgress(80);
       return await run.validate(await driver.copyOut(sandbox, { signal: context.signal }));
     } catch (error) {
       if (error instanceof SandboxError) throw sandboxFailure(error);

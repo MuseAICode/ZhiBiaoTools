@@ -9,7 +9,7 @@
 const MIB = 1024 * 1024;
 const GIB = 1024 * MIB;
 
-export const SANDBOX_TEMPLATE_NAMES = ['parse', 'export-preview', 'export-document', 'export-feasibility', 'agent', 'agent-content', 'render-html', 'render-mermaid', 'render-layout'] as const;
+export const SANDBOX_TEMPLATE_NAMES = ['parse', 'export-preview', 'export-document', 'export-feasibility', 'export-section', 'agent', 'agent-content', 'render-html', 'render-mermaid', 'render-layout'] as const;
 export type SandboxTemplateName = (typeof SANDBOX_TEMPLATE_NAMES)[number];
 
 /**
@@ -161,7 +161,7 @@ const EXPORT_OUTPUT: SandboxTransferLimits = Object.freeze({
 });
 
 /** export 入口：模式名由模板写死，调用方不能追加参数。输入固定在 /work，输出固定在 /output。 */
-function exportCommand(mode: 'preview' | 'document' | 'feasibility', timeoutMs: number): SandboxCommand {
+function exportCommand(mode: 'preview' | 'document' | 'feasibility' | 'section', timeoutMs: number): SandboxCommand {
   return Object.freeze({
     argv: Object.freeze(['node', '/opt/export/entry.mjs', mode]),
     maxArgs: 0,
@@ -255,6 +255,18 @@ const EXPORT_FEASIBILITY_TEMPLATE: SandboxTemplate = Object.freeze({
   ...EXPORT_DOCUMENT_TEMPLATE,
   name: 'export-feasibility',
   commands: Object.freeze({ export: exportCommand('feasibility', 20 * 60_000) }),
+});
+
+/**
+ * export-section：AI 小节单独转换 Word（路线图第 8 步 8.10g1；桌面版 contentGenerationOutput 的 convertContentSections 与
+ * previewContentSection 调用的 createRestrictedHtmlDocx，不是整本导出）。同一个 export 镜像、与 export-document 相同的隔离参数、
+ * 资源与输入输出上限（一节正文至多 2 MiB、配图至多 TECHNICAL_PLAN_SECTION_IMAGES_MAX 张，都在其内），只有入口模式与命令墙钟不同：
+ * 入口按非整本（whole_document 为 false）调用助手，配图来自 assets/，墙钟 2 分钟与桌面版小节转换的时限（TEMPLATE_PREVIEW_TIMEOUT_MS）相同。
+ */
+const EXPORT_SECTION_TEMPLATE: SandboxTemplate = Object.freeze({
+  ...EXPORT_DOCUMENT_TEMPLATE,
+  name: 'export-section',
+  commands: Object.freeze({ export: exportCommand('section', 2 * 60_000) }),
 });
 
 /**
@@ -511,6 +523,7 @@ export const SANDBOX_TEMPLATES: Readonly<Record<SandboxTemplateName, SandboxTemp
   'export-preview': EXPORT_PREVIEW_TEMPLATE,
   'export-document': EXPORT_DOCUMENT_TEMPLATE,
   'export-feasibility': EXPORT_FEASIBILITY_TEMPLATE,
+  'export-section': EXPORT_SECTION_TEMPLATE,
   agent: AGENT_TEMPLATE,
   'agent-content': AGENT_CONTENT_TEMPLATE,
   'render-html': RENDER_HTML_TEMPLATE,
