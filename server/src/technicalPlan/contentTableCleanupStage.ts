@@ -1,7 +1,7 @@
 // 正文生成的去表格阶段（路线图第 8 步 8.10e5b；docs/SERVER_DESIGN.md 第 7.64 节），取代桌面版 contentGenerationAgent.cjs 的
 // runContentGenerationAgent 中去表格的部分（finishConsistency 的进入判断、table-cleaning 阶段的提示词、工具限制、提交校验与 continueTask）：
-// - 进入（字数校正结束之后，在同一会话中；#149 用户决定：一致性审计 8.10f 接入之前，去表格接在字数校正之后，8.10f 接入时插到两者之间，
-//   最终顺序与桌面版相同）：生成配置的表格需求不是“不要”时本阶段跳过；否则进入图片保护（已进入时
+// - 进入（一致性审计结束之后，在同一会话中，与桌面版 finishConsistency 相同；#149 用户决定一致性审计 8.10f 接入之前先接在字数校正之后，
+//   8.10f4 起插回审计之后）：生成配置的表格需求不是“不要”时本阶段跳过；否则进入图片保护（已进入时
 //   不变，与桌面版 imageProtection.enter(TABLE_CLEANUP_TOOLS) 相同）、建立 remove-section-tables 的状态（createTableCleanupState）；
 // - 阶段：提示词 buildTableCleanupPrompt（续跑时要求已发出则只发“继续之前的任务”），只开 remove-section-tables 与 request-termination
 //   （桌面版 TABLE_CLEANUP_TOOLS 中的 report-failure，顶层任务即 request-termination），remove-section-tables 在 longTools 中由执行者执行，
@@ -40,7 +40,7 @@ import {
 import { createRemoveSectionTablesExecutor, parseRemoveSectionTablesState, type RemoveSectionTablesState } from './contentTableCleanupTool.ts';
 import { resaveContentWriting } from './contentWordAdjustStage.ts';
 import { readSectionHtml } from './contentWordAdjustTool.ts';
-import { contentTaskFileSchemas, CONTENT_RESULT_FILE, CONTENT_RESULT_JSON_SCHEMA } from './contentWriting.ts';
+import { CONTENT_RESULT_FILE } from './contentWriting.ts';
 import {
   CONTINUE_PROMPT,
   inspectWriting,
@@ -54,10 +54,7 @@ import type { TechnicalPlanState } from './store.ts';
 
 /** 与桌面版的阶段名相同。 */
 export const CONTENT_TABLE_CLEANUP_STAGE = 'table-cleaning';
-/**
- * 去表格阶段的序号（基础编排 0、写作 1、字数校正 2；3 留给 8.10f 的一致性审计，与桌面版的最终顺序相同）。序号只随会话保存，不参与
- * 阶段判断。
- */
+/** 去表格阶段的序号（基础编排 0、写作 1、字数校正 2、一致性审计 3，与桌面版的顺序相同）。序号只随会话保存，不参与阶段判断。 */
 export const CONTENT_TABLE_CLEANUP_STAGE_INDEX = 4;
 /** 与桌面版 TABLE_CLEANUP_TOOLS 相同（顶层任务的 report-failure 即 request-termination）。 */
 export const CONTENT_TABLE_CLEANUP_TOOLS: readonly AgentPromptTool[] = [REMOVE_SECTION_TABLES_TOOL, 'request-termination'];
@@ -109,9 +106,9 @@ export interface ContentTableCleanupStageInput {
   readonly state: TechnicalPlanState;
   /** 全部 AI 叶子（目录顺序）。 */
   readonly leaves: readonly LeafContext[];
-  /** checkpoint 中任务自己的其他状态（签名、编排目标、本轮目标、写作与字数校正的状态），写检查点时原样带上。 */
+  /** checkpoint 中任务自己的其他状态（签名、编排目标、本轮目标、写作、字数校正与一致性审计的状态），写检查点时原样带上。 */
   readonly taskState: Record<string, unknown>;
-  /** 字数校正之后的写作状态（saved；图片保护可能已在字数校正时进入）。 */
+  /** 一致性审计之后的写作状态（saved；图片保护已在字数校正或审计时进入）。 */
   readonly writing: ContentWritingState;
   /** 上次 checkpoint 中去表格阶段的状态（首次进入时为 null）。 */
   readonly tableCleanup: ContentTableCleanupStageState | null;
@@ -190,7 +187,7 @@ export async function runContentTableCleanupStage(input: ContentTableCleanupStag
       stageIndex: CONTENT_TABLE_CLEANUP_STAGE_INDEX,
       prompt,
       tools: CONTENT_TABLE_CLEANUP_TOOLS,
-      jsonSchemas: { [CONTENT_RESULT_FILE]: CONTENT_RESULT_JSON_SCHEMA, ...contentTaskFileSchemas() },
+      // 本阶段的工具没有 json-validation（与桌面版相同），不预置 Schema：执行者只在开放 json-validation 时接受 jsonSchemas（entry.ts）。
       outputFile: CONTENT_RESULT_FILE,
       // 与写作阶段相同（桌面版同一次 runTask 的 max_retries 1 + buildRetryPrompt）。
       maxExecutionRetries: 1,
