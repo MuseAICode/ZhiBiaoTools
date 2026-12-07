@@ -218,37 +218,36 @@ function dompurifyAudit(): AuditReport {
   };
 }
 
-describe('ci-audit-high：GHSA-hrxw-jjj6-2g2j（dompurify，render-mermaid 沙箱）', () => {
-  it('只在 render-mermaid 沙箱生效，到期日 2026-12-06', () => {
-    const entry = AUDIT_ALLOWLIST.find((item) => item.id === DOMPURIFY_HIGH)!;
-    expect(entry).toMatchObject({ until: '2026-12-06', scopes: [MERMAID] });
+describe('ci-audit-high：render-mermaid 沙箱（GHSA-hrxw-jjj6-2g2j 已于 2026-12-06 升级 dompurify 3.5.0 修复）', () => {
+  const NOW = new Date('2026-12-06T15:00:00Z');
+  const LOCAL: AllowEntry[] = [{ id: DOMPURIFY_HIGH, until: '2026-12-06', scopes: [MERMAID], reason: 'test' }];
+
+  it('白名单中不再有该编号；render-mermaid 仍是登记的审计位置', () => {
+    expect(AUDIT_ALLOWLIST.some((item) => item.id === DOMPURIFY_HIGH)).toBe(false);
+    expect(AUDIT_ALLOWLIST.some((item) => item.scopes.includes(MERMAID))).toBe(false);
     expect(AUDIT_SCOPES).toContain(MERMAID);
   });
 
-  it('到期前放行（moderate 与 low 不拦截），2026-12-06 当天起恢复拦截', () => {
-    const before = evaluateAudit(dompurifyAudit(), new Date('2026-12-05T23:59:59Z'), AUDIT_ALLOWLIST, { scope: MERMAID });
-    expect(before).toMatchObject({ ok: true, blocking: [], highPackages: ['dompurify'] });
-    expect(before.active.map((a) => a.id)).toEqual([DOMPURIFY_HIGH]);
-    const after = evaluateAudit(dompurifyAudit(), new Date('2026-12-06T00:00:00Z'), AUDIT_ALLOWLIST, { scope: MERMAID });
-    expect(after.ok).toBe(false);
-    expect(after.blocking.map((a) => a.id)).toEqual([DOMPURIFY_HIGH]);
-    expect(after.expired.map((e) => e.id)).toEqual([DOMPURIFY_HIGH]);
+  it('回归：若 dompurify 退回 3.4.x，render-mermaid 沙箱的审计失败（moderate 与 low 不拦截）', () => {
+    const result = evaluateAudit(dompurifyAudit(), NOW, AUDIT_ALLOWLIST, { scope: MERMAID });
+    expect(result.ok).toBe(false);
+    expect(result.blocking.map((a) => a.id)).toEqual([DOMPURIFY_HIGH]);
+    expect(result.highPackages).toEqual(['dompurify']);
   });
 
-  it('render-mermaid 沙箱中其他新的 high/critical 仍使 CI 失败；其他位置的白名单项不进入本位置', () => {
+  it('按位置的豁免逻辑：到期前放行、到期当天恢复拦截；本位置其他新的 high/critical 仍失败；不进入其他位置', () => {
+    const before = evaluateAudit(dompurifyAudit(), new Date('2026-12-05T23:59:59Z'), LOCAL, { scope: MERMAID });
+    expect(before).toMatchObject({ ok: true, blocking: [] });
+    const after = evaluateAudit(dompurifyAudit(), new Date('2026-12-06T00:00:00Z'), LOCAL, { scope: MERMAID });
+    expect(after.ok).toBe(false);
+    expect(after.expired.map((e) => e.id)).toEqual([DOMPURIFY_HIGH]);
     const audit = dompurifyAudit();
     audit.vulnerabilities!['playwright-core'] = { severity: 'critical', via: [{ url: 'https://github.com/advisories/GHSA-aaaa-bbbb-cccc', severity: 'critical', title: 'new' }] };
-    const result = evaluateAudit(audit, new Date('2026-12-05T00:00:00Z'), AUDIT_ALLOWLIST, { scope: MERMAID });
-    expect(result.ok).toBe(false);
-    expect(result.blocking.map((a) => a.id)).toEqual(['GHSA-aaaa-bbbb-cccc']);
-    expect(result.active.map((a) => a.id)).toEqual([DOMPURIFY_HIGH]);
-    // cross-spawn 的豁免不在本位置生效。
-    expect(evaluateAudit(crossSpawnAudit(), new Date('2026-12-05T00:00:00Z'), AUDIT_ALLOWLIST, { scope: MERMAID }).ok).toBe(false);
+    expect(evaluateAudit(audit, new Date('2026-12-05T00:00:00Z'), LOCAL, { scope: MERMAID }).blocking.map((a) => a.id)).toEqual(['GHSA-aaaa-bbbb-cccc']);
+    expect(evaluateAudit(dompurifyAudit(), new Date('2026-12-05T00:00:00Z'), LOCAL, { scope: 'server' }).ok).toBe(false);
   });
 
-  it('不在 server 根依赖与 client 放行同一编号', () => {
-    const now = new Date('2026-12-05T00:00:00Z');
-    expect(evaluateAudit(dompurifyAudit(), now, AUDIT_ALLOWLIST, { scope: 'server' }).blocking.map((a) => a.id)).toEqual([DOMPURIFY_HIGH]);
-    expect(evaluateAudit(dompurifyAudit(), now, AUDIT_ALLOWLIST, { scope: 'client', level: 'high' }).blocking.map((a) => a.id)).toEqual([DOMPURIFY_HIGH]);
+  it('cross-spawn 的豁免不进入 render-mermaid 沙箱', () => {
+    expect(evaluateAudit(crossSpawnAudit(), new Date('2026-12-06T00:00:00Z'), AUDIT_ALLOWLIST, { scope: MERMAID }).ok).toBe(false);
   });
 });

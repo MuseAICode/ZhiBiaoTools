@@ -65,7 +65,10 @@ e) **许可证合规**：本项目为闭源商业授权。新增第三方依赖�
 ## 已计划的依赖漏洞修复
 
 - **cross-spawn 命令注入与参数注入（GHSA-ghv9-86vm-4v8m，critical；GHSA-m6qr-m48x-3xhh、GHSA-w3gc-668g-rf8f，high）**：见下面“已接受风险”中的同一编号。前两项在 7.1.0 修复，GHSA-w3gc-668g-rf8f 只在 7.1.1 修复，所以升级目标为 `7.1.1`（2026-11-28T23:09Z 发布）。**计划**：2026-12-13（7.1.1 发布满两周）用 `overrides` 把 client 与 agent 沙箱的 `cross-spawn` 精确固定到 `7.1.1`，单独开 PR，并移除三项临时豁免。
-- **dompurify SAFE_FOR_TEMPLATES 绕过（GHSA-hrxw-jjj6-2g2j，high；另有 GHSA-qm7q-q8h9-jg8q，moderate）**：见下面“已接受风险”中的同一编号。两者都在 3.5.0 修复。**计划**：2026-12-06（3.5.0 发布满两周）在 render-mermaid 沙箱与 client 的 `package.json` 中用 `overrides` 把 `dompurify` 精确固定到 `3.5.0`，重新生成两份 lockfile，单独开 PR（涉及沙箱运行时依赖，等用户确认后合并），并移除该临时豁免。
+- **mermaid 预编译文件内置 DOMPurify 的已知缺口（GHSA-hrxw-jjj6-2g2j，high；GHSA-qm7q-q8h9-jg8q，moderate）**：render-mermaid 沙箱镜像（`server/sandbox/render-mermaid/Dockerfile` 只复制 `dist/mermaid.min.js`）与桌面客户端（`electron/services/localImageRenderService.cjs`）实际加载的 mermaid 预编译文件（`dist/mermaid.min.js`）内置 DOMPurify `3.4.12`（mermaid 11.17.2），打包在文件内，不受 `overrides` 影响，`npm audit` 也看不到；`overrides` 只把两份 lockfile 中独立的 `dompurify` 包升级到 `3.5.0`（#159），客户端的 Renderer 不打包 mermaid，独立包目前没有运行时使用者。
+  - **可接受的理由**：两项公告都只在调用 `DOMPurify.sanitize` 时启用 `SAFE_FOR_TEMPLATES` 才会触发。mermaid 调用时只传 `FORBID_TAGS` 或 `config.dompurifyConfig`，不启用该选项；render-mermaid 沙箱的页面不设置 `dompurifyConfig` 并把它列入 `SECURE_KEYS`（图表内的指令不能修改），沙箱在 gVisor 中断网运行、只输出 PNG。
+  - **自动防线**：`server/tests/ci/bundledDompurify.test.ts`（render-mermaid 沙箱）与 `client/tests/ci/bundledDompurify.test.ts`（客户端）从实际加载的 `mermaid.min.js` 读取内置 DOMPurify 版本（`scripts/bundled-dompurify.mjs`），断言与上面登记的版本一致；版本变化时测试失败，强制更新本条（≥3.5.0 时移除本条）。
+  - **计划**：内置 DOMPurify ≥3.5.0 的 mermaid 版本发布满两周后，单独开 PR 把 client 与 render-mermaid 沙箱的 `mermaid` 升级到该版本（两处版本保持一致；跨主版本时验证渲染测试），移除本条与 `dompurify` 的 `overrides`。每周检查一次是否有符合条件的版本（2026-12-06 核对：最新 12.4.1 内置 3.4.17，尚无）。
 - **tar 多项高危（GHSA-mhqm-9wj8-w7r4、GHSA-7c32-79xj-j3jp 等 node-tar 符号链接逃逸、PAX 头解析与资源耗尽类公告，high）**：仅 `client/package-lock.json`，`tar@7.5.22` 由开发依赖 `electron-builder`（`app-builder-lib`、`@electron/rebuild` → `node-gyp`）引入，只在打包与重建原生模块时使用，不进入应用运行时与安装包；client 的 CI 审计门为 critical 级，不拦截，无需豁免。全部公告在 `tar` 8.0.2 修复（7.x 无修复版），8.0.2 于 2026-11-28 发布，未满两周。**计划**：2026-12-12（8.0.2 发布满两周）在 client 的 `package.json` 中用 `overrides` 把 `tar` 精确固定到 `8.0.2`（或届时发布已满两周、且修复全部公告的更新版本），重新生成 lockfile，单独开 PR，按自动合并规则处理。这是跨主版本覆盖（`app-builder-lib` 与 `node-gyp` 声明 `^7`），须在 PR 中验证 `npm ci`（含 `postinstall` 的 `electron-builder install-app-deps`）与打包流程正常；不兼容时停下并向用户说明。
 
 ## 已接受风险（CI 审计豁免）
@@ -96,12 +99,3 @@ e) **许可证合规**：本项目为闭源商业授权。新增第三方依赖�
       - `server/package-lock.json` 与其他沙箱的 lockfile：不含 cross-spawn，不豁免。
     - **暂不修复的原因**：修复版 7.1.1 于 2026-11-28T23:09Z 发布，未满“发布超过两周”。
     - **到期后**：与另两项同一个 PR 升级到 `7.1.1`，并移除本条与白名单项。
-  - **GHSA-hrxw-jjj6-2g2j**（DOMPurify <3.5.0 在调用方启用 `SAFE_FOR_TEMPLATES` 时，嵌套 `<form>` 使模板表达式在清理结果被重新解析后重组，high），到期日 **2026-12-06**，**用户确认的例外**（受影响的是沙箱运行时依赖）。
-    - **触发条件**：只在调用 `DOMPurify.sanitize` 时启用 `SAFE_FOR_TEMPLATES` 选项才会触发。mermaid 11.17.2 调用 DOMPurify 时只传 `FORBID_TAGS` 或 `config.dompurifyConfig`，不启用该选项；render-mermaid 沙箱的页面（`server/sandbox/render-mermaid/page.js`）不设置 `dompurifyConfig`，并把它列入 `SECURE_KEYS`，图表内的 init 指令与 frontmatter 不能修改，所以**运行时不会走到受影响的代码**。
-    - **隔离**：render-mermaid 沙箱在 gVisor 中断网运行，`securityLevel: 'strict'`、关闭 HTML 标签，只输出 PNG，不把清理后的 HTML 返回给浏览器。
-    - **范围**（2026-12-05 逐个 lockfile 核对）：
-      - `server/sandbox/render-mermaid/package-lock.json`：`dompurify@3.4.17`，由 `mermaid@11.17.2` 引入，进入沙箱镜像。豁免范围：`--scope=server/sandbox/render-mermaid`。
-      - `client/package-lock.json`：同一个 `dompurify@3.4.17`（mermaid 引入）；client 的审计门为 critical 级，该公告为 high，不拦截，**不豁免**，随 2026-12-06 的升级一并修复。
-      - `server/package-lock.json` 与其他沙箱的 lockfile：不含 dompurify，不豁免。
-    - **暂不修复的原因**：修复版 3.5.0 于 2026-11-22 发布，未满“发布超过两周”。
-    - **到期后**：2026-12-06 起脚本不再放行该编号，render-mermaid 沙箱的审计恢复失败。届时按“已计划的依赖漏洞修复”升级到 `3.5.0`，并移除本条与白名单项。
