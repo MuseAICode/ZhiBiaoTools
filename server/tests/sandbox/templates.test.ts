@@ -65,7 +65,7 @@ describe('export templates', () => {
   const image = 'zhibiao-export@sha256:' + 'c'.repeat(64);
   const parseHost = buildContainerSpec(parse, { image, runtime: 'runsc', jobId: JOB_ID, expiresAt: new Date(1_000) }).HostConfig;
 
-  it.each(['export-preview', 'export-document', 'export-feasibility'] as const)('%s reuses the isolation of the parse template', (name) => {
+  it.each(['export-preview', 'export-document', 'export-feasibility', 'export-section'] as const)('%s reuses the isolation of the parse template', (name) => {
     const template = SANDBOX_TEMPLATES[name];
     expect(template.image).toBe('export');
     const spec = buildContainerSpec(template, { image, runtime: 'runsc', jobId: JOB_ID, expiresAt: new Date(1_000) });
@@ -123,6 +123,18 @@ describe('export templates', () => {
     expect(feasibilitySpec).toEqual(documentSpec);
     expect(feasibilityLabels).toMatchObject({ 'zhibiao.sandbox.template': 'export-feasibility' });
     expect(documentLabels).toMatchObject({ 'zhibiao.sandbox.template': 'export-document' });
+  });
+
+  it('export-section (8.10g1) has the limits of export-document, only the entry mode and the 2-minute command limit of the desktop section conversion differ', () => {
+    const { name, commands, ...section } = SANDBOX_TEMPLATES['export-section'];
+    const { name: documentName, commands: documentCommands, ...document } = SANDBOX_TEMPLATES['export-document'];
+    expect([name, documentName]).toEqual(['export-section', 'export-document']);
+    expect(section).toEqual(document);
+    expect(Object.keys(commands)).toEqual(Object.keys(documentCommands));
+    expect(commands.export!.timeoutMs).toBe(2 * 60_000);
+    expect(section.lifetimeMs).toBeGreaterThan(commands.export!.timeoutMs + 2 * section.transferTimeoutMs);
+    expect(resolveCommand(SANDBOX_TEMPLATES['export-section'], 'export', [])).toEqual({ argv: ['node', '/opt/export/entry.mjs', 'section'], timeoutMs: 120_000, maxInputBytes: 0 });
+    expect(resolveCommand(SANDBOX_TEMPLATES['export-section'], 'export', ['document'])).toBeNull();
   });
 
   it('only runs the export entry with the mode fixed by the template', () => {
@@ -192,7 +204,7 @@ describe('render-mermaid template (8.8b)', () => {
   it('uses its own image, separate from render-html, export and agent, with the isolation of the parse template', () => {
     // 必须执行脚本（mermaid.js）：专用镜像，不与禁用 JavaScript 的 export 镜像（export-* 与 render-html）共用。
     expect(template.image).toBe('mermaid');
-    for (const other of ['render-html', 'export-preview', 'export-document', 'export-feasibility', 'agent', 'agent-content', 'parse'] as const) {
+    for (const other of ['render-html', 'export-preview', 'export-document', 'export-feasibility', 'export-section', 'agent', 'agent-content', 'parse'] as const) {
       expect(SANDBOX_TEMPLATES[other].image, other).not.toBe('mermaid');
     }
     expect(template.network).toBe('none');
@@ -247,7 +259,7 @@ describe('render-layout template (8.8c)', () => {
   it('uses its own image, separate from every other template, with the isolation of the parse template', () => {
     // 必须执行脚本（docx-editor）：专用镜像，不与禁用 JavaScript 的 export 镜像或 render-mermaid 的镜像共用。
     expect(template.image).toBe('layout');
-    for (const other of ['render-html', 'render-mermaid', 'export-preview', 'export-document', 'export-feasibility', 'agent', 'agent-content', 'parse'] as const) {
+    for (const other of ['render-html', 'render-mermaid', 'export-preview', 'export-document', 'export-feasibility', 'export-section', 'agent', 'agent-content', 'parse'] as const) {
       expect(SANDBOX_TEMPLATES[other].image, other).not.toBe('layout');
     }
     expect(template.network).toBe('none');
