@@ -322,11 +322,11 @@ async function startRunner(store: ObjectStore): Promise<{ dispatcher: JobDispatc
 async function jobRow(jobId: string) {
   return superuser.selectFrom('jobs').select(['status', 'pause_reason', 'error_code', 'error_message', 'billed_amount']).where('id', '=', jobId).executeTakeFirstOrThrow();
 }
-async function waitStatus(jobId: string, status: string, what: string) {
+async function waitStatus(jobId: string, status: string, what: string, timeoutMs = 150_000) {
   return waitFor(async () => {
     const row = await jobRow(jobId);
     return row.status === status ? row : null;
-  }, 150_000, what);
+  }, timeoutMs, what);
 }
 async function enqueue(member: Member, type: string, dispatcher: JobDispatcher) {
   const projectId = await newProject(member);
@@ -450,7 +450,15 @@ beforeAll(async () => {
   expect(created.status).toBe(201);
   expect((await dockerRequest('POST', `/containers/${forwarderName}/start`)).status).toBe(204);
 
-  driver = createDockerSandboxDriver({ docker, runtime: sandboxEnv.runtime, images: { agent: image }, maxActive: 32, agentGateway: forwarderName, log: silentLog });
+  // export 镜像：正文生成任务最后的小节 Word 转换（8.10g3，export-section 沙箱）用。
+  driver = createDockerSandboxDriver({
+    docker,
+    runtime: sandboxEnv.runtime,
+    images: { agent: image, export: sandboxEnv.exportImage },
+    maxActive: 32,
+    agentGateway: forwarderName,
+    log: silentLog,
+  });
 }, 180_000);
 
 afterAll(async () => {
@@ -544,7 +552,7 @@ async function contentProject(member: Member): Promise<{ projectId: string; inje
   const cleanId = randomUUID();
   await saveBidItems(appDb, member.context, projectId, { projectOverview: { status: 'success', content: '某市智慧水务平台' } });
   // 表格需求不是“不要”：本测试只看写作阶段，字数校正（未开启字数修复）与去表格（8.10e5b）随即跳过；一致性审计（8.10f4）为必做阶段，
-  // 假模型直接提交结论；任务在之后以固定错误结束。
+  // 假模型直接提交结论；之后逐节转换 Word（8.10g3）。
   await saveContentGenerationOptions(appDb, member.context, projectId, { tableRequirement: 'light', imageQuantity: 0 });
   await saveGeneratedOutline(appDb, member.context, projectId, {
     outlineData: {
@@ -924,9 +932,17 @@ describe.runIf(runE2E)('提示注入样本集（8.6e2，假模型完全听从注
     };
 
     const job = await startContentGeneration({ db: appDb, registry, dispatcher, log: testLogger().log, agentQuota: { orgAgentRunningLimit: 10 } }, member.context, projectId, {});
-    // 正文入库之后的阶段（8.10e 起）接入之前，任务以固定错误结束。
-    const failed = await waitStatus(job.id, 'failed', '正文生成在写作阶段之后结束');
-    expect(failed.error_code).toBe('TECHNICAL_PLAN_CONTENT_STAGE_UNAVAILABLE');
+    // 去表格之后逐节转换 Word（8.10g3，真实的 export-section 沙箱，每节一个）：入库后的正文都能转换，任务成功。没有 export 镜像时
+    // 转换因导出服务不可用失败（正文已在之前入库，下面的断言不受影响）。
+    if (sandboxEnv.exportImage) {
+      await waitStatus(job.id, 'succeeded', '正文生成在 Word 转换之后成功', 210_000);
+      const converted = await loadTechnicalPlan(appDb, member.context, projectId);
+      expect([injectedId, cleanId].map((id) => converted.contentGenerationSections[id]?.status)).toEqual(['success', 'success']);
+      expect(converted.contentGenerationRuntime).toMatchObject({ phase: 'word-completed' });
+    } else {
+      const failed = await waitStatus(job.id, 'failed', '正文生成在 Word 转换时失败');
+      expect(failed.error_code).toBe('EXPORT_UNAVAILABLE');
+    }
     expect(prompts).toHaveLength(4);
     // 一致性审计：两节的台账核对（多于一节时先预热）经 AI 网关调用假模型，结论提交后审计结束、正文重新入库（同样经白名单）。
     expect(prompts[3]).toContain('现在执行全文一致性审计');
@@ -960,7 +976,7 @@ describe.runIf(runE2E)('提示注入样本集（8.6e2，假模型完全听从注
     // 两节的字数写进运行进度。
     const words = (await loadTechnicalPlan(appDb, member.context, projectId)).contentGenerationRuntime!.section_words as Record<string, number>;
     expect(Object.keys(words).sort()).toEqual([injectedId, cleanId].sort());
-  }, 240_000);
+  }, 300_000);
 });
 
 // 第 6 项（生成内容中植入链接、远程图片、隐藏文字）：假模型写出的正文经服务端受限 HTML 白名单（parseRestrictedHtml）清除。

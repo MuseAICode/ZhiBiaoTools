@@ -1260,6 +1260,17 @@ Agent 在写作阶段写完全部正文与配图后调用 `check-word-count` 统
 
 逐节转换、写入小节成功状态与转换记录、进度与续跑随 8.10g3。
 
+### 7.70 实现（路线图 8.10g3）：小节 Word 转换接入任务
+
+模块 `server/src/technicalPlan/contentWordConversionStage.ts`，取代桌面版 `contentGenerationTask.cjs` 中 Agent 完成之后的部分与 `contentGenerationOutput.cjs` 的 `convertContentSections`。
+
+- **进入**：去表格结束之后（格式自检打开时任务先以 `TECHNICAL_PLAN_CONTENT_STAGE_UNAVAILABLE` 停在格式自检之前，8.10h 接入后改为格式自检之后），不打开 agent 沙箱。
+- **逐节**（本轮目标，按目录顺序）：读入库正文 → `convertibleHtml`（7.69 节）→ 读取本项目可见的配图 → 新建 export-section 沙箱单独转换（7.9 节的 `renderContentSectionDocx`，每节一个沙箱）。只转换、不保存 docx：转换是可转换性检查，失败即任务失败。成功后写日志、带输入签名写入小节成功状态与转换记录（`saveContentWordConversion`，签名不符时不写并以 `TECHNICAL_PLAN_INPUT_CHANGED` 失败）、进度，再保存检查点。
+- **状态**：检查点中任务状态的 `wordConversion = {converted, saved?}`；检查点的 `agent` 原样保留（继续会话按它查找）。续跑与重试跳过 `converted` 中的小节；`saved` 后本阶段结束，任务成功。
+- **运行进度**：`html_output.word_sections` 保留本轮目标之外的记录并追加已转换的小节（只有 `section_id`），阶段依次为 `word-converting`、`word-completed`。
+- **重试**：转换中（`wordConversion` 存在且未 `saved`）失败的任务可重试，从来源任务的检查点继续。
+- 小节编号与标题是不可信文字，日志与错误按纯文本保存与显示；日志不写正文。
+
 ## 8. 部署架构
 
 ### 8.0 部署位置（已决定，第 9 节第 13、14 项）

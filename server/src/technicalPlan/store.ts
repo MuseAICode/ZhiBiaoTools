@@ -72,6 +72,7 @@ import { withTenant, type TenantContext } from '../db/tenant.ts';
 import { AppError } from '../errors.ts';
 import { TECHNICAL_PLAN_CONTENT_MAX } from '../db/migrations/0019_technical_plan_outline.ts';
 import type { ObjectStore } from '../files/objectStore.ts';
+import { normalizeExportFormat, type ExportFormat } from '../templates/exportFormat.ts';
 import { isFinalStatus, latestProjectJobs, type JobRecord } from '../jobs/store.ts';
 import { jobBody, type JobBody } from '../jobs/view.ts';
 import { storageDisabled } from '../knowledgeBase/content.ts';
@@ -182,8 +183,9 @@ export interface ContentGenerationRetrySource {
  * Agent 会话仍可续用（与当前快照同一对，src/agent/continuation.ts），它在可以续接的阶段失败，且输入签名与它相同（输入变化后的草稿不再
  * 续用，需重新开始）。可以续接的阶段：基础编排（checkpoint 中有签名与编排目标、编排还没有保存，桌面版 continuingPlanning）、正文写作
  * （编排已保存、有本轮目标、正文还没有入库，桌面版 continuingBody）、字数校正（8.10e5a：正文已入库、字数校正还没有结束，桌面版同样
- * 走 continuingBody）、一致性审计（8.10f4：审计还没有结束，桌面版 continuingConsistency）与去表格（8.10e5b：去表格还没有结束，桌面版
- * continuingTableCleanup）；之后的阶段随 8.10h 起接入。不满足时返回 null。
+ * 走 continuingBody）、一致性审计（8.10f4：审计还没有结束，桌面版 continuingConsistency）、去表格（8.10e5b：去表格还没有结束，桌面版
+ * continuingTableCleanup）与小节 Word 转换（8.10g3：去表格已结束、转换已开始还没有结束，桌面版 continuingConversion）；格式自检随 8.10h
+ * 接入。不满足时返回 null。
  * excludeJobId：重试任务执行时再核对，最近一次不算它自己。
  */
 export async function contentGenerationRetrySourceIn(trx: Trx, projectId: string, excludeJobId?: string): Promise<ContentGenerationRetrySource | null> {
@@ -198,14 +200,18 @@ export async function contentGenerationRetrySourceIn(trx: Trx, projectId: string
   const isIds = (value: unknown): value is string[] => Array.isArray(value) && value.every((id) => typeof id === 'string');
   if (task.planned === true) {
     // 写作阶段失败（8.10c3c2）：编排已保存、有本轮目标，正文还没有入库；字数校正中失败（8.10e5a）、一致性审计中失败（8.10f4）或去表格中
-    // 失败（8.10e5b）：去表格还没有结束（字数校正结束后接着审计，审计结束后接着去表格）。
+    // 失败（8.10e5b）：去表格还没有结束（字数校正结束后接着审计，审计结束后接着去表格）；Word 转换中失败（8.10g3）：去表格已结束、
+    // 转换已开始还没有结束。
     const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
-    const { writing, wordAdjust, consistency, tableCleanup } = task;
+    const { writing, wordAdjust, consistency, tableCleanup, wordConversion } = task;
     if (!isIds(task.planningTargetIds) || !isIds(task.targetIds) || task.targetIds.length === 0) return null;
     if (writing !== undefined && writing !== null && !isRecord(writing)) return null;
     if (wordAdjust !== undefined && wordAdjust !== null && !isRecord(wordAdjust)) return null;
     if (consistency !== undefined && consistency !== null && !isRecord(consistency)) return null;
-    if (tableCleanup !== undefined && tableCleanup !== null && (!isRecord(tableCleanup) || tableCleanup.saved !== undefined)) return null;
+    if (tableCleanup !== undefined && tableCleanup !== null && !isRecord(tableCleanup)) return null;
+    const converting = isRecord(wordConversion) && wordConversion.saved === undefined;
+    if (isRecord(tableCleanup) && tableCleanup.saved !== undefined && !converting) return null;
+    if (wordConversion !== undefined && wordConversion !== null && !converting) return null;
   } else if (!isIds(task.planningTargetIds) || task.planningTargetIds.length === 0) {
     return null;
   }
@@ -2620,6 +2626,46 @@ export async function saveContentWritingResult(
     const superseded = images ? await supersedeUnreferencedImages(trx, projectId, images) : [];
     return { supersededImages: superseded.length };
   });
+}
+
+/**
+ * 小节 Word 转换的结果（8.10g3，桌面版 convertContentSections 的 onProgress 与 saveConvertedSections）：给出的小节写为成功（错误清空，
+ * 已不在目录中的跳过），同时整体替换运行进度，在同一事务中完成。在项目锁内核对输入签名，不符时不写入、返回 false。节点 id 不是 uuid、
+ * 运行进度不合法是调用方的程序错误，抛 TypeError。
+ */
+export async function saveContentWordConversion(
+  db: Kysely<Database>,
+  context: TenantContext,
+  projectId: string,
+  input: { successIds: readonly string[]; runtime: ContentRuntime },
+  expectedSignature: string,
+): Promise<boolean> {
+  const ids = [...new Set(input.successIds.map((id) => uuid(id, '节点 id')))];
+  const runtime = serializeRuntime(input.runtime);
+  return withTenant(db, context, async (trx) => {
+    await lockProject(trx, projectId);
+    if ((await readContentGenerationSignature(trx, projectId)) !== expectedSignature) return false;
+    const existing = await existingNodeIds(trx, projectId, ids);
+    await upsertSections(trx, ids.filter((id) => existing.has(id)).map((id) => sectionValues(context, projectId, id, { status: 'success', error: null })));
+    await writeMeta(trx, context, projectId, { content_generation_runtime: runtime });
+    return true;
+  });
+}
+
+/**
+ * 小节 Word 转换所用的模板配置（8.10g3，桌面版工作区中的 所选模板配置.json）：生成配置选用的模板（本组织的或系统模板，经 RLS）经
+ * normalizeExportFormat 规范化后的配置；未选择或已被删除时为 null。
+ */
+export async function readContentExportFormat(db: Kysely<Database>, context: TenantContext, projectId: string): Promise<ExportFormat | null> {
+  const row = await withTenant(db, context, (trx) =>
+    trx
+      .selectFrom('technical_plan_generation_config as c')
+      .innerJoin('export_templates as t', 't.id', 'c.export_template_id')
+      .select('t.config')
+      .where('c.project_id', '=', projectId)
+      .executeTakeFirst(),
+  );
+  return row ? normalizeExportFormat(row.config) : null;
 }
 
 /**
