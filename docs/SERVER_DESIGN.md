@@ -1250,6 +1250,16 @@ Agent 在写作阶段写完全部正文与配图后调用 `check-word-count` 统
 
 与桌面版的差异：结论接受后同一执行中随即入库、进入后续阶段，不会以已结束的状态发出提示词，此后的 `repair-sections` 按“当前不在可修复的一致性审计阶段”交回 Agent（7.67 节）；桌面版的分步进度不移植，任务进度为 89 / 90；台账提取中暂停后续跑时，Web 版的压缩与台账提取都在进入的检查点之后，续跑时重新并行执行两者（压缩已完成时会再压缩一次）。
 
+### 7.69 实现（路线图 8.10g2）：小节 Word 转换的转换副本
+
+模块 `server/src/technicalPlan/htmlStructureRepair.ts` 与 `contentWordConversion.ts`，取代桌面版 `htmlStructure.cjs` 的 `repairHtmlStructure`（原登记给 8.12，小节 Word 转换需要，提前）与 `contentGenerationOutput.cjs` 的 `convertibleHtml`、`convertContentSections` 写进任务日志的两类消息；与桌面版逐字相同（测试按 cheerio 预先生成的对照数据核对，见 7.43 节的做法）。
+
+- **转换副本**（`convertibleHtml`）：入库的正文没有结构问题（`findHtmlStructureIssues`）时原样交给 export-section 沙箱（7.9 节）；有问题时交修复后的副本，入库的正文不回写。
+- **结构修复**（`repairHtmlStructure`）：补齐被写成异常标记的提示词结束标签、删除异常结束标记 → 按小节独立解析补齐未闭合元素 → 逐个 figure：被包裹的图片移为直接子元素、补画框比例、多出的图片拆成同比例的 figure、误入的正文与嵌套 figure 移到其后、没有图片的 figure 移除 → 游离图片就地放入 figure（在段落、标题与行内包裹中时从图片位置拆开包裹）。返回修复后的 HTML 与去重的修复说明。
+- **日志**（`contentWordConversionLogs`）：一节转换成功后，结构修复（问题数与修复说明）在前、无法写入 Word 的配图（`sectionImageWarnings` 给出，按“引用（原因）”去重）在后，文字与桌面版相同。小节标题是不可信文字，日志按纯文本保存与显示。
+
+逐节转换、写入小节成功状态与转换记录、进度与续跑随 8.10g3。
+
 ## 8. 部署架构
 
 ### 8.0 部署位置（已决定，第 9 节第 13、14 项）

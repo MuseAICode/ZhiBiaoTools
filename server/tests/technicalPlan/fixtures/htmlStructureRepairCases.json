@@ -1,0 +1,1060 @@
+{
+  "section": {
+    "section_id": "1.2.3",
+    "number": "1.2.3",
+    "title": "施工 <方案> & 措施"
+  },
+  "cases": [
+    {
+      "name": "修复：合格的正文不改动",
+      "html": "<h3 id=\"h\">标题</h3>\n<p id=\"p1\">正文 &amp; 符号</p>\n<figure id=\"f1\" data-app-size=\"wide\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"><figcaption>图注</figcaption></figure>"
+    },
+    {
+      "name": "修复：figure 没有图片被移除",
+      "html": "<p id=\"p1\">前文</p><figure id=\"f1\" data-app-size=\"wide\"><figcaption>图注</figcaption><template>提示词</template></figure><p id=\"p2\">后文</p>"
+    },
+    {
+      "name": "修复：没有 id 的 figure 没有图片",
+      "html": "<figure data-app-size=\"wide\"></figure><p>后文</p>"
+    },
+    {
+      "name": "修复：图片被包裹移为直接子元素",
+      "html": "<figure id=\"f1\" data-app-size=\"wide\"><p><strong><a href=\"#x\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></a></strong></p><figcaption>图注</figcaption></figure>"
+    },
+    {
+      "name": "修复：画框比例缺失或不合法",
+      "html": "<figure id=\"f1\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><figure id=\"f2\" data-app-size=\"huge\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></figure><figure id=\"f3\" data-app-size=\" tall \"><img src=\"c\" alt=\"c\" data-app-asset-ref=\"c\"></figure>"
+    },
+    {
+      "name": "修复：多张图片拆成同比例的 figure",
+      "html": "<figure id=\"f1\" data-app-size=\"square\" data-app-fit=\"cover\" class=\"k\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"><img src=\"c\" alt=\"c\" data-app-asset-ref=\"c\"><figcaption>图注</figcaption></figure>"
+    },
+    {
+      "name": "修复：拆分时没有 data-app-fit",
+      "html": "<figure data-app-size=\"panorama\" data-app-fit=\"\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></figure>"
+    },
+    {
+      "name": "修复：figure 内的文字与段落移到图片之后",
+      "html": "<figure id=\"f1\" data-app-size=\"wide\">  说明 a &lt; b &amp; c  <img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"><p id=\"p9\">误入的段落</p>\n  <figcaption>图注</figcaption> 尾部文字 </figure><p id=\"p2\">后文</p>"
+    },
+    {
+      "name": "修复：figure 内的注释之后的内容",
+      "html": "<figure id=\"f1\" data-app-size=\"wide\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"><!-- 注释 --><p id=\"p9\">注释后的段落</p>剩余文字<img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></figure><p>后文</p>"
+    },
+    {
+      "name": "修复：figure 内注释之后没有图片的 figure",
+      "html": "<figure id=\"f1\" data-app-size=\"wide\"><!-- 注释 --><p id=\"p9\">段落</p>文字</figure>"
+    },
+    {
+      "name": "修复：figure 内的 script 与 style",
+      "html": "<figure id=\"f1\" data-app-size=\"wide\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"><script>var a = 1 < 2;</script><style>p { color: red }</style></figure>"
+    },
+    {
+      "name": "修复：嵌套 figure",
+      "html": "<figure id=\"outer\" data-app-size=\"wide\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"><figure id=\"inner\" data-app-size=\"tall\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></figure><figcaption>外图注</figcaption></figure>"
+    },
+    {
+      "name": "修复：嵌套 figure 而外层没有图片",
+      "html": "<figure id=\"outer\"><figure id=\"inner\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"><p>内层文字</p></figure>外层文字</figure>"
+    },
+    {
+      "name": "修复：模板中的 figure 随外层 figure 移除",
+      "html": "<figure id=\"outer\"><template>提示词<figure id=\"t1\"><img src=\"t\" alt=\"t\" data-app-asset-ref=\"t\"><p>模板中的段落</p></figure></template></figure><p>后文</p>"
+    },
+    {
+      "name": "修复：模板中的游离图片",
+      "html": "<template>提示词 <img src=\"t\" alt=\"t\" data-app-asset-ref=\"t\"> 尾部</template><p>后文</p>"
+    },
+    {
+      "name": "修复：段落中的游离图片",
+      "html": "<p id=\"p1\" class=\"c\" style=\"text-indent:2em\">前文<img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\">后文</p>"
+    },
+    {
+      "name": "修复：段落开头与结尾的游离图片",
+      "html": "<p id=\"p1\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\">正文</p><p id=\"p2\">正文<img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></p><p id=\"p3\"><img src=\"c\" alt=\"c\" data-app-asset-ref=\"c\"></p><p id=\"p4\">  <img src=\"d\" alt=\"d\" data-app-asset-ref=\"d\">  </p>"
+    },
+    {
+      "name": "修复：同一段落中的多张游离图片",
+      "html": "<p id=\"p1\">一<img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\">二<img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\">三</p>"
+    },
+    {
+      "name": "修复：多层行内包裹中的游离图片",
+      "html": "<h2 id=\"h1\" class=\"t\">标题<strong class=\"s\">加粗<a href=\"#x\" id=\"link\">链接<img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\">链接尾</a>加粗尾</strong>标题尾</h2>"
+    },
+    {
+      "name": "修复：只含图片的行内包裹",
+      "html": "<p id=\"p1\"><a href=\"#x\"><em><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></em></a></p><p id=\"p2\">后文</p>"
+    },
+    {
+      "name": "修复：包裹中只剩空白与表格",
+      "html": "<div id=\"d\"><p id=\"p1\">  <img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"><table><tr><td>1</td></tr></table></p></div>"
+    },
+    {
+      "name": "修复：容器中的游离图片",
+      "html": "<ul><li id=\"l1\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></li><li id=\"l2\">文字<img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></li></ul><table><tbody><tr><td><img src=\"c\" alt=\"c\" data-app-asset-ref=\"c\"></td><th><img src=\"d\" alt=\"d\" data-app-asset-ref=\"d\"></th></tr></tbody></table><blockquote><img src=\"e\" alt=\"e\" data-app-asset-ref=\"e\"></blockquote><div><img src=\"f\" alt=\"f\" data-app-asset-ref=\"f\"></div><section><img src=\"g\" alt=\"g\" data-app-asset-ref=\"g\"></section><dl><dd><img src=\"h\" alt=\"h\" data-app-asset-ref=\"h\"></dd><dt><img src=\"i\" alt=\"i\" data-app-asset-ref=\"i\"></dt></dl>"
+    },
+    {
+      "name": "修复：顶层的游离图片",
+      "html": "<p>前文</p><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"><p>后文</p>"
+    },
+    {
+      "name": "修复：figure 外的 figcaption 中的图片",
+      "html": "<figcaption id=\"c1\">图注<img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figcaption>"
+    },
+    {
+      "name": "修复：pre 与 span 中的游离图片",
+      "html": "<pre id=\"p1\">\n代码<img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\">\n尾部</pre><span>甲<img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\">乙</span>"
+    },
+    {
+      "name": "修复：svg foreignObject 中的游离图片",
+      "html": "<svg viewBox=\"0 0 10 10\"><foreignObject width=\"10\" height=\"10\"><p>文字<img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\">尾部</p></foreignObject></svg>"
+    },
+    {
+      "name": "修复：未结束的提示词与异常标记",
+      "html": "<figure id=\"f1\" data-app-size=\"wide\"><template>提示词<|DSML|></template_x><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"><figcaption>图注</figcaption></figure><p>正文</p></ invalid>"
+    },
+    {
+      "name": "修复：两个模板都未结束且图片在段落中",
+      "html": "<figure id=\"f1\"><template>一</|x|><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><p>文字<template>二</ |y|><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></p>"
+    },
+    {
+      "name": "修复：缺少结束标签的段落中的图片",
+      "html": "<div id=\"d1\"><p id=\"p1\">文字<span>未结束<img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\">"
+    },
+    {
+      "name": "修复：属性重复与大写",
+      "html": "<P ID=\"p1\" CLASS=\"a\" class=\"b\">文字<IMG SRC=\"x\" ALT=\"y\" data-app-asset-ref=\"x\">尾</P><FIGURE DATA-APP-SIZE=\"wide\" data-app-size=\"bad\"><IMG SRC=\"z\"></FIGURE>"
+    },
+    {
+      "name": "修复：CRLF 与重复修复去重",
+      "html": "<figure id=\"f1\">\r\n<img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\">\r\n</figure>\r\n<figure id=\"f1\">\r\n<img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\">\r\n</figure>\r\n<p><img src=\"c\" alt=\"c\" data-app-asset-ref=\"c\"></p>\r\n<p><img src=\"d\" alt=\"d\" data-app-asset-ref=\"d\"></p>"
+    },
+    {
+      "name": "修复：图片无法写入 Word",
+      "html": "<figure id=\"f1\" data-app-size=\"wide\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><figure id=\"f2\" data-app-size=\"wide\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></figure>",
+      "imageWarnings": [
+        {
+          "assetRef": "a",
+          "reason": "图片内容无法识别或已损坏"
+        },
+        {
+          "assetRef": "b",
+          "reason": "图片不属于本项目或已被删除，无法读取"
+        },
+        {
+          "assetRef": "a",
+          "reason": "图片内容无法识别或已损坏"
+        }
+      ]
+    },
+    {
+      "name": "修复：结构修复与图片无法写入 Word",
+      "html": "<p>文字<img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></p>",
+      "imageWarnings": [
+        {
+          "assetRef": "a",
+          "reason": "图片内容无法识别或已损坏"
+        }
+      ]
+    }
+  ],
+  "expected": {
+    "修复：合格的正文不改动": {
+      "repair": {
+        "html": "<h3 id=\"h\">标题</h3>\n<p id=\"p1\">正文 &amp; 符号</p>\n<figure id=\"f1\" data-app-size=\"wide\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"><figcaption>图注</figcaption></figure>",
+        "repairs": []
+      },
+      "convert": {
+        "html": "<h3 id=\"h\">标题</h3>\n<p id=\"p1\">正文 &amp; 符号</p>\n<figure id=\"f1\" data-app-size=\"wide\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"><figcaption>图注</figcaption></figure>",
+        "logs": []
+      }
+    },
+    "修复：figure 没有图片被移除": {
+      "repair": {
+        "html": "<p id=\"p1\">前文</p><p id=\"p2\">后文</p>",
+        "repairs": [
+          "移除缺少图片的 figure#f1"
+        ]
+      },
+      "convert": {
+        "html": "<p id=\"p1\">前文</p><p id=\"p2\">后文</p>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（1 处），已在转换副本中自动修复：移除缺少图片的 figure#f1。"
+        ]
+      }
+    },
+    "修复：没有 id 的 figure 没有图片": {
+      "repair": {
+        "html": "<p>后文</p>",
+        "repairs": [
+          "移除缺少图片的 figure"
+        ]
+      },
+      "convert": {
+        "html": "<p>后文</p>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（1 处），已在转换副本中自动修复：移除缺少图片的 figure。"
+        ]
+      }
+    },
+    "修复：图片被包裹移为直接子元素": {
+      "repair": {
+        "html": "<figure id=\"f1\" data-app-size=\"wide\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"><figcaption>图注</figcaption></figure><p><strong><a href=\"#x\"></a></strong></p>",
+        "repairs": [
+          "figure#f1 的图片移为直接子元素",
+          "figure#f1 内的其他内容移到图片之后"
+        ]
+      },
+      "convert": {
+        "html": "<figure id=\"f1\" data-app-size=\"wide\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"><figcaption>图注</figcaption></figure><p><strong><a href=\"#x\"></a></strong></p>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（1 处），已在转换副本中自动修复：figure#f1 的图片移为直接子元素；figure#f1 内的其他内容移到图片之后。"
+        ]
+      }
+    },
+    "修复：画框比例缺失或不合法": {
+      "repair": {
+        "html": "<figure id=\"f1\" data-app-size=\"wide\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><figure id=\"f2\" data-app-size=\"wide\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></figure><figure id=\"f3\" data-app-size=\" tall \"><img src=\"c\" alt=\"c\" data-app-asset-ref=\"c\"></figure>",
+        "repairs": [
+          "figure#f1 补充画框比例",
+          "figure#f2 补充画框比例"
+        ]
+      },
+      "convert": {
+        "html": "<figure id=\"f1\" data-app-size=\"wide\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><figure id=\"f2\" data-app-size=\"wide\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></figure><figure id=\"f3\" data-app-size=\" tall \"><img src=\"c\" alt=\"c\" data-app-asset-ref=\"c\"></figure>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（2 处），已在转换副本中自动修复：figure#f1 补充画框比例；figure#f2 补充画框比例。"
+        ]
+      }
+    },
+    "修复：多张图片拆成同比例的 figure": {
+      "repair": {
+        "html": "<figure id=\"f1\" data-app-size=\"square\" data-app-fit=\"cover\" class=\"k\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"><figcaption>图注</figcaption></figure><figure data-app-size=\"square\" data-app-fit=\"cover\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></figure><figure data-app-size=\"square\" data-app-fit=\"cover\"><img src=\"c\" alt=\"c\" data-app-asset-ref=\"c\"></figure>",
+        "repairs": [
+          "figure#f1 内的其他内容移到图片之后"
+        ]
+      },
+      "convert": {
+        "html": "<figure id=\"f1\" data-app-size=\"square\" data-app-fit=\"cover\" class=\"k\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"><figcaption>图注</figcaption></figure><figure data-app-size=\"square\" data-app-fit=\"cover\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></figure><figure data-app-size=\"square\" data-app-fit=\"cover\"><img src=\"c\" alt=\"c\" data-app-asset-ref=\"c\"></figure>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（1 处），已在转换副本中自动修复：figure#f1 内的其他内容移到图片之后。"
+        ]
+      }
+    },
+    "修复：拆分时没有 data-app-fit": {
+      "repair": {
+        "html": "<figure data-app-size=\"panorama\" data-app-fit=\"\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><figure data-app-size=\"panorama\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></figure>",
+        "repairs": [
+          "figure 内的其他内容移到图片之后"
+        ]
+      },
+      "convert": {
+        "html": "<figure data-app-size=\"panorama\" data-app-fit=\"\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><figure data-app-size=\"panorama\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></figure>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（1 处），已在转换副本中自动修复：figure 内的其他内容移到图片之后。"
+        ]
+      }
+    },
+    "修复：figure 内的文字与段落移到图片之后": {
+      "repair": {
+        "html": "<figure id=\"f1\" data-app-size=\"wide\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\">\n  <figcaption>图注</figcaption></figure><p>说明 a &lt; b &amp; c</p><p id=\"p9\">误入的段落</p><p>尾部文字</p><p id=\"p2\">后文</p>",
+        "repairs": [
+          "figure#f1 内的其他内容移到图片之后"
+        ]
+      },
+      "convert": {
+        "html": "<figure id=\"f1\" data-app-size=\"wide\">  说明 a &lt; b &amp; c  <img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"><p id=\"p9\">误入的段落</p>\n  <figcaption>图注</figcaption> 尾部文字 </figure><p id=\"p2\">后文</p>",
+        "logs": []
+      }
+    },
+    "修复：figure 内的注释之后的内容": {
+      "repair": {
+        "html": "<figure id=\"f1\" data-app-size=\"wide\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"><p id=\"p9\">注释后的段落</p><p>剩余文字</p><figure data-app-size=\"wide\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></figure></figure><!-- 注释 --><p>后文</p>",
+        "repairs": [
+          "figure#f1 内的其他内容移到图片之后"
+        ]
+      },
+      "convert": {
+        "html": "<figure id=\"f1\" data-app-size=\"wide\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"><p id=\"p9\">注释后的段落</p><p>剩余文字</p><figure data-app-size=\"wide\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></figure></figure><!-- 注释 --><p>后文</p>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（1 处），已在转换副本中自动修复：figure#f1 内的其他内容移到图片之后。"
+        ]
+      }
+    },
+    "修复：figure 内注释之后没有图片的 figure": {
+      "repair": {
+        "html": "<!-- 注释 -->",
+        "repairs": [
+          "figure#f1 内的其他内容移到图片之后",
+          "移除缺少图片的 figure#f1"
+        ]
+      },
+      "convert": {
+        "html": "<!-- 注释 -->",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（1 处），已在转换副本中自动修复：figure#f1 内的其他内容移到图片之后；移除缺少图片的 figure#f1。"
+        ]
+      }
+    },
+    "修复：figure 内的 script 与 style": {
+      "repair": {
+        "html": "<figure id=\"f1\" data-app-size=\"wide\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><script>var a = 1 < 2;</script><style>p { color: red }</style>",
+        "repairs": [
+          "figure#f1 内的其他内容移到图片之后"
+        ]
+      },
+      "convert": {
+        "html": "<figure id=\"f1\" data-app-size=\"wide\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"><script>var a = 1 < 2;</script><style>p { color: red }</style></figure>",
+        "logs": []
+      }
+    },
+    "修复：嵌套 figure": {
+      "repair": {
+        "html": "<figure id=\"outer\" data-app-size=\"wide\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"><figcaption>外图注</figcaption></figure><figure id=\"inner\" data-app-size=\"tall\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></figure>",
+        "repairs": [
+          "figure#outer 内的其他内容移到图片之后"
+        ]
+      },
+      "convert": {
+        "html": "<figure id=\"outer\" data-app-size=\"wide\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"><figcaption>外图注</figcaption></figure><figure id=\"inner\" data-app-size=\"tall\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></figure>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（1 处），已在转换副本中自动修复：figure#outer 内的其他内容移到图片之后。"
+        ]
+      }
+    },
+    "修复：嵌套 figure 而外层没有图片": {
+      "repair": {
+        "html": "<figure id=\"inner\" data-app-size=\"wide\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></figure><p>内层文字</p><p>外层文字</p>",
+        "repairs": [
+          "figure#outer 补充画框比例",
+          "figure#outer 内的其他内容移到图片之后",
+          "移除缺少图片的 figure#outer",
+          "figure#inner 补充画框比例",
+          "figure#inner 内的其他内容移到图片之后"
+        ]
+      },
+      "convert": {
+        "html": "<figure id=\"inner\" data-app-size=\"wide\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></figure><p>内层文字</p><p>外层文字</p>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（4 处），已在转换副本中自动修复：figure#outer 补充画框比例；figure#outer 内的其他内容移到图片之后；移除缺少图片的 figure#outer；figure#inner 补充画框比例；figure#inner 内的其他内容移到图片之后。"
+        ]
+      }
+    },
+    "修复：模板中的 figure 随外层 figure 移除": {
+      "repair": {
+        "html": "<p>后文</p>",
+        "repairs": [
+          "figure#outer 补充画框比例",
+          "移除缺少图片的 figure#outer",
+          "figure#t1 补充画框比例",
+          "figure#t1 内的其他内容移到图片之后"
+        ]
+      },
+      "convert": {
+        "html": "<p>后文</p>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（3 处），已在转换副本中自动修复：figure#outer 补充画框比例；移除缺少图片的 figure#outer；figure#t1 补充画框比例；figure#t1 内的其他内容移到图片之后。"
+        ]
+      }
+    },
+    "修复：模板中的游离图片": {
+      "repair": {
+        "html": "<template>提示词 <figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"t\" alt=\"t\" data-app-asset-ref=\"t\"></figure> 尾部</template><p>后文</p>",
+        "repairs": [
+          "游离图片放入 figure"
+        ]
+      },
+      "convert": {
+        "html": "<template>提示词 <figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"t\" alt=\"t\" data-app-asset-ref=\"t\"></figure> 尾部</template><p>后文</p>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（1 处），已在转换副本中自动修复：游离图片放入 figure。"
+        ]
+      }
+    },
+    "修复：段落中的游离图片": {
+      "repair": {
+        "html": "<p id=\"p1\" class=\"c\" style=\"text-indent:2em\">前文</p><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><p class=\"c\" style=\"text-indent:2em\">后文</p>",
+        "repairs": [
+          "游离图片放入 figure"
+        ]
+      },
+      "convert": {
+        "html": "<p id=\"p1\" class=\"c\" style=\"text-indent:2em\">前文</p><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><p class=\"c\" style=\"text-indent:2em\">后文</p>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（1 处），已在转换副本中自动修复：游离图片放入 figure。"
+        ]
+      }
+    },
+    "修复：段落开头与结尾的游离图片": {
+      "repair": {
+        "html": "<figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><p>正文</p><p id=\"p2\">正文</p><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></figure><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"c\" alt=\"c\" data-app-asset-ref=\"c\"></figure><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"d\" alt=\"d\" data-app-asset-ref=\"d\"></figure>",
+        "repairs": [
+          "游离图片放入 figure"
+        ]
+      },
+      "convert": {
+        "html": "<figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><p>正文</p><p id=\"p2\">正文</p><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></figure><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"c\" alt=\"c\" data-app-asset-ref=\"c\"></figure><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"d\" alt=\"d\" data-app-asset-ref=\"d\"></figure>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（4 处），已在转换副本中自动修复：游离图片放入 figure。"
+        ]
+      }
+    },
+    "修复：同一段落中的多张游离图片": {
+      "repair": {
+        "html": "<p id=\"p1\">一</p><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><p>二</p><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></figure><p>三</p>",
+        "repairs": [
+          "游离图片放入 figure"
+        ]
+      },
+      "convert": {
+        "html": "<p id=\"p1\">一</p><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><p>二</p><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></figure><p>三</p>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（2 处），已在转换副本中自动修复：游离图片放入 figure。"
+        ]
+      }
+    },
+    "修复：多层行内包裹中的游离图片": {
+      "repair": {
+        "html": "<h2 id=\"h1\" class=\"t\">标题<strong class=\"s\">加粗<a href=\"#x\" id=\"link\">链接</a></strong></h2><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><h2 class=\"t\"><strong class=\"s\"><a href=\"#x\">链接尾</a>加粗尾</strong>标题尾</h2>",
+        "repairs": [
+          "游离图片放入 figure"
+        ]
+      },
+      "convert": {
+        "html": "<h2 id=\"h1\" class=\"t\">标题<strong class=\"s\">加粗<a href=\"#x\" id=\"link\">链接</a></strong></h2><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><h2 class=\"t\"><strong class=\"s\"><a href=\"#x\">链接尾</a>加粗尾</strong>标题尾</h2>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（1 处），已在转换副本中自动修复：游离图片放入 figure。"
+        ]
+      }
+    },
+    "修复：只含图片的行内包裹": {
+      "repair": {
+        "html": "<figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><p id=\"p2\">后文</p>",
+        "repairs": [
+          "游离图片放入 figure"
+        ]
+      },
+      "convert": {
+        "html": "<figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><p id=\"p2\">后文</p>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（1 处），已在转换副本中自动修复：游离图片放入 figure。"
+        ]
+      }
+    },
+    "修复：包裹中只剩空白与表格": {
+      "repair": {
+        "html": "<div id=\"d\"><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><table><tbody><tr><td>1</td></tr></tbody></table><p></p></div>",
+        "repairs": [
+          "游离图片放入 figure"
+        ]
+      },
+      "convert": {
+        "html": "<div id=\"d\"><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><table><tbody><tr><td>1</td></tr></tbody></table><p></p></div>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（1 处），已在转换副本中自动修复：游离图片放入 figure。"
+        ]
+      }
+    },
+    "修复：容器中的游离图片": {
+      "repair": {
+        "html": "<ul><li id=\"l1\"><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure></li><li id=\"l2\">文字<figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></figure></li></ul><table><tbody><tr><td><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"c\" alt=\"c\" data-app-asset-ref=\"c\"></figure></td><th><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"d\" alt=\"d\" data-app-asset-ref=\"d\"></figure></th></tr></tbody></table><blockquote><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"e\" alt=\"e\" data-app-asset-ref=\"e\"></figure></blockquote><div><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"f\" alt=\"f\" data-app-asset-ref=\"f\"></figure></div><section><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"g\" alt=\"g\" data-app-asset-ref=\"g\"></figure></section><dl><dd><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"h\" alt=\"h\" data-app-asset-ref=\"h\"></figure></dd><dt></dt></dl><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"i\" alt=\"i\" data-app-asset-ref=\"i\"></figure>",
+        "repairs": [
+          "游离图片放入 figure"
+        ]
+      },
+      "convert": {
+        "html": "<ul><li id=\"l1\"><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure></li><li id=\"l2\">文字<figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></figure></li></ul><table><tbody><tr><td><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"c\" alt=\"c\" data-app-asset-ref=\"c\"></figure></td><th><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"d\" alt=\"d\" data-app-asset-ref=\"d\"></figure></th></tr></tbody></table><blockquote><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"e\" alt=\"e\" data-app-asset-ref=\"e\"></figure></blockquote><div><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"f\" alt=\"f\" data-app-asset-ref=\"f\"></figure></div><section><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"g\" alt=\"g\" data-app-asset-ref=\"g\"></figure></section><dl><dd><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"h\" alt=\"h\" data-app-asset-ref=\"h\"></figure></dd><dt></dt></dl><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"i\" alt=\"i\" data-app-asset-ref=\"i\"></figure>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（9 处），已在转换副本中自动修复：游离图片放入 figure。"
+        ]
+      }
+    },
+    "修复：顶层的游离图片": {
+      "repair": {
+        "html": "<p>前文</p><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><p>后文</p>",
+        "repairs": [
+          "游离图片放入 figure"
+        ]
+      },
+      "convert": {
+        "html": "<p>前文</p><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><p>后文</p>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（1 处），已在转换副本中自动修复：游离图片放入 figure。"
+        ]
+      }
+    },
+    "修复：figure 外的 figcaption 中的图片": {
+      "repair": {
+        "html": "<figcaption id=\"c1\">图注</figcaption><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure>",
+        "repairs": [
+          "游离图片放入 figure"
+        ]
+      },
+      "convert": {
+        "html": "<figcaption id=\"c1\">图注</figcaption><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（1 处），已在转换副本中自动修复：游离图片放入 figure。"
+        ]
+      }
+    },
+    "修复：pre 与 span 中的游离图片": {
+      "repair": {
+        "html": "<pre id=\"p1\">代码</pre><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><pre>\n尾部</pre><span>甲</span><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></figure><span>乙</span>",
+        "repairs": [
+          "游离图片放入 figure"
+        ]
+      },
+      "convert": {
+        "html": "<pre id=\"p1\">代码</pre><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><pre>\n尾部</pre><span>甲</span><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></figure><span>乙</span>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（2 处），已在转换副本中自动修复：游离图片放入 figure。"
+        ]
+      }
+    },
+    "修复：svg foreignObject 中的游离图片": {
+      "repair": {
+        "html": "<svg viewBox=\"0 0 10 10\"><foreignObject width=\"10\" height=\"10\"><p>文字</p></foreignObject></svg><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><svg viewBox=\"0 0 10 10\"><foreignobject width=\"10\" height=\"10\"><p>尾部</p></foreignobject></svg>",
+        "repairs": [
+          "游离图片放入 figure"
+        ]
+      },
+      "convert": {
+        "html": "<svg viewBox=\"0 0 10 10\"><foreignObject width=\"10\" height=\"10\"><p>文字</p></foreignObject></svg><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><svg viewBox=\"0 0 10 10\"><foreignobject width=\"10\" height=\"10\"><p>尾部</p></foreignobject></svg>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（1 处），已在转换副本中自动修复：游离图片放入 figure。"
+        ]
+      }
+    },
+    "修复：未结束的提示词与异常标记": {
+      "repair": {
+        "html": "<figure id=\"f1\" data-app-size=\"wide\"><template>提示词&lt;|DSML|&gt;</template><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"><figcaption>图注</figcaption></figure><p>正文</p>",
+        "repairs": [
+          "补齐 1 处提示词结束标签 </template>",
+          "删除 1 处异常结束标记"
+        ]
+      },
+      "convert": {
+        "html": "<figure id=\"f1\" data-app-size=\"wide\"><template>提示词&lt;|DSML|&gt;</template><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"><figcaption>图注</figcaption></figure><p>正文</p>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（5 处），已在转换副本中自动修复：补齐 1 处提示词结束标签 </template>；删除 1 处异常结束标记。"
+        ]
+      }
+    },
+    "修复：两个模板都未结束且图片在段落中": {
+      "repair": {
+        "html": "<figure id=\"f1\" data-app-size=\"wide\"><template>一</template><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><p>文字<template>二</template></p><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></figure>",
+        "repairs": [
+          "补齐 2 处提示词结束标签 </template>",
+          "figure#f1 补充画框比例",
+          "游离图片放入 figure"
+        ]
+      },
+      "convert": {
+        "html": "<figure id=\"f1\" data-app-size=\"wide\"><template>一</template><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><p>文字<template>二</template></p><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></figure>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（9 处），已在转换副本中自动修复：补齐 2 处提示词结束标签 </template>；figure#f1 补充画框比例；游离图片放入 figure。"
+        ]
+      }
+    },
+    "修复：缺少结束标签的段落中的图片": {
+      "repair": {
+        "html": "<div id=\"d1\"><p id=\"p1\">文字<span>未结束</span></p><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure></div>",
+        "repairs": [
+          "游离图片放入 figure"
+        ]
+      },
+      "convert": {
+        "html": "<div id=\"d1\"><p id=\"p1\">文字<span>未结束</span></p><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure></div>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（3 处），已在转换副本中自动修复：游离图片放入 figure。"
+        ]
+      }
+    },
+    "修复：属性重复与大写": {
+      "repair": {
+        "html": "<p id=\"p1\" class=\"a\">文字</p><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"x\" alt=\"y\" data-app-asset-ref=\"x\"></figure><p class=\"a\">尾</p><figure data-app-size=\"wide\"><img src=\"z\"></figure>",
+        "repairs": [
+          "游离图片放入 figure"
+        ]
+      },
+      "convert": {
+        "html": "<p id=\"p1\" class=\"a\">文字</p><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"x\" alt=\"y\" data-app-asset-ref=\"x\"></figure><p class=\"a\">尾</p><figure data-app-size=\"wide\"><img src=\"z\"></figure>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（1 处），已在转换副本中自动修复：游离图片放入 figure。"
+        ]
+      }
+    },
+    "修复：CRLF 与重复修复去重": {
+      "repair": {
+        "html": "<figure id=\"f1\" data-app-size=\"wide\">\n<img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\">\n</figure>\n<figure id=\"f1\" data-app-size=\"wide\">\n<img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\">\n</figure>\n<figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"c\" alt=\"c\" data-app-asset-ref=\"c\"></figure>\n<figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"d\" alt=\"d\" data-app-asset-ref=\"d\"></figure>",
+        "repairs": [
+          "figure#f1 补充画框比例",
+          "游离图片放入 figure"
+        ]
+      },
+      "convert": {
+        "html": "<figure id=\"f1\" data-app-size=\"wide\">\n<img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\">\n</figure>\n<figure id=\"f1\" data-app-size=\"wide\">\n<img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\">\n</figure>\n<figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"c\" alt=\"c\" data-app-asset-ref=\"c\"></figure>\n<figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"d\" alt=\"d\" data-app-asset-ref=\"d\"></figure>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（4 处），已在转换副本中自动修复：figure#f1 补充画框比例；游离图片放入 figure。"
+        ]
+      }
+    },
+    "修复：图片无法写入 Word": {
+      "repair": {
+        "html": "<figure id=\"f1\" data-app-size=\"wide\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><figure id=\"f2\" data-app-size=\"wide\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></figure>",
+        "repairs": []
+      },
+      "convert": {
+        "html": "<figure id=\"f1\" data-app-size=\"wide\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><figure id=\"f2\" data-app-size=\"wide\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></figure>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 有 3 张图片无法写入 Word，已在原位置用文字标出：a（图片内容无法识别或已损坏）；b（图片不属于本项目或已被删除，无法读取）。"
+        ]
+      }
+    },
+    "修复：结构修复与图片无法写入 Word": {
+      "repair": {
+        "html": "<p>文字</p><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure>",
+        "repairs": [
+          "游离图片放入 figure"
+        ]
+      },
+      "convert": {
+        "html": "<p>文字</p><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（1 处），已在转换副本中自动修复：游离图片放入 figure。",
+          "小节 1.2.3 施工 <方案> & 措施 有 1 张图片无法写入 Word，已在原位置用文字标出：a（图片内容无法识别或已损坏）。"
+        ]
+      }
+    },
+    "空字符串": {
+      "repair": {
+        "html": "",
+        "repairs": []
+      },
+      "convert": {
+        "html": "",
+        "logs": []
+      }
+    },
+    "合格的小节": {
+      "repair": {
+        "html": "<!-- app:block -->\n<p>本节说明<strong>施工组织</strong>安排。</p>\n<!-- app:block -->\n<figure data-app-size=\"wide\" data-app-fit=\"contain\"><template>一张施工现场全景照片，画面形式：写实摄影</template><img alt=\"现场\" data-app-kind=\"aiImage\"><figcaption>图 1 现场</figcaption></figure>\n<!-- app:block -->\n<ul><li>第一项</li><li>第二项</li></ul>\n<table><tbody><tr><td>甲</td><td>乙</td></tr></tbody></table>",
+        "repairs": []
+      },
+      "convert": {
+        "html": "<!-- app:block -->\n<p>本节说明<strong>施工组织</strong>安排。</p>\n<!-- app:block -->\n<figure data-app-size=\"wide\" data-app-fit=\"contain\"><template>一张施工现场全景照片，画面形式：写实摄影</template><img alt=\"现场\" data-app-kind=\"aiImage\"><figcaption>图 1 现场</figcaption></figure>\n<!-- app:block -->\n<ul><li>第一项<li>第二项</ul>\n<table><tr><td>甲<td>乙</table>",
+        "logs": []
+      }
+    },
+    "缺少结束标签": {
+      "repair": {
+        "html": "<!-- app:block -->\n<div><p>一<strong>二</strong></p></div><strong>\n<section id=\"s1\"><p>三</p></section></strong>",
+        "repairs": []
+      },
+      "convert": {
+        "html": "<!-- app:block -->\n<div><p>一<strong>二</strong></p></div><strong>\n<section id=\"s1\"><p>三</p></section></strong>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（2 处），已在转换副本中自动修复。"
+        ]
+      }
+    },
+    "多行与 id": {
+      "repair": {
+        "html": "<p>一</p>\n<div id=\"a\">\n<em>斜体\n</em></div><em>\n<span id=\"\">空 id</span></em>",
+        "repairs": []
+      },
+      "convert": {
+        "html": "<p>一</p>\n<div id=\"a\">\n<em>斜体\n</em></div><em>\n<span id=\"\">空 id</span></em>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（2 处），已在转换副本中自动修复。"
+        ]
+      }
+    },
+    "模板结束标签写成异常标记": {
+      "repair": {
+        "html": "<!-- app:block -->\n<figure data-app-size=\"wide\"><template>画面：设备</template><img alt=\"a\"><figcaption>图 1</figcaption></figure><p>后文</p>",
+        "repairs": [
+          "补齐 1 处提示词结束标签 </template>"
+        ]
+      },
+      "convert": {
+        "html": "<!-- app:block -->\n<figure data-app-size=\"wide\"><template>画面：设备</template><img alt=\"a\"><figcaption>图 1</figcaption></figure><p>后文</p>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（5 处），已在转换副本中自动修复：补齐 1 处提示词结束标签 </template>。"
+        ]
+      }
+    },
+    "两个模板都未结束": {
+      "repair": {
+        "html": "<figure data-app-size=\"tall\"><template>甲</template> <img alt=\"1\"></figure><figure data-app-size=\"square\"><template>乙</template><img alt=\"2\"><figcaption>图</figcaption></figure>",
+        "repairs": [
+          "补齐 2 处提示词结束标签 </template>"
+        ]
+      },
+      "convert": {
+        "html": "<figure data-app-size=\"tall\"><template>甲</template> <img alt=\"1\"></figure><figure data-app-size=\"square\"><template>乙</template><img alt=\"2\"><figcaption>图</figcaption></figure>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（9 处），已在转换副本中自动修复：补齐 2 处提示词结束标签 </template>。"
+        ]
+      }
+    },
+    "模板只有文字未结束": {
+      "repair": {
+        "html": "<p>前</p><template>只有提示词</template>",
+        "repairs": []
+      },
+      "convert": {
+        "html": "<p>前</p><template>只有提示词</template>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（1 处），已在转换副本中自动修复。"
+        ]
+      }
+    },
+    "模板第一个子元素是 script": {
+      "repair": {
+        "html": "<template>文字<script>var a=1</script></template><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img alt=\"x\"></figure><p>后</p>",
+        "repairs": [
+          "补齐 1 处提示词结束标签 </template>",
+          "游离图片放入 figure"
+        ]
+      },
+      "convert": {
+        "html": "<template>文字<script>var a=1</script></template><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img alt=\"x\"></figure><p>后</p>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（2 处），已在转换副本中自动修复：补齐 1 处提示词结束标签 </template>；游离图片放入 figure。"
+        ]
+      }
+    },
+    "模板第一个子元素是 style": {
+      "repair": {
+        "html": "<template>文字<style>p{}</style></template><p>段</p>",
+        "repairs": [
+          "补齐 1 处提示词结束标签 </template>"
+        ]
+      },
+      "convert": {
+        "html": "<template>文字<style>p{}</style></template><p>段</p>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（1 处），已在转换副本中自动修复：补齐 1 处提示词结束标签 </template>。"
+        ]
+      }
+    },
+    "嵌套的模板": {
+      "repair": {
+        "html": "<template>外<template>内<p>段</p></template></template>",
+        "repairs": [
+          "删除 1 处异常结束标记"
+        ]
+      },
+      "convert": {
+        "html": "<template>外<template>内<p>段</p></template></template>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（1 处），已在转换副本中自动修复：删除 1 处异常结束标记。"
+        ]
+      }
+    },
+    "正常结束的模板": {
+      "repair": {
+        "html": "<figure data-app-size=\"wide\"><template>提示<b>词</b></template><img alt=\"a\"></figure>",
+        "repairs": []
+      },
+      "convert": {
+        "html": "<figure data-app-size=\"wide\"><template>提示<b>词</b></template><img alt=\"a\"></figure>",
+        "logs": []
+      }
+    },
+    "异常结束标记": {
+      "repair": {
+        "html": "<p>一</p><p>二</p><p>三四</p><!-- 注释 </ 不算 -->",
+        "repairs": [
+          "删除 3 处异常结束标记"
+        ]
+      },
+      "convert": {
+        "html": "<p>一</p><p>二</p><p>三四</p><!-- 注释 </ 不算 -->",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（3 处），已在转换副本中自动修复：删除 3 处异常结束标记。"
+        ]
+      }
+    },
+    "注释未结束": {
+      "repair": {
+        "html": "<p>一</p><!-- 未结束-->",
+        "repairs": []
+      },
+      "convert": {
+        "html": "<p>一</p><!-- 未结束",
+        "logs": []
+      }
+    },
+    "标签未结束": {
+      "repair": {
+        "html": "<p>一</p>",
+        "repairs": []
+      },
+      "convert": {
+        "html": "<p>一</p><p class=\"a",
+        "logs": []
+      }
+    },
+    "标签名未写完": {
+      "repair": {
+        "html": "<p>一</p>&lt;",
+        "repairs": []
+      },
+      "convert": {
+        "html": "<p>一</p><",
+        "logs": []
+      }
+    },
+    "script 未结束": {
+      "repair": {
+        "html": "<p>一</p><script>var a</script>",
+        "repairs": []
+      },
+      "convert": {
+        "html": "<p>一</p><script>var a</script>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（1 处），已在转换副本中自动修复。"
+        ]
+      }
+    },
+    "textarea 未结束": {
+      "repair": {
+        "html": "<textarea>文字</textarea>",
+        "repairs": []
+      },
+      "convert": {
+        "html": "<textarea>文字</textarea>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（1 处），已在转换副本中自动修复。"
+        ]
+      }
+    },
+    "结束标签未写完": {
+      "repair": {
+        "html": "<p>一</p>",
+        "repairs": []
+      },
+      "convert": {
+        "html": "<p>一</p",
+        "logs": []
+      }
+    },
+    "figure 没有 img": {
+      "repair": {
+        "html": "",
+        "repairs": [
+          "移除缺少图片的 figure"
+        ]
+      },
+      "convert": {
+        "html": "",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（1 处），已在转换副本中自动修复：移除缺少图片的 figure。"
+        ]
+      }
+    },
+    "figure 两个 img": {
+      "repair": {
+        "html": "<figure data-app-size=\"wide\"><img alt=\"1\"></figure><figure data-app-size=\"wide\"><img alt=\"2\"></figure>",
+        "repairs": [
+          "figure 内的其他内容移到图片之后"
+        ]
+      },
+      "convert": {
+        "html": "<figure data-app-size=\"wide\"><img alt=\"1\"></figure><figure data-app-size=\"wide\"><img alt=\"2\"></figure>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（1 处），已在转换副本中自动修复：figure 内的其他内容移到图片之后。"
+        ]
+      }
+    },
+    "img 被包裹": {
+      "repair": {
+        "html": "<figure data-app-size=\"wide\"><img alt=\"1\"></figure><p></p><figure data-app-size=\"wide\"><img alt=\"2\"></figure><a href=\"x\"></a>",
+        "repairs": [
+          "figure 的图片移为直接子元素",
+          "figure 内的其他内容移到图片之后"
+        ]
+      },
+      "convert": {
+        "html": "<figure data-app-size=\"wide\"><img alt=\"1\"></figure><p></p><figure data-app-size=\"wide\"><img alt=\"2\"></figure><a href=\"x\"></a>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（2 处），已在转换副本中自动修复：figure 的图片移为直接子元素；figure 内的其他内容移到图片之后。"
+        ]
+      }
+    },
+    "嵌套 figure": {
+      "repair": {
+        "html": "<figure data-app-size=\"wide\"><img alt=\"1\"></figure><figure data-app-size=\"wide\"><img alt=\"2\"></figure>",
+        "repairs": [
+          "figure 内的其他内容移到图片之后"
+        ]
+      },
+      "convert": {
+        "html": "<figure data-app-size=\"wide\"><img alt=\"1\"></figure><figure data-app-size=\"wide\"><img alt=\"2\"></figure>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（1 处），已在转换副本中自动修复：figure 内的其他内容移到图片之后。"
+        ]
+      }
+    },
+    "data-app-size 不合法": {
+      "repair": {
+        "html": "<figure data-app-size=\"wide\"><img alt=\"1\"></figure><figure data-app-size=\"wide\"><img alt=\"2\"></figure><figure data-app-size=\" wide \"><img alt=\"3\"></figure><figure data-app-size=\"wide\"><img alt=\"4\"></figure>",
+        "repairs": [
+          "figure 补充画框比例"
+        ]
+      },
+      "convert": {
+        "html": "<figure data-app-size=\"wide\"><img alt=\"1\"></figure><figure data-app-size=\"wide\"><img alt=\"2\"></figure><figure data-app-size=\" wide \"><img alt=\"3\"></figure><figure data-app-size=\"wide\"><img alt=\"4\"></figure>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（3 处），已在转换副本中自动修复：figure 补充画框比例。"
+        ]
+      }
+    },
+    "游离 img": {
+      "repair": {
+        "html": "<p>文字</p><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img alt=\"1\"></figure><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img id=\"x\" alt=\"2\"></figure>",
+        "repairs": [
+          "游离图片放入 figure"
+        ]
+      },
+      "convert": {
+        "html": "<p>文字</p><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img alt=\"1\"></figure><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img id=\"x\" alt=\"2\"></figure>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（2 处），已在转换副本中自动修复：游离图片放入 figure。"
+        ]
+      }
+    },
+    "模板中的 img": {
+      "repair": {
+        "html": "<figure data-app-size=\"wide\"><template><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img alt=\"t\"></figure></template><img alt=\"1\"></figure>",
+        "repairs": [
+          "游离图片放入 figure"
+        ]
+      },
+      "convert": {
+        "html": "<figure data-app-size=\"wide\"><template><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img alt=\"t\"></figure></template><img alt=\"1\"></figure>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（1 处），已在转换副本中自动修复：游离图片放入 figure。"
+        ]
+      }
+    },
+    "段落中的 figure": {
+      "repair": {
+        "html": "<p>前</p><figure data-app-size=\"wide\"><img alt=\"1\"></figure>后<p></p>",
+        "repairs": []
+      },
+      "convert": {
+        "html": "<p>前<figure data-app-size=\"wide\"><img alt=\"1\"></figure>后</p>",
+        "logs": []
+      }
+    },
+    "格式元素重建": {
+      "repair": {
+        "html": "<b></b><p><b>一</b>二</p><i>三</i><div><i>四</i>五</div>",
+        "repairs": []
+      },
+      "convert": {
+        "html": "<b><p>一</b>二</p><i>三<div>四</i>五</div>",
+        "logs": []
+      }
+    },
+    "svg 自闭合": {
+      "repair": {
+        "html": "<p>图</p><svg viewBox=\"0 0 1 1\"><circle r=\"1\"></circle><path d=\"M0\"></path></svg>",
+        "repairs": []
+      },
+      "convert": {
+        "html": "<p>图</p><svg viewBox=\"0 0 1 1\"><circle r=\"1\"></circle><path d=\"M0\"></path></svg>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（1 处），已在转换副本中自动修复。"
+        ]
+      }
+    },
+    "表格中的模板": {
+      "repair": {
+        "html": "<table><tbody><tr><td><template>表内</template><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img alt=\"1\"></figure></td></tr></tbody></table>",
+        "repairs": [
+          "补齐 1 处提示词结束标签 </template>",
+          "游离图片放入 figure"
+        ]
+      },
+      "convert": {
+        "html": "<table><tbody><tr><td><template>表内</template><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img alt=\"1\"></figure></td></tr></tbody></table>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（3 处），已在转换副本中自动修复：补齐 1 处提示词结束标签 </template>；游离图片放入 figure。"
+        ]
+      }
+    },
+    "可省略结束标签": {
+      "repair": {
+        "html": "<ol><li>一</li><li>二</li></ol><dl><dt>甲</dt><dd>乙</dd></dl><select><option>a</option><option>b</option></select><table><caption>表</caption><colgroup><col></colgroup><thead><tr><th>头</th></tr></thead><tbody><tr><td>体</td></tr></tbody><tfoot><tr><td>脚</td></tr></tfoot></table><ruby>字<rt>zi</rt><rp>)</rp></ruby>",
+        "repairs": []
+      },
+      "convert": {
+        "html": "<ol><li>一<li>二</ol><dl><dt>甲<dd>乙</dl><select><option>a<option>b</select><table><caption>表<colgroup><col><thead><tr><th>头<tbody><tr><td>体<tfoot><tr><td>脚</table><ruby>字<rt>zi<rp>)</ruby>",
+        "logs": []
+      }
+    },
+    "重复问题去重": {
+      "repair": {
+        "html": "<b><b><p>一</p></b></b>",
+        "repairs": []
+      },
+      "convert": {
+        "html": "<b><b><p>一</p></b></b>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（2 处），已在转换副本中自动修复。"
+        ]
+      }
+    },
+    "大写标签与属性": {
+      "repair": {
+        "html": "<figure data-app-size=\"wide\"><img alt=\"1\"></figure><div>未结束</div>",
+        "repairs": []
+      },
+      "convert": {
+        "html": "<figure data-app-size=\"wide\"><img alt=\"1\"></figure><div>未结束</div>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（1 处），已在转换副本中自动修复。"
+        ]
+      }
+    },
+    "figure 中的游离图片与模板": {
+      "repair": {
+        "html": "<figure data-app-size=\"panorama\"><template>提示</template><img alt=\"1\"></figure><figure data-app-size=\"panorama\"><img alt=\"2\"></figure><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img alt=\"3\"></figure>",
+        "repairs": [
+          "figure 内的其他内容移到图片之后",
+          "游离图片放入 figure"
+        ]
+      },
+      "convert": {
+        "html": "<figure data-app-size=\"panorama\"><template>提示</template><img alt=\"1\"></figure><figure data-app-size=\"panorama\"><img alt=\"2\"></figure><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img alt=\"3\"></figure>",
+        "logs": [
+          "小节 1.2.3 施工 <方案> & 措施 正文结构不完整（1 处），已在转换副本中自动修复：figure 内的其他内容移到图片之后；游离图片放入 figure。"
+        ]
+      }
+    },
+    "noscript 中的标签": {
+      "repair": {
+        "html": "<noscript><div>未结束<img alt=\"1\"></noscript><p>后</p>",
+        "repairs": []
+      },
+      "convert": {
+        "html": "<noscript><div>未结束<img alt=\"1\"></noscript><p>后</p>",
+        "logs": []
+      }
+    },
+    "正文模板.html": {
+      "repair": {
+        "html": "<!-- app:block -->\n<h1 id=\"tpl_h_001\">项目实施总体方案</h1>\n\n<!-- app:block -->\n<p id=\"tpl_p_001\">我方充分理解本项目建设目标和招标要求，将坚持<strong>统筹规划、分步实施、质量受控、服务持续</strong>的原则，建立覆盖准备、实施、检查、验收和运维支持的全过程管理体系。</p>\n\n<!-- app:block -->\n<h2 id=\"tpl_h_002\">实施组织与工作路径</h2>\n\n<!-- app:block -->\n<p id=\"tpl_p_002\">项目启动后，我方首先完成现场条件核查、需求确认和接口梳理，并据此细化工作计划。进入实施阶段后，严格执行技术交底、过程检查和问题闭环制度；在交付阶段完成联调测试、用户培训、成果验收及资料移交。</p>\n\n<!-- app:block -->\n<ol id=\"tpl_ol_001\"><li>准备阶段：明确项目范围、实施条件、接口关系和责任分工。</li><li>实施阶段：按计划组织资源进场、现场作业、过程检查和阶段复核。</li><li>交付阶段：完成联调测试、问题整改、验收培训和资料移交。</li></ol>\n\n<!-- app:block -->\n<h3 id=\"tpl_h_003\">阶段成果要求</h3>\n\n<!-- app:block -->\n<p id=\"tpl_p_003\">每项阶段成果均明确责任人、完成时限和检查要求。项目资料与现场工作同步形成，确保过程记录真实完整、成果状态清晰可追溯。</p>\n\n<!-- app:block -->\n<ul id=\"tpl_ul_001\"><li>建立项目启动、过程检查和验收交付的闭环机制。</li><li>按周同步风险、进度和资源需求，确保实施节奏可控。</li><li>保留关键过程记录，便于后续审查和复盘。</li></ul>\n\n<!-- app:block -->\n<h4 id=\"tpl_h_004\">资料同步要求</h4>\n\n<!-- app:block -->\n<p id=\"tpl_p_004\">整理招标文件、现状资料和接口清单，随现场工作同步形成过程记录，支撑后续方案细化与成果复核。</p>\n\n<!-- app:block -->\n<h5 id=\"tpl_h_005\">记录归档要求</h5>\n\n<!-- app:block -->\n<p id=\"tpl_p_005\">按项目阶段整理归档目录、会议纪要、问题闭环记录和验收支撑材料，保证版本统一、状态可查。</p>\n\n<!-- app:block -->\n<h6 id=\"tpl_h_006\">过程复核要点</h6>\n\n<!-- app:block -->\n<p id=\"tpl_p_006\">对关键节点的确认材料、实施记录和交付清单进行复核，确保过程资料完整一致、责任可追溯。</p>\n\n<!-- app:block -->\n<table id=\"tpl_tbl_001\" data-app-preset=\"headerRowAndColumn\">\n  <caption>项目岗位责任与协同界面</caption>\n  <thead>\n    <tr><th scope=\"col\">责任岗位</th><th scope=\"col\">核心职责</th><th scope=\"col\">协同界面</th><th scope=\"col\">过程记录</th></tr>\n  </thead>\n  <tbody>\n    <tr><th scope=\"row\">项目经理</th><td>统筹目标、资源和重大事项决策</td><td>采购人、监理及各专业负责人</td><td>会议纪要、决策清单</td></tr>\n    <tr><th scope=\"row\">技术负责人</th><td>深化设计、技术复核和接口协调</td><td>设计、设备供应与现场实施</td><td>图纸会审、技术交底</td></tr>\n    <tr><th scope=\"row\">施工负责人</th><td>作业面组织、工序穿插和资源调配</td><td>专业班组、物资设备与安全管理</td><td>施工日志、工序交接</td></tr>\n  </tbody>\n</table>\n\n<!-- app:block -->\n<h1 id=\"tpl_h_007\">质量保障与图表展示</h1>\n\n<!-- app:block -->\n<p id=\"tpl_p_007\">质量管理贯穿项目实施全过程。我方以质量策划为先导，以样板确认和工序检查为抓手，以成果复核和问题闭环为保障，执行编制、复核、批准三级审查制度；对关键工序设置质量控制点，未经检查确认不得转入下一阶段。</p>\n\n<!-- app:block -->\n<figure id=\"tpl_fig_001\" data-app-generation=\"htmlImage\" data-app-size=\"wide\">\n  <template data-app-role=\"prompt\">生成 3:2 横向项目全过程质量管控架构图，展示质量策划、样板确认、工序检查、成果复核、问题整改和闭环验证之间的关系；采用专业工程蓝图风格，使用简洁的中文标签标识关键节点，并通过图形、层级和箭头表达关系，不添加与图意无关的文字，关键内容置于画面安全区域，无水印。</template>\n  <img src=\"assets/standard-quality-control.webp\" data-app-asset-ref=\"assets/standard-quality-control.webp\" alt=\"项目全过程质量管控架构图\">\n  <figcaption>项目全过程质量管控架构</figcaption>\n</figure>\n\n<!-- app:block -->\n<p id=\"tpl_p_009\">上述管控架构在项目中逐层落地：质量策划阶段明确各分项的验收标准与检验批划分，实施阶段以样板先行、工序报验和旁站见证控制过程质量，成果阶段由项目部与技术负责人分级复核。检查中发现的问题统一登记、限期整改并复核销项，形成可追溯的闭环记录。</p>\n\n<!-- app:block -->\n<h2 id=\"tpl_h_008\">图文混排与图组展示</h2>\n\n<!-- app:block -->\n<p id=\"tpl_p_013\">为将全过程质量要求落实到现场组织与资源配置中，我方建立项目实施总控模型，统筹施工区域、作业分区、物流通道及关键管理节点，直观呈现各专业之间的空间关系和协同界面。模型以总体进度计划为主线，关联人员设备、材料供应与工序验收要求，为现场部署和动态调度提供依据。实施过程中，结合现场进展定期更新模型，重点核查作业面移交、交叉施工和运输组织等制约因素，及时协调资源冲突与进度偏差，确保现场布置与实施节奏一致。下图展示总控场景及配套管理要点。</p>\n\n<!-- app:block -->\n<table id=\"tpl_tbl_002\" data-app-preset=\"imageText\">\n  <caption>项目实施总控模型</caption>\n  <tbody>\n    <tr>\n      <td><figure id=\"tpl_fig_002\" data-app-generation=\"aiImage\" data-app-size=\"tall\"><template data-app-role=\"prompt\">生成 3:4 竖向大型工程项目实施总控数字孪生场景图，以轴测视角展示施工区域、临建设施、物流通道、作业分区和管理节点；主体集中在画面中央安全区域，蓝灰工程视觉，无文字、标志和水印。</template><img src=\"assets/visual-master-plan-scene.webp\" data-app-asset-ref=\"assets/visual-master-plan-scene.webp\" alt=\"项目实施总控数字孪生场景图\"><figcaption>项目实施总控场景</figcaption></figure></td>\n      <td><p><strong>计划、资源、质量一体化控制</strong></p><p>以批准的合同目标和实施基线为依据，将进度安排、专业穿插、人员设备投入、材料供应及质量检查纳入统一管理。项目团队通过计划分级、动态跟踪和定期协调，及时识别影响关键节点的制约条件。</p><ol><li>按 WBS 分解工作包、责任岗位、接口条件和阶段成果。</li><li>以合同节点和关键里程碑为牵引，逐级落实月度和周作业计划。</li><li>结合作业强度配置人员、机械及材料，避免资源闲置或投入不足。</li></ol></td>\n    </tr>\n  </tbody>\n</table>\n\n<!-- app:block -->\n<h3 id=\"tpl_h_009\">总控模型的分解与支撑</h3>\n\n<!-- app:block -->\n<p id=\"tpl_p_010\">总控模型解决的是全局布置问题，落到执行层还需要进一步分解。我方以工作分解结构为骨架，将合同范围拆解为可独立交付、可单独计量、可明确责任的工作包，并为每个工作包配置进度窗口、资源需求、前置条件和验收标准，使总控计划与周作业计划之间保持可追踪的对应关系。</p>\n\n<!-- app:block -->\n<p id=\"tpl_p_011\">在此基础上，质量控制闭环、工作分解结构和分层技术架构共同构成实施阶段的支撑体系：质量闭环解决成果是否合格的判定，工作分解明确由谁在什么时间完成，技术架构确定依托何种系统和接口实现。三者在项目例会上统一复盘，任何一项出现偏差都会同步触发另外两项的复核。</p>\n\n<!-- app:block -->\n<table id=\"tpl_tbl_003\" data-app-preset=\"threeImages\">\n  <caption>质量、工作分解与技术架构</caption>\n  <tbody>\n    <tr>\n      <td><figure id=\"tpl_fig_003\" data-app-generation=\"htmlImage\" data-app-size=\"square\"><template data-app-role=\"prompt\">生成 1:1 方形全过程质量控制闭环信息图，展示输入审查、样板确认、工序检查、问题整改、复核销项和持续改进的循环关系；采用专业蓝白信息图风格，使用简洁的中文标签标识关键节点，并通过图标、节点和箭头表达关系，不添加与图意无关的文字，无水印。</template><img src=\"assets/visual-quality-closed-loop.webp\" data-app-asset-ref=\"assets/visual-quality-closed-loop.webp\" alt=\"全过程质量控制闭环信息图\"><figcaption>全过程质量控制闭环</figcaption></figure></td>\n      <td><figure id=\"tpl_fig_004\" data-app-generation=\"mermaid\" data-app-size=\"square\"><template data-app-role=\"prompt\">生成 1:1 方形项目工作分解结构思维导图，以项目目标为中心，向外展开项目管理、深化设计、采购供应、现场实施、调试验收和资料移交六个一级分支；使用简洁的中文标签标识关键节点，并通过层级色块、图标和连线表达关系，不添加与图意无关的文字，无水印。</template><img src=\"assets/visual-wbs-mindmap.webp\" data-app-asset-ref=\"assets/visual-wbs-mindmap.webp\" alt=\"项目工作分解结构思维导图\"><figcaption>WBS 工作分解结构</figcaption></figure></td>\n      <td><figure id=\"tpl_fig_005\" data-app-generation=\"htmlImage\" data-app-size=\"square\"><template data-app-role=\"prompt\">生成 1:1 方形项目技术架构图，分层展示基础设施层、设备接入层、数据传输层、平台服务层和业务应用层，体现上下行数据流和安全边界；采用专业蓝图风格，使用简洁的中文标签标识关键节点，并通过模块、图标和连线表达关系，不添加与图意无关的文字，无水印。</template><img src=\"assets/visual-technical-architecture.webp\" data-app-asset-ref=\"assets/visual-technical-architecture.webp\" alt=\"项目分层技术架构图\"><figcaption>分层技术架构</figcaption></figure></td>\n    </tr>\n  </tbody>\n</table>\n\n<!-- app:block -->\n<p id=\"tpl_p_012\">上述三项支撑体系在实施过程中同步运行，其运行状态由项目部按周汇总，形成偏差清单并纳入风险台账。对可能影响关键节点的事项，按影响程度分级响应，明确处置措施、责任岗位和关闭标准，确保问题在本阶段内闭合。</p>\n\n<!-- app:block -->\n<table id=\"tpl_tbl_004\" data-app-preset=\"plain\">\n  <caption>重点风险分级响应要点</caption>\n  <tbody>\n    <tr><th scope=\"row\">计划偏差</th><td>核对关键路径和剩余工作量，优先通过作业面释放、资源增补和工序穿插追回节点。</td></tr>\n    <tr><th scope=\"row\">质量缺陷</th><td>立即标识隔离并分析原因，明确整改责任、完成时限和复核标准，未经销项不得转序。</td></tr>\n    <tr><th scope=\"row\">供应异常</th><td>联动设计、采购和施工专业评估影响，启动催交、替代或调整施工顺序的处置方案。</td></tr>\n  </tbody>\n</table>\n\n<!-- app:block -->\n<p id=\"tpl_p_008\">我方将以明确的组织体系、可执行的进度计划和严格的质量控制措施保障项目顺利实施，并接受采购人对全过程工作的监督与考核。</p>\n",
+        "repairs": []
+      },
+      "convert": {
+        "html": "<!-- app:block -->\n<h1 id=\"tpl_h_001\">项目实施总体方案</h1>\n\n<!-- app:block -->\n<p id=\"tpl_p_001\">我方充分理解本项目建设目标和招标要求，将坚持<strong>统筹规划、分步实施、质量受控、服务持续</strong>的原则，建立覆盖准备、实施、检查、验收和运维支持的全过程管理体系。</p>\n\n<!-- app:block -->\n<h2 id=\"tpl_h_002\">实施组织与工作路径</h2>\n\n<!-- app:block -->\n<p id=\"tpl_p_002\">项目启动后，我方首先完成现场条件核查、需求确认和接口梳理，并据此细化工作计划。进入实施阶段后，严格执行技术交底、过程检查和问题闭环制度；在交付阶段完成联调测试、用户培训、成果验收及资料移交。</p>\n\n<!-- app:block -->\n<ol id=\"tpl_ol_001\"><li>准备阶段：明确项目范围、实施条件、接口关系和责任分工。</li><li>实施阶段：按计划组织资源进场、现场作业、过程检查和阶段复核。</li><li>交付阶段：完成联调测试、问题整改、验收培训和资料移交。</li></ol>\n\n<!-- app:block -->\n<h3 id=\"tpl_h_003\">阶段成果要求</h3>\n\n<!-- app:block -->\n<p id=\"tpl_p_003\">每项阶段成果均明确责任人、完成时限和检查要求。项目资料与现场工作同步形成，确保过程记录真实完整、成果状态清晰可追溯。</p>\n\n<!-- app:block -->\n<ul id=\"tpl_ul_001\"><li>建立项目启动、过程检查和验收交付的闭环机制。</li><li>按周同步风险、进度和资源需求，确保实施节奏可控。</li><li>保留关键过程记录，便于后续审查和复盘。</li></ul>\n\n<!-- app:block -->\n<h4 id=\"tpl_h_004\">资料同步要求</h4>\n\n<!-- app:block -->\n<p id=\"tpl_p_004\">整理招标文件、现状资料和接口清单，随现场工作同步形成过程记录，支撑后续方案细化与成果复核。</p>\n\n<!-- app:block -->\n<h5 id=\"tpl_h_005\">记录归档要求</h5>\n\n<!-- app:block -->\n<p id=\"tpl_p_005\">按项目阶段整理归档目录、会议纪要、问题闭环记录和验收支撑材料，保证版本统一、状态可查。</p>\n\n<!-- app:block -->\n<h6 id=\"tpl_h_006\">过程复核要点</h6>\n\n<!-- app:block -->\n<p id=\"tpl_p_006\">对关键节点的确认材料、实施记录和交付清单进行复核，确保过程资料完整一致、责任可追溯。</p>\n\n<!-- app:block -->\n<table id=\"tpl_tbl_001\" data-app-preset=\"headerRowAndColumn\">\n  <caption>项目岗位责任与协同界面</caption>\n  <thead>\n    <tr><th scope=\"col\">责任岗位</th><th scope=\"col\">核心职责</th><th scope=\"col\">协同界面</th><th scope=\"col\">过程记录</th></tr>\n  </thead>\n  <tbody>\n    <tr><th scope=\"row\">项目经理</th><td>统筹目标、资源和重大事项决策</td><td>采购人、监理及各专业负责人</td><td>会议纪要、决策清单</td></tr>\n    <tr><th scope=\"row\">技术负责人</th><td>深化设计、技术复核和接口协调</td><td>设计、设备供应与现场实施</td><td>图纸会审、技术交底</td></tr>\n    <tr><th scope=\"row\">施工负责人</th><td>作业面组织、工序穿插和资源调配</td><td>专业班组、物资设备与安全管理</td><td>施工日志、工序交接</td></tr>\n  </tbody>\n</table>\n\n<!-- app:block -->\n<h1 id=\"tpl_h_007\">质量保障与图表展示</h1>\n\n<!-- app:block -->\n<p id=\"tpl_p_007\">质量管理贯穿项目实施全过程。我方以质量策划为先导，以样板确认和工序检查为抓手，以成果复核和问题闭环为保障，执行编制、复核、批准三级审查制度；对关键工序设置质量控制点，未经检查确认不得转入下一阶段。</p>\n\n<!-- app:block -->\n<figure id=\"tpl_fig_001\" data-app-generation=\"htmlImage\" data-app-size=\"wide\">\n  <template data-app-role=\"prompt\">生成 3:2 横向项目全过程质量管控架构图，展示质量策划、样板确认、工序检查、成果复核、问题整改和闭环验证之间的关系；采用专业工程蓝图风格，使用简洁的中文标签标识关键节点，并通过图形、层级和箭头表达关系，不添加与图意无关的文字，关键内容置于画面安全区域，无水印。</template>\n  <img src=\"assets/standard-quality-control.webp\" data-app-asset-ref=\"assets/standard-quality-control.webp\" alt=\"项目全过程质量管控架构图\">\n  <figcaption>项目全过程质量管控架构</figcaption>\n</figure>\n\n<!-- app:block -->\n<p id=\"tpl_p_009\">上述管控架构在项目中逐层落地：质量策划阶段明确各分项的验收标准与检验批划分，实施阶段以样板先行、工序报验和旁站见证控制过程质量，成果阶段由项目部与技术负责人分级复核。检查中发现的问题统一登记、限期整改并复核销项，形成可追溯的闭环记录。</p>\n\n<!-- app:block -->\n<h2 id=\"tpl_h_008\">图文混排与图组展示</h2>\n\n<!-- app:block -->\n<p id=\"tpl_p_013\">为将全过程质量要求落实到现场组织与资源配置中，我方建立项目实施总控模型，统筹施工区域、作业分区、物流通道及关键管理节点，直观呈现各专业之间的空间关系和协同界面。模型以总体进度计划为主线，关联人员设备、材料供应与工序验收要求，为现场部署和动态调度提供依据。实施过程中，结合现场进展定期更新模型，重点核查作业面移交、交叉施工和运输组织等制约因素，及时协调资源冲突与进度偏差，确保现场布置与实施节奏一致。下图展示总控场景及配套管理要点。</p>\n\n<!-- app:block -->\n<table id=\"tpl_tbl_002\" data-app-preset=\"imageText\">\n  <caption>项目实施总控模型</caption>\n  <tbody>\n    <tr>\n      <td><figure id=\"tpl_fig_002\" data-app-generation=\"aiImage\" data-app-size=\"tall\"><template data-app-role=\"prompt\">生成 3:4 竖向大型工程项目实施总控数字孪生场景图，以轴测视角展示施工区域、临建设施、物流通道、作业分区和管理节点；主体集中在画面中央安全区域，蓝灰工程视觉，无文字、标志和水印。</template><img src=\"assets/visual-master-plan-scene.webp\" data-app-asset-ref=\"assets/visual-master-plan-scene.webp\" alt=\"项目实施总控数字孪生场景图\"><figcaption>项目实施总控场景</figcaption></figure></td>\n      <td><p><strong>计划、资源、质量一体化控制</strong></p><p>以批准的合同目标和实施基线为依据，将进度安排、专业穿插、人员设备投入、材料供应及质量检查纳入统一管理。项目团队通过计划分级、动态跟踪和定期协调，及时识别影响关键节点的制约条件。</p><ol><li>按 WBS 分解工作包、责任岗位、接口条件和阶段成果。</li><li>以合同节点和关键里程碑为牵引，逐级落实月度和周作业计划。</li><li>结合作业强度配置人员、机械及材料，避免资源闲置或投入不足。</li></ol></td>\n    </tr>\n  </tbody>\n</table>\n\n<!-- app:block -->\n<h3 id=\"tpl_h_009\">总控模型的分解与支撑</h3>\n\n<!-- app:block -->\n<p id=\"tpl_p_010\">总控模型解决的是全局布置问题，落到执行层还需要进一步分解。我方以工作分解结构为骨架，将合同范围拆解为可独立交付、可单独计量、可明确责任的工作包，并为每个工作包配置进度窗口、资源需求、前置条件和验收标准，使总控计划与周作业计划之间保持可追踪的对应关系。</p>\n\n<!-- app:block -->\n<p id=\"tpl_p_011\">在此基础上，质量控制闭环、工作分解结构和分层技术架构共同构成实施阶段的支撑体系：质量闭环解决成果是否合格的判定，工作分解明确由谁在什么时间完成，技术架构确定依托何种系统和接口实现。三者在项目例会上统一复盘，任何一项出现偏差都会同步触发另外两项的复核。</p>\n\n<!-- app:block -->\n<table id=\"tpl_tbl_003\" data-app-preset=\"threeImages\">\n  <caption>质量、工作分解与技术架构</caption>\n  <tbody>\n    <tr>\n      <td><figure id=\"tpl_fig_003\" data-app-generation=\"htmlImage\" data-app-size=\"square\"><template data-app-role=\"prompt\">生成 1:1 方形全过程质量控制闭环信息图，展示输入审查、样板确认、工序检查、问题整改、复核销项和持续改进的循环关系；采用专业蓝白信息图风格，使用简洁的中文标签标识关键节点，并通过图标、节点和箭头表达关系，不添加与图意无关的文字，无水印。</template><img src=\"assets/visual-quality-closed-loop.webp\" data-app-asset-ref=\"assets/visual-quality-closed-loop.webp\" alt=\"全过程质量控制闭环信息图\"><figcaption>全过程质量控制闭环</figcaption></figure></td>\n      <td><figure id=\"tpl_fig_004\" data-app-generation=\"mermaid\" data-app-size=\"square\"><template data-app-role=\"prompt\">生成 1:1 方形项目工作分解结构思维导图，以项目目标为中心，向外展开项目管理、深化设计、采购供应、现场实施、调试验收和资料移交六个一级分支；使用简洁的中文标签标识关键节点，并通过层级色块、图标和连线表达关系，不添加与图意无关的文字，无水印。</template><img src=\"assets/visual-wbs-mindmap.webp\" data-app-asset-ref=\"assets/visual-wbs-mindmap.webp\" alt=\"项目工作分解结构思维导图\"><figcaption>WBS 工作分解结构</figcaption></figure></td>\n      <td><figure id=\"tpl_fig_005\" data-app-generation=\"htmlImage\" data-app-size=\"square\"><template data-app-role=\"prompt\">生成 1:1 方形项目技术架构图，分层展示基础设施层、设备接入层、数据传输层、平台服务层和业务应用层，体现上下行数据流和安全边界；采用专业蓝图风格，使用简洁的中文标签标识关键节点，并通过模块、图标和连线表达关系，不添加与图意无关的文字，无水印。</template><img src=\"assets/visual-technical-architecture.webp\" data-app-asset-ref=\"assets/visual-technical-architecture.webp\" alt=\"项目分层技术架构图\"><figcaption>分层技术架构</figcaption></figure></td>\n    </tr>\n  </tbody>\n</table>\n\n<!-- app:block -->\n<p id=\"tpl_p_012\">上述三项支撑体系在实施过程中同步运行，其运行状态由项目部按周汇总，形成偏差清单并纳入风险台账。对可能影响关键节点的事项，按影响程度分级响应，明确处置措施、责任岗位和关闭标准，确保问题在本阶段内闭合。</p>\n\n<!-- app:block -->\n<table id=\"tpl_tbl_004\" data-app-preset=\"plain\">\n  <caption>重点风险分级响应要点</caption>\n  <tbody>\n    <tr><th scope=\"row\">计划偏差</th><td>核对关键路径和剩余工作量，优先通过作业面释放、资源增补和工序穿插追回节点。</td></tr>\n    <tr><th scope=\"row\">质量缺陷</th><td>立即标识隔离并分析原因，明确整改责任、完成时限和复核标准，未经销项不得转序。</td></tr>\n    <tr><th scope=\"row\">供应异常</th><td>联动设计、采购和施工专业评估影响，启动催交、替代或调整施工顺序的处置方案。</td></tr>\n  </tbody>\n</table>\n\n<!-- app:block -->\n<p id=\"tpl_p_008\">我方将以明确的组织体系、可执行的进度计划和严格的质量控制措施保障项目顺利实施，并接受采购人对全过程工作的监督与考核。</p>\n",
+        "logs": []
+      }
+    }
+  }
+}
