@@ -4,7 +4,7 @@
 // 工作区的文件、阶段的请求与检查点，按脚本给出 正文编排结果.json），桌面版的 agentService.runTask 用同一份文件调用它自己的
 // validateOutput / continueTask，在进入正文写作阶段（取模板）时停下。比较开始时的检查、日志、放入的材料、提示词、预置 Schema、工具、
 // 结果文件、提交校验的问题清单、保存的编排与运行进度（字数分配、表格与配图选择、复用、目录变更后的新增小节、全文重新生成）。另覆盖：
-// 续跑、输入已变化、编排已保存后的续跑、会话的续用与丢弃、后续阶段的固定错误、失败后重试（8.10b2，与桌面版 retryFailedSections 的
+// 续跑、输入已变化、编排已保存后的续跑、会话的续用与丢弃、进入小节 Word 转换（CONVERSION_REACHED；转换本身见文末“小节 Word 转换”一组）、失败后重试（8.10b2，与桌面版 retryFailedSections 的
 // continuingPlanning 对照；8.10c3c2 写作阶段失败后的重试，与 continuingBody 对照）。编排之后进入正文写作阶段（8.10c3c1）：本文件的编排用例让假 AgentRun 在写作阶段停下（WRITING_REACHED），
 // 写作阶段本身见文末“正文写作阶段”一组。数据库与接口见 tests/db/technicalPlanContentGeneration.test.ts。
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -40,6 +40,21 @@ const fake = vi.hoisted(() => ({
   /** 一致性审计的台账核对（8.10f4）：各次请求的步骤键与回复（默认各节没有问题与事实）。 */
   consistencyCalls: [] as string[],
   consistencyReply: null as null | ((request: { stepKey: string; messages: { content: string }[] }) => string),
+  /**
+   * 小节 Word 转换（8.10g3）：'stop' 时进入转换即以 CONVERSION_REACHED 停下（之前各阶段的用例），'real' 时执行真实的转换阶段（沙箱中的
+   * 转换换成 fake.render）。calls 记下进入转换时的输入。
+   */
+  conversion: 'stop' as 'stop' | 'real',
+  conversionCalls: [] as { targetIds: readonly string[]; conversion: unknown }[],
+  /** 假 AgentRun 最近一次检查点的任务状态（findJob 读出的任务记录中的 checkpoint 用它）。 */
+  lastTask: null as Record<string, unknown> | null,
+  sectionBodies: {} as Record<string, { html: string; imageArtifactIds: string[] }>,
+  exportFormat: { page: {} } as unknown,
+  images: [] as { id: string; mime: string; size: number; storageKey: string }[],
+  conversionSaved: [] as { successIds: string[]; runtime: any; signature: string }[],
+  conversionSignature: null as string | null,
+  rendered: [] as { html: string; exportFormat: unknown; assets: unknown }[],
+  render: null as null | ((input: { html: string }) => Promise<{ imageWarnings: string[] }>),
 }));
 
 vi.mock('../../src/technicalPlan/store.ts', async (importOriginal) => {
@@ -72,8 +87,53 @@ vi.mock('../../src/technicalPlan/store.ts', async (importOriginal) => {
       return { supersededImages: fake.supersededImages };
     },
     listSavedSectionImages: async () => structuredClone(fake.savedImages),
+    getSectionBody: async (_db: unknown, _context: unknown, _projectId: string, nodeId: string) => {
+      const body = fake.sectionBodies[nodeId];
+      if (body === undefined) return null;
+      return { nodeId, html: body.html, imageArtifactIds: [...body.imageArtifactIds], updatedAt: new Date() };
+    },
+    readContentExportFormat: async () => structuredClone(fake.exportFormat),
+    saveContentWordConversion: async (_db: unknown, _context: unknown, _projectId: string, input: any, signature: string) => {
+      if (signature !== (fake.conversionSignature ?? fake.signature)) return false;
+      fake.conversionSaved.push({ ...structuredClone(input), successIds: [...input.successIds], signature });
+      fake.state = { ...fake.state, contentGenerationRuntime: structuredClone(input.runtime) };
+      return true;
+    },
   };
 });
+
+vi.mock('../../src/technicalPlan/contentWordConversionStage.ts', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../../src/technicalPlan/contentWordConversionStage.ts')>();
+  return {
+    ...original,
+    runContentWordConversionStage: async (input: Parameters<typeof original.runContentWordConversionStage>[0]) => {
+      fake.conversionCalls.push({ targetIds: [...input.targetIds], conversion: structuredClone(input.conversion) });
+      if (fake.conversion === 'stop') throw new JobError('TEST_CONVERSION_REACHED', 'conversion reached');
+      return original.runContentWordConversionStage(input);
+    },
+  };
+});
+
+vi.mock('../../src/jobs/store.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/jobs/store.ts')>()),
+  // 任务记录中最近一次的 checkpoint：假 AgentRun 最后一次检查点（Agent 的现场以占位对象代替）。
+  findJob: async (_db: unknown, _context: unknown, jobId: string) => ({ id: jobId, checkpoint: fake.lastTask ? { agent: { fake: 'agent' }, task: structuredClone(fake.lastTask) } : null }),
+}));
+
+vi.mock('../../src/export/section.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/export/section.ts')>()),
+  renderContentSectionDocx: async (_context: unknown, _store: unknown, input: { html: string; exportFormat: unknown; assets: unknown }) => {
+    fake.rendered.push(structuredClone(input));
+    const result = fake.render ? await fake.render(input) : { imageWarnings: [] };
+    return { docx: Buffer.from('docx'), blockCount: 1, ...result };
+  },
+}));
+
+vi.mock('../../src/export/documentStore.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/export/documentStore.ts')>()),
+  listTechnicalPlanExportImages: async (_db: unknown, _context: unknown, _projectId: string, ids: readonly string[]) =>
+    structuredClone(fake.images.filter((image) => ids.includes(image.id))),
+}));
 
 vi.mock('../../src/jobs/chat.ts', async (importOriginal) => {
   const original = await importOriginal<typeof import('../../src/jobs/chat.ts')>();
@@ -125,6 +185,8 @@ const writingModule = await import('../../src/technicalPlan/contentWriting.ts');
 const tableModule = await import('../../src/technicalPlan/contentTableCleanup.ts');
 const tableStage = await import('../../src/technicalPlan/contentTableCleanupStage.ts');
 const submissionModule = await import('../../src/technicalPlan/contentSubmission.ts');
+const conversionStage = await import('../../src/technicalPlan/contentWordConversionStage.ts');
+const { SECTION_IMAGE_NOT_AVAILABLE_REASON, SECTION_IMAGE_NOT_EMBEDDABLE_REASON } = await import('../../src/export/section.ts');
 
 // 桌面版依赖 client/ 的 ajv、cheerio 等（CI 的 server 任务不安装 client/ 的依赖）：ajv 换成 server/ 中同一版本（8.20.0）的，只在基础编排之后
 // 的阶段用到的 cheerio、docx、electron、image-size、mime-types 换成桩（任意属性与调用都返回桩本身，模块加载时读取的常量不报错），
@@ -556,6 +618,7 @@ function fakeAgent(
     },
     async checkpoint(task: Record<string, unknown> | null, progress?: number) {
       record.checkpoints.explicit.push({ task: structuredClone(task), ...(progress !== undefined ? { progress } : {}) });
+      fake.lastTask = structuredClone(task);
       if (progress !== undefined && progress === options.haltAtProgress) throw new JobError(HALTED.code, 'halted');
     },
     async close() {},
@@ -583,9 +646,13 @@ const planningLogs = (logs: readonly string[]) => logs.filter((line) => !line.st
 
 const job = createTechnicalPlanJobs().find((item) => item.type === CONTENT_GENERATION_JOB_TYPE)! as JobTypeDefinition<any>;
 
-async function runServer(agent: JobAgent | null, options: { checkpoint?: Record<string, unknown> | null; regenerate?: boolean; retryOf?: string; ai?: unknown } = {}) {
+async function runServer(
+  agent: JobAgent | null,
+  options: { checkpoint?: Record<string, unknown> | null; regenerate?: boolean; retryOf?: string; ai?: unknown; objectStore?: unknown } = {},
+) {
   const logs: string[] = [];
   const savedCheckpoints: Record<string, unknown>[] = [];
+  const progress: number[] = [];
   const context: JobContext<any> = {
     jobId: 'job-1',
     projectId: 'project-1',
@@ -596,28 +663,33 @@ async function runServer(agent: JobAgent | null, options: { checkpoint?: Record<
     tenant: { orgId: 'org-1', userId: 'user-1', role: 'owner' },
     db: null as never,
     signal: new AbortController().signal,
-    async setProgress() {},
-    async saveCheckpoint(checkpoint) {
+    async setProgress(value) {
+      progress.push(value);
+    },
+    async saveCheckpoint(checkpoint, value) {
       savedCheckpoints.push(structuredClone(checkpoint));
+      if (value !== undefined) progress.push(value);
     },
     async log(message) {
       logs.push(message);
     },
     ai: consistencyAi(options.ai as { chat(request: any, chatOptions?: unknown): Promise<unknown> } | undefined) as never,
-    objectStore: null,
+    objectStore: (options.objectStore ?? null) as never,
     sandbox: null,
     agentWorkspace: null,
     agent,
   };
   try {
     await job.run(context);
-    return { logs, savedCheckpoints, error: null as unknown };
+    return { logs, savedCheckpoints, progress, error: null as unknown };
   } catch (error) {
-    return { logs, savedCheckpoints, error };
+    return { logs, savedCheckpoints, progress, error };
   }
 }
 
 const STAGE_UNAVAILABLE = { code: 'TECHNICAL_PLAN_CONTENT_STAGE_UNAVAILABLE' };
+/** 进入小节 Word 转换（fake.conversion 为 'stop' 时，8.10g3）。 */
+const CONVERSION_REACHED = { code: 'TEST_CONVERSION_REACHED' };
 
 /** 一致性审计的台账核对（步骤键 content-consistency-*）按 fake.consistencyReply 回复，其余请求交给用例给出的 AI（没有时为程序错误）。 */
 function consistencyAi(given: { chat(request: any, chatOptions?: unknown): Promise<unknown> } | undefined) {
@@ -697,6 +769,16 @@ beforeEach(() => {
   fake.signatureAfterPlanning = null;
   fake.consistencyCalls = [];
   fake.consistencyReply = null;
+  fake.conversion = 'stop';
+  fake.conversionCalls = [];
+  fake.lastTask = null;
+  fake.sectionBodies = {};
+  fake.exportFormat = { page: {} };
+  fake.images = [];
+  fake.conversionSaved = [];
+  fake.conversionSignature = null;
+  fake.rendered = [];
+  fake.render = null;
 });
 
 describe('正文生成：基础编排（与桌面版 runContentGenerationTask 对照）', () => {
@@ -847,7 +929,7 @@ describe('正文生成：基础编排（与桌面版 runContentGenerationTask �
     expect(record.checkpoints.explicit[0]).toEqual({ task: { signature: 'sig-1', planningTargetIds: [], planned: true, targetIds: AI_LEAVES }, progress: 15 });
   });
 
-  it('没有待生成的小节：不编排、不保存，以固定错误结束', async () => {
+  it('没有待生成的小节：不编排、不保存、不转换，任务成功（与桌面版相同）', async () => {
     const sections = Object.fromEntries(AI_LEAVES.map((id) => [id, { id, title: 't', status: 'success', content: '<p>正文</p>', error: null }]));
     const runtime = { generation_started: true, section_words: Object.fromEntries(AI_LEAVES.map((id) => [id, 100])) };
     fake.state = baseState({ contentGenerationSections: sections, contentGenerationRuntime: runtime });
@@ -855,9 +937,10 @@ describe('正文生成：基础编排（与桌面版 runContentGenerationTask �
     expect(desktopRun.payload).toBeNull();
     const { agent, record } = fakeAgent();
     const server = await runServer(agent);
-    expect(server.error).toMatchObject(STAGE_UNAVAILABLE);
+    expect(server.error).toBeNull();
     expect(record.opened).toEqual([]);
     expect(fake.saved).toEqual([]);
+    expect(fake.conversionCalls).toEqual([]);
     expect(server.logs.at(-1)).toBe('本次没有待生成的 AI 小节。');
     expect(desktopRun.logs.slice(0, server.logs.length)).toEqual(server.logs);
   });
@@ -948,7 +1031,7 @@ describe('正文生成：续跑、会话与输入变化', () => {
     expect(second.record.checkpoints.explicit).toEqual([]);
   });
 
-  it('编排已保存后续跑：不再编排，直接进入写作阶段；去表格结束后不打开沙箱、以固定错误结束；checkpoint 形状不对时失败', async () => {
+  it('编排已保存后续跑：不再编排，直接进入写作阶段；去表格结束后不打开沙箱、进入 Word 转换；checkpoint 形状不对时失败', async () => {
     const { agent, record } = fakeAgent({ resumed: true });
     const server = await runServer(agent, { checkpoint: { agent: {}, task: { signature: 'sig-1', planningTargetIds: [], planned: true, targetIds: [LEAF(2)] } } });
     expect(server.error).toMatchObject(WRITING_REACHED);
@@ -965,7 +1048,7 @@ describe('正文生成：续跑、会话与输入变化', () => {
         task: { signature: 'sig-1', planningTargetIds: [], planned: true, targetIds: [LEAF(2)], writing, wordAdjust: { tool: null, saved: true }, consistency: AUDITED, tableCleanup: { tool: null, saved: true } },
       },
     });
-    expect(finished.error).toMatchObject(STAGE_UNAVAILABLE);
+    expect(finished.error).toMatchObject(CONVERSION_REACHED);
     expect(done.record.opened).toEqual([]);
     for (const task of [
       { signature: '' },
@@ -1006,6 +1089,17 @@ describe('正文生成：续跑、会话与输入变化', () => {
       { signature: 'sig-1', writing, wordAdjust: { tool: null, saved: true }, consistency: AUDITED, tableCleanup: { tool: { cleanup: { status: 'running' }, attempts: {} } } },
       { signature: 'sig-1', writing, wordAdjust: { tool: null, saved: true }, consistency: AUDITED, tableCleanup: { tool: { cleanup: tableModule.createTableCleanupState(), attempts: {} }, saved: true } },
       { signature: 'sig-1', writing, wordAdjust: { tool: null, saved: true }, consistency: AUDITED, tableCleanup: { tool: null, saved: true, extra: 1 } },
+      // 8.10g3：Word 转换的状态（只能在去表格结束之后；已转换的小节是不重复的节点 id）。
+      { signature: 'sig-1', writing, wordAdjust: { tool: null, saved: true }, consistency: AUDITED, wordConversion: { converted: [] } },
+      { signature: 'sig-1', writing, wordAdjust: { tool: null, saved: true }, consistency: AUDITED, tableCleanup: { tool: { cleanup: tableModule.createTableCleanupState(), attempts: {} } }, wordConversion: { converted: [] } },
+      ...[
+        { converted: 'all' },
+        { converted: ['1.1'] },
+        { converted: [LEAF(2), LEAF(2)] },
+        { converted: [], saved: false },
+        { converted: [], extra: 1 },
+        [],
+      ].map((wordConversion) => ({ signature: 'sig-1', planned: true, targetIds: [LEAF(2)], writing, wordAdjust: { tool: null, saved: true }, consistency: AUDITED, tableCleanup: { tool: null, saved: true }, wordConversion })),
     ]) {
       const broken = await runServer(fakeAgent().agent, { checkpoint: { task } });
       expect(broken.error).toMatchObject({ code: 'TECHNICAL_PLAN_FAILED' });
@@ -1233,13 +1327,13 @@ describe('正文写作阶段（8.10c3c1）', () => {
     expect(writingStageOf(second.record).htmlImageOptimization).toBe(true);
   });
 
-  it('提交通过：以提交校验读到的内容逐节入库（带签名），运行进度写入各节字数；未开启字数修复时跳过字数校正，以固定错误结束', async () => {
+  it('提交通过：以提交校验读到的内容逐节入库（带签名），运行进度写入各节字数；未开启字数修复时跳过字数校正，之后进入 Word 转换', async () => {
     // warning 级的清洗（链接、样式）不拦截，入库时由 Store 去掉。
     const linked = '<!-- app:block -->\n<p id="s_p001" style="color:red">说明<a href="https://example.com">施工组织</a>安排。</p>';
     const files = writtenFiles(AI_LEAVES, { [contentSectionFile(LEAF(3))]: linked });
     const { agent, record } = fakeAgent({ output: planningOutput(AI_LEAVES), writing: 'validate', writingFiles: files });
     const server = await runServer(agent);
-    expect(server.error).toMatchObject(STAGE_UNAVAILABLE);
+    expect(server.error).toMatchObject(CONVERSION_REACHED);
     expect(record.reports.at(-1)!.issues).toEqual([]);
     // 写作入库一次；之后的一致性审计（8.10f4）整体重新入库一次。
     expect(fake.writingSaved).toHaveLength(2);
@@ -1287,7 +1381,7 @@ describe('正文写作阶段（8.10c3c1）', () => {
     expect(issues.some((issue) => issue.message.includes('无图'))).toBe(false);
     const bound = fakeAgent({ resumed: true, promptedStage: 'generating', writing: 'validate', writingFiles });
     // 对应关系中有的不报，配图开放后（8.10d5c）带图的小节可以入库，引用换成产物 id。
-    expect((await runServer(bound.agent, { checkpoint: checkpoint({ [IMAGE]: '00000000-0000-4000-8000-00000000a002' }) })).error).toMatchObject(STAGE_UNAVAILABLE);
+    expect((await runServer(bound.agent, { checkpoint: checkpoint({ [IMAGE]: '00000000-0000-4000-8000-00000000a002' }) })).error).toMatchObject(CONVERSION_REACHED);
     expect(bound.record.reports.at(-1)!.issues).toEqual([]);
     expect(fake.writingSaved).toHaveLength(2);
     expect(fake.writingSaved[0]!.input.bodies[1].html).toContain('data-app-asset-ref="00000000-0000-4000-8000-00000000a002"');
@@ -1445,7 +1539,7 @@ describe('正文写作阶段（8.10c3c1）', () => {
       const generateImages = vi.fn();
       const { agent, record } = localRegeneration(withImages(OLD), { [OLD]: 'old-png' });
       const server = await runServer(agent, { ai: { chat, generateImages } });
-      expect(server.error).toMatchObject(STAGE_UNAVAILABLE);
+      expect(server.error).toMatchObject(CONVERSION_REACHED);
       expect(server.logs).toContain('已从保存的正文中恢复 1 张配图，未改动的配图直接复用，不再重新生成。');
       // 首次进入写作的检查点已带上恢复的对应关系（续跑与失败后重试沿用）。
       expect((record.checkpoints.explicit[1]!.task as any).writing.images).toEqual({ assets: { [OLD]: OLD_ARTIFACT } });
@@ -1711,8 +1805,7 @@ describe('字数校正阶段（8.10e5a）', () => {
     const { ai, calls } = unusable();
     const { agent, record } = fakeAgent({ resumed: true, files });
     const server = await runServer(agent, { checkpoint: { agent: {}, task: task() }, ai });
-    expect(server.error).toMatchObject(STAGE_UNAVAILABLE);
-    expect(server.error).toMatchObject({ message: '正文已保存；格式检测等后续阶段尚未开放，暂时无法继续生成正文' });
+    expect(server.error).toMatchObject(CONVERSION_REACHED);
     // 不再写作。
     expect(record.stages.map((stage) => stage.stage)).toEqual(['word-adjusting', 'auditing']);
     // 进入：分配与日志（与桌面版写作阶段结束时的消息相同，wordAdjustEntryLog 的对照见 8.10e1）；续跑时材料原件可用，不重新放入。
@@ -1764,7 +1857,7 @@ describe('字数校正阶段（8.10e5a）', () => {
     const { ai } = unusable();
     const { agent, record } = fakeAgent({ resumed: true, files, wordAdjustCalls: [false, false, true] });
     const server = await runServer(agent, { checkpoint: { agent: {}, task: task() }, ai });
-    expect(server.error).toMatchObject(STAGE_UNAVAILABLE);
+    expect(server.error).toMatchObject(CONVERSION_REACHED);
     const stages = stagesOf(record);
     expect(stages).toHaveLength(3);
     expect(stages[1]!.prompt).toBe(stages[0]!.prompt);
@@ -1784,7 +1877,7 @@ describe('字数校正阶段（8.10e5a）', () => {
     const { ai, calls } = unusable();
     const { agent, record } = fakeAgent({ resumed: true, files, promptedStage: 'word-adjusting' });
     const server = await runServer(agent, { checkpoint: { agent: {}, task: task({ writing: { ...writing, protection: { active: true } }, wordAdjust: { tool: completedTool } }) }, ai });
-    expect(server.error).toMatchObject(STAGE_UNAVAILABLE);
+    expect(server.error).toMatchObject(CONVERSION_REACHED);
     expect(stagesOf(record)[0]!.prompt).toBe('继续之前的任务');
     expect(server.logs.some((line) => line.startsWith('首次正文生成'))).toBe(false);
     expect(calls).toEqual([]);
@@ -1801,7 +1894,7 @@ describe('字数校正阶段（8.10e5a）', () => {
     });
     const { agent, record } = fakeAgent({ resumed: true, files });
     const server = await runServer(agent, { checkpoint: { agent: {}, task: task() } });
-    expect(server.error).toMatchObject(STAGE_UNAVAILABLE);
+    expect(server.error).toMatchObject(CONVERSION_REACHED);
     expect(server.logs.find((line) => line.startsWith('首次正文生成'))).toMatch(/^首次正文生成：本轮目标 36000 字，实际 \d+ 字；进入一致性审计。$/);
     expect(stagesOf(record)).toEqual([]);
     // 字数校正不入库；之后的一致性审计整体重新入库一次。
@@ -1855,7 +1948,7 @@ describe('字数校正阶段（8.10e5a）', () => {
       const { ai } = unusable();
       const { agent, record } = fakeAgent({ stage: 'word-adjusting', promptedStage: 'word-adjusting', files });
       const server = await runServer(agent, { retryOf: FAILED, ai });
-      expect(server.error).toMatchObject(STAGE_UNAVAILABLE);
+      expect(server.error).toMatchObject(CONVERSION_REACHED);
       expect(record.opened).toEqual([{ continueFrom: SOURCE, retainStages: true }]);
       expect(record.stages.map((stage) => stage.stage)).toEqual(['word-adjusting', 'auditing']);
       expect(record.stages[0]!.prompt).toBe('继续之前的任务');
@@ -1868,7 +1961,7 @@ describe('字数校正阶段（8.10e5a）', () => {
       fake.retry = { jobId: FAILED, regenerate: false, state: structuredClone({ ...SOURCE, stage: 'generating', stageIndex: 1, promptedStage: 'generating' }), task: task() };
       const { agent, record } = fakeAgent({ stage: 'generating', promptedStage: 'generating', files });
       const server = await runServer(agent, { retryOf: FAILED, ai: unusable().ai });
-      expect(server.error).toMatchObject(STAGE_UNAVAILABLE);
+      expect(server.error).toMatchObject(CONVERSION_REACHED);
       expect(record.stages.map((stage) => stage.stage)).toEqual(['word-adjusting', 'auditing']);
       expect(record.stages[0]!.prompt).toContain('现在执行字数校正');
     });
@@ -1933,7 +2026,7 @@ describe('去表格阶段（8.10e5b）', () => {
     const { ai, calls } = converter();
     const { agent, record } = fakeAgent({ resumed: true, files });
     const server = await runServer(agent, { checkpoint: { agent: {}, task: task() }, ai });
-    expect(server.error).toMatchObject(STAGE_UNAVAILABLE);
+    expect(server.error).toMatchObject(CONVERSION_REACHED);
     // 不再写作、不再字数校正。
     expect(record.stages.map((stage) => stage.stage)).toEqual(['table-cleaning']);
     expect(record.written.filter((item) => item.group === 'content-writing-inputs')).toEqual([]);
@@ -1989,7 +2082,7 @@ describe('去表格阶段（8.10e5b）', () => {
     fake.state = baseState({ contentGenerationPlans: plans, contentGenerationRuntime: runtime, contentGenerationOptions: { ...OPTIONS, tableRequirement: 'light' } });
     const { agent, record } = fakeAgent({ resumed: true, files });
     const server = await runServer(agent, { checkpoint: { agent: {}, task: task() } });
-    expect(server.error).toMatchObject(STAGE_UNAVAILABLE);
+    expect(server.error).toMatchObject(CONVERSION_REACHED);
     expect(record.stages).toEqual([]);
     expect(fake.writingSaved).toEqual([]);
     expect(record.checkpoints.explicit).toEqual([{ task: task({ tableCleanup: { tool: null, saved: true } }), progress: 90 }]);
@@ -1999,7 +2092,7 @@ describe('去表格阶段（8.10e5b）', () => {
     const { ai } = converter();
     const { agent, record } = fakeAgent({ resumed: true, files, tableCleanupCalls: [false, false, true] });
     const server = await runServer(agent, { checkpoint: { agent: {}, task: task() }, ai });
-    expect(server.error).toMatchObject(STAGE_UNAVAILABLE);
+    expect(server.error).toMatchObject(CONVERSION_REACHED);
     const stages = stagesOf(record);
     expect(stages).toHaveLength(3);
     expect(stages[1]!.prompt).toBe(stages[0]!.prompt);
@@ -2015,7 +2108,7 @@ describe('去表格阶段（8.10e5b）', () => {
     const third = `${paragraph(3)}\n\n${table(33)}`;
     const { agent, record } = fakeAgent({ resumed: true, files, afterTableCleanup: { [contentSectionFile(LEAF(3))]: third } });
     const server = await runServer(agent, { checkpoint: { agent: {}, task: task() }, ai });
-    expect(server.error).toMatchObject(STAGE_UNAVAILABLE);
+    expect(server.error).toMatchObject(CONVERSION_REACHED);
     expect(record.toolResults[0]).toMatchObject({ sections: 2, converted: 1, remaining: [{ title: expect.any(String), reason: '没有输出段落或列表' }] });
     const issues = record.reports.at(-1)!.issues;
     expect(issues).toEqual([{ severity: 'quality', message: tableModule.CONTENT_TABLE_ISSUE_MESSAGE }]);
@@ -2043,7 +2136,7 @@ describe('去表格阶段（8.10e5b）', () => {
     const { ai, calls } = converter();
     const { agent, record } = fakeAgent({ resumed: true, files: Object.fromEntries(first.record.workspace), promptedStage: 'table-cleaning' });
     const server = await runServer(agent, { checkpoint: { agent: {}, task: task({ writing: { ...writing, protection: { active: true } }, tableCleanup: { tool: submitted } }) }, ai });
-    expect(server.error).toMatchObject(STAGE_UNAVAILABLE);
+    expect(server.error).toMatchObject(CONVERSION_REACHED);
     expect(stagesOf(record)[0]!.prompt).toBe('继续之前的任务');
     expect(record.checkpoints.explicit.filter((item) => item.progress === 90)).toEqual([]);
     expect(calls).toEqual([]);
@@ -2056,7 +2149,7 @@ describe('去表格阶段（8.10e5b）', () => {
     const { agent, record } = fakeAgent({ resumed: true, files });
     const protectedWriting = { ...writing, protection: { active: true } };
     const server = await runServer(agent, { checkpoint: { agent: {}, task: task({ writing: protectedWriting }) }, ai });
-    expect(server.error).toMatchObject(STAGE_UNAVAILABLE);
+    expect(server.error).toMatchObject(CONVERSION_REACHED);
     expect((record.checkpoints.explicit[0]!.task as any).writing).toEqual(protectedWriting);
     expect(fake.writingSaved).toHaveLength(1);
   });
@@ -2089,7 +2182,7 @@ describe('去表格阶段（8.10e5b）', () => {
       );
       const { agent, record } = fakeAgent({ stage: 'table-cleaning', promptedStage: 'table-cleaning', files });
       const server = await runServer(agent, { retryOf: FAILED, ai: converter().ai });
-      expect(server.error).toMatchObject(STAGE_UNAVAILABLE);
+      expect(server.error).toMatchObject(CONVERSION_REACHED);
       expect(record.opened).toEqual([{ continueFrom: SOURCE, retainStages: true }]);
       expect(record.stages.map((stage) => stage.stage)).toEqual(['table-cleaning']);
       expect(record.stages[0]!.prompt).toBe('继续之前的任务');
@@ -2104,7 +2197,7 @@ describe('去表格阶段（8.10e5b）', () => {
       fake.retry = { jobId: FAILED, regenerate: false, state: structuredClone({ ...SOURCE, stage: 'auditing', stageIndex: 3, promptedStage: 'auditing' }), task: task() };
       const { agent, record } = fakeAgent({ stage: 'auditing', promptedStage: 'auditing', files });
       const server = await runServer(agent, { retryOf: FAILED, ai: converter().ai });
-      expect(server.error).toMatchObject(STAGE_UNAVAILABLE);
+      expect(server.error).toMatchObject(CONVERSION_REACHED);
       expect(record.stages.map((stage) => stage.stage)).toEqual(['table-cleaning']);
       expect(record.stages[0]!.prompt).toContain('现在执行去表格');
       // 已进入一致性审计（桌面版运行进度的阶段为 auditing，continuingConsistency）：开始日志不数已有正文。
@@ -2205,10 +2298,10 @@ describe('一致性审计阶段（8.10f4）', () => {
     expect(consistencyStage.parseContentConsistencyStageState((done.task as any).consistency)).not.toBeNull();
   });
 
-  it('之后按表格需求进入去表格（“少量”时跳过，任务停在尚未开放的后续阶段）', async () => {
+  it('之后按表格需求进入去表格（“少量”时跳过，之后进入 Word 转换）', async () => {
     const { agent, record } = fakeAgent({ resumed: true, files });
     const server = await runServer(agent, { checkpoint: { agent: {}, task: task() } });
-    expect(server.error).toMatchObject(STAGE_UNAVAILABLE);
+    expect(server.error).toMatchObject(CONVERSION_REACHED);
     expect(record.stages.map((stage) => stage.stage)).toEqual(['auditing']);
     expect(record.checkpoints.explicit.at(-1)!.task).toMatchObject({ consistency: { saved: true }, tableCleanup: { tool: null, saved: true } });
   });
@@ -2351,5 +2444,256 @@ describe('一致性审计阶段（8.10f4）', () => {
       expect(record.compactions).toHaveLength(1);
       expect(record.stages[0]!.prompt).toContain('现在执行全文一致性审计');
     });
+  });
+});
+
+describe('小节 Word 转换（8.10g3）', () => {
+  const { contentSectionFile } = writingModule;
+  const repairFixture = JSON.parse(readFileSync(new URL('./fixtures/htmlStructureRepairCases.json', import.meta.url), 'utf8')) as {
+    cases: { name: string; html: string }[];
+    expected: Record<string, { convert: { html: string; logs: string[] } }>;
+  };
+  const STORE = { get: async () => { throw new TypeError('not used'); } };
+  const OTHER = '00000000-0000-4000-8000-0000000000c1';
+  const IMAGE_A = '00000000-0000-4000-8000-00000000a00a';
+  const IMAGE_B = '00000000-0000-4000-8000-00000000a00b';
+  const writing = {
+    targetIds: AI_LEAVES,
+    planningHandoff: false,
+    localRegeneration: false,
+    generate: { attempts: {}, warmups: 0 },
+    protection: { active: false },
+    images: { assets: {} },
+    imageGeneration: { attempts: {} },
+    jobIds: [],
+    saved: true,
+  };
+  const cleaned = (overrides: Record<string, unknown> = {}) => ({
+    signature: 'sig-1',
+    planningTargetIds: [],
+    planned: true,
+    targetIds: AI_LEAVES,
+    writing,
+    wordAdjust: { tool: null, saved: true },
+    consistency: AUDITED,
+    tableCleanup: { tool: null, saved: true },
+    ...overrides,
+  });
+  // 运行进度：本轮目标之外有一节已转换的（OTHER），LEAF(1) 上一轮的转换记录在本轮重新转换；LEAF(2) 在待生成清单中。
+  const runtime = {
+    generation_started: true,
+    phase: 'generating',
+    completed_stages: ['planning'],
+    section_words: Object.fromEntries(AI_LEAVES.map((id) => [id, 100])),
+    pending_item_ids: [LEAF(2)],
+    html_output: { word_sections: [{ section_id: OTHER }, { section_id: LEAF(1) }] },
+  };
+  const NUMBERS = ['1.1', '1.2', '2.1', '2.2', '2.3', '2.4'];
+  const TITLES = ['建设目标', '总体架构', '实施计划', '质量保障', '培训方案', '售后服务'];
+  const label = (index: number) => `${NUMBERS[index]} ${TITLES[index]}`;
+  const bodyOf = (n: number) => ({ html: `<p id="s_p001">第 ${n} 节正文</p>`, imageArtifactIds: [] as string[] });
+
+  beforeEach(() => {
+    fake.conversion = 'real';
+    fake.sectionBodies = Object.fromEntries(AI_LEAVES.map((id, index) => [id, bodyOf(index + 1)]));
+    fake.state = baseState({ contentGenerationRuntime: structuredClone(runtime) });
+  });
+
+  it('续跑（去表格已结束）：不打开沙箱，逐节读入库正文转换（每节一次、模板配置与可见配图），写日志、小节成功状态与转换记录、进度与检查点；全部完成后任务成功', async () => {
+    const { agent, record } = fakeAgent({ resumed: true });
+    fake.exportFormat = { page: { header_text: '页眉' } };
+    const base = { agent: { session: 's.jsonl' }, task: cleaned() };
+    const server = await runServer(agent, { checkpoint: base, objectStore: STORE });
+    expect(server.error).toBeNull();
+    expect(record.opened).toEqual([]);
+    // 每节一次转换：入库正文（结构完整时原样），所选模板的配置，没有配图。
+    expect(fake.rendered).toEqual(AI_LEAVES.map((_, index) => ({ html: bodyOf(index + 1).html, exportFormat: { page: { header_text: '页眉' } }, assets: [] })));
+    expect(server.logs).toEqual([
+      '小节全部完成，共 6 节。',
+      '开始批量转换 Word，每个小节单独转换（只检查能否转换，不保存文件）。',
+      ...AI_LEAVES.map((_, index) => `Word 已转换：${label(index)}（${index + 1}/6）。`),
+      '转换完成，共 6 个小节。',
+    ]);
+    // 进入时写运行进度（本轮目标的旧转换记录去掉），每节写成功状态与转换记录，完成时阶段为 word-completed。
+    expect(fake.conversionSaved.map((item) => item.successIds)).toEqual([[], ...AI_LEAVES.map((id) => [id]), []]);
+    expect(fake.conversionSaved.every((item) => item.signature === 'sig-1')).toBe(true);
+    const entered = fake.conversionSaved[0]!.runtime;
+    expect(entered).toMatchObject({ phase: 'word-converting', html_output: { word_sections: [{ section_id: OTHER }] }, pending_item_ids: [LEAF(2)], section_words: runtime.section_words });
+    expect(fake.conversionSaved[2]!.runtime).toMatchObject({ phase: 'word-converting', pending_item_ids: [], html_output: { word_sections: [{ section_id: OTHER }, { section_id: LEAF(1) }, { section_id: LEAF(2) }] } });
+    const { updated_at: _time, ...completed } = fake.conversionSaved.at(-1)!.runtime;
+    expect(completed).toEqual({
+      ...runtime,
+      phase: 'word-completed',
+      pending_item_ids: [],
+      html_output: { word_sections: [{ section_id: OTHER }, ...AI_LEAVES.map((id) => ({ section_id: id }))] },
+    });
+    // 检查点：原 checkpoint（Agent 的现场与其他阶段的状态）只更新 wordConversion；进度 93 → 99。
+    expect(server.savedCheckpoints).toEqual([
+      { ...base, task: cleaned({ wordConversion: { converted: [] } }) },
+      ...AI_LEAVES.map((_, index) => ({ ...base, task: cleaned({ wordConversion: { converted: AI_LEAVES.slice(0, index + 1) } }) })),
+      { ...base, task: cleaned({ wordConversion: { converted: AI_LEAVES, saved: true } }) },
+    ]);
+    expect(server.progress).toEqual([93, 94, 95, 96, 97, 98, 98, 99]);
+    expect(fake.conversionCalls).toEqual([{ targetIds: AI_LEAVES, conversion: null }]);
+  });
+
+  it('去表格之后在同一次执行中进入：关闭沙箱后转换，检查点带上任务记录中最近一次的 Agent 现场与任务状态', async () => {
+    fake.state = baseState({ contentGenerationRuntime: structuredClone(runtime), contentGenerationOptions: { ...OPTIONS, tableRequirement: 'light' } });
+    const manifest = JSON.stringify({ sections: AI_LEAVES.map((id) => ({ section_id: id, file: contentSectionFile(id), words: 10 })) });
+    const files = { ...Object.fromEntries(AI_LEAVES.map((id, index) => [contentSectionFile(id), `<p>第 ${index + 1} 节</p>`])), '正文生成结果.json': manifest };
+    const { agent, record } = fakeAgent({ resumed: true, files });
+    const server = await runServer(agent, { checkpoint: { agent: {}, task: cleaned({ tableCleanup: undefined }) }, objectStore: STORE });
+    expect(server.error).toBeNull();
+    // 去表格跳过（表格需求不是“不要”）的检查点之后进入转换。
+    expect(record.checkpoints.explicit).toEqual([{ task: cleaned(), progress: 90 }]);
+    expect(fake.rendered).toHaveLength(6);
+    expect(server.savedCheckpoints[0]).toEqual({ agent: { fake: 'agent' }, task: cleaned({ wordConversion: { converted: [] } }) });
+    expect(server.savedCheckpoints.at(-1)).toEqual({ agent: { fake: 'agent' }, task: cleaned({ wordConversion: { converted: AI_LEAVES, saved: true } }) });
+    expect(server.logs.slice(-2)).toEqual([`Word 已转换：${label(5)}（6/6）。`, '转换完成，共 6 个小节。']);
+  });
+
+  it('转换中续跑：跳过已转换的小节，不再写“小节全部完成”；全部已转换时直接完成', async () => {
+    const base = { agent: {}, task: cleaned({ wordConversion: { converted: [LEAF(1), LEAF(2)] } }) };
+    const server = await runServer(fakeAgent({ resumed: true }).agent, { checkpoint: base, objectStore: STORE });
+    expect(server.error).toBeNull();
+    expect(fake.rendered.map((item) => item.html)).toEqual([3, 4, 5, 6].map((n) => bodyOf(n).html));
+    expect(server.logs).toEqual([
+      '开始批量转换 Word，每个小节单独转换（只检查能否转换，不保存文件）。',
+      ...[2, 3, 4, 5].map((index) => `Word 已转换：${label(index)}（${index + 1}/6）。`),
+      '转换完成，共 6 个小节。',
+    ]);
+    expect(fake.conversionSaved.map((item) => item.successIds)).toEqual([[], [LEAF(3)], [LEAF(4)], [LEAF(5)], [LEAF(6)], []]);
+    expect(fake.conversionSaved[0]!.runtime.html_output.word_sections).toEqual([{ section_id: OTHER }, { section_id: LEAF(1) }, { section_id: LEAF(2) }]);
+    // 没有“进入”的检查点。
+    expect(server.savedCheckpoints[0]).toEqual({ ...base, task: cleaned({ wordConversion: { converted: [LEAF(1), LEAF(2), LEAF(3)] } }) });
+
+    fake.rendered = [];
+    fake.conversionSaved = [];
+    const all = await runServer(fakeAgent({ resumed: true }).agent, { checkpoint: { agent: {}, task: cleaned({ wordConversion: { converted: [...AI_LEAVES].reverse() } }) }, objectStore: STORE });
+    expect(all.error).toBeNull();
+    expect(fake.rendered).toEqual([]);
+    expect(all.logs).toEqual(['开始批量转换 Word，每个小节单独转换（只检查能否转换，不保存文件）。', '转换完成，共 6 个小节。']);
+    // 本阶段已结束时不再转换（完成后的续跑）。
+    fake.conversionSaved = [];
+    const done = await runServer(fakeAgent({ resumed: true }).agent, { checkpoint: { agent: {}, task: cleaned({ wordConversion: { converted: AI_LEAVES, saved: true } }) }, objectStore: STORE });
+    expect(done.error).toBeNull();
+    expect(done.logs).toEqual([]);
+    expect(fake.conversionSaved).toEqual([]);
+  });
+
+  it('转换副本与日志：有结构问题的正文按 repairHtmlStructure 修复副本（与桌面版相同），无法写入的配图按服务端的事实写原因；只放入本项目可见的配图', async () => {
+    const broken = repairFixture.cases.find((item) => item.name === '修复：figure 没有图片被移除')!;
+    fake.sectionBodies[LEAF(1)] = { html: broken.html, imageArtifactIds: [] };
+    fake.sectionBodies[LEAF(2)] = { html: '<p>有图</p>', imageArtifactIds: [IMAGE_A, IMAGE_B] };
+    fake.images = [{ id: IMAGE_A, mime: 'image/png', size: 10, storageKey: `org/x/artifacts/${IMAGE_A}` }];
+    fake.render = async (input) => ({ imageWarnings: input.html === '<p>有图</p>' ? [IMAGE_A, IMAGE_B, IMAGE_A] : [] });
+    const server = await runServer(fakeAgent({ resumed: true }).agent, { checkpoint: { agent: {}, task: cleaned() }, objectStore: STORE });
+    expect(server.error).toBeNull();
+    expect(fake.rendered[0]!.html).toBe(repairFixture.expected[broken.name]!.convert.html);
+    expect(fake.rendered[1]!.assets).toEqual(fake.images);
+    expect(server.logs.slice(2, 7)).toEqual([
+      `小节 ${label(0)} 正文结构不完整（1 处），已在转换副本中自动修复：移除缺少图片的 figure#f1。`,
+      `Word 已转换：${label(0)}（1/6）。`,
+      `小节 ${label(1)} 有 3 张图片无法写入 Word，已在原位置用文字标出：${IMAGE_A}（${SECTION_IMAGE_NOT_EMBEDDABLE_REASON}）；${IMAGE_B}（${SECTION_IMAGE_NOT_AVAILABLE_REASON}）。`,
+      `Word 已转换：${label(1)}（2/6）。`,
+      `Word 已转换：${label(2)}（3/6）。`,
+    ]);
+    // 入库正文不回写（转换阶段只写状态与运行进度）。
+    expect(fake.writingSaved).toEqual([]);
+  });
+
+  it('一节转换失败即任务失败：说明带上小节（代码不变），已转换的保留；正文不存在时同样失败', async () => {
+    fake.render = async (input) => {
+      if (input.html === bodyOf(3).html) throw new JobError('EXPORT_FAILED', '导出失败，请检查正文内容后重试');
+      return { imageWarnings: [] };
+    };
+    const server = await runServer(fakeAgent({ resumed: true }).agent, { checkpoint: { agent: {}, task: cleaned() }, objectStore: STORE });
+    expect(server.error).toMatchObject({ code: 'EXPORT_FAILED', message: `小节 ${label(2)} 转 Word 失败：导出失败，请检查正文内容后重试` });
+    expect(fake.conversionSaved.map((item) => item.successIds)).toEqual([[], [LEAF(1)], [LEAF(2)]]);
+    expect((server.savedCheckpoints.at(-1)!.task as any).wordConversion).toEqual({ converted: [LEAF(1), LEAF(2)] });
+
+    fake.render = null;
+    delete fake.sectionBodies[LEAF(1)];
+    const missing = await runServer(fakeAgent({ resumed: true }).agent, { checkpoint: { agent: {}, task: cleaned() }, objectStore: STORE });
+    expect(missing.error).toMatchObject({ code: 'TECHNICAL_PLAN_CONTENT_INVALID', message: `小节 ${label(0)} 转 Word 失败：正文不存在` });
+  });
+
+  it('打开了格式自检时停在格式自检之前（8.10h 接入之前）；没有模板、导出服务不可用、签名不符、已转换的小节不在本轮目标中时失败', async () => {
+    fake.state = baseState({ contentGenerationRuntime: structuredClone(runtime), contentGenerationOptions: { ...OPTIONS, layoutCheck: true } });
+    const layout = await runServer(fakeAgent({ resumed: true }).agent, { checkpoint: { agent: {}, task: cleaned() }, objectStore: STORE });
+    expect(layout.error).toMatchObject({ code: 'TECHNICAL_PLAN_CONTENT_STAGE_UNAVAILABLE', message: '正文已保存；格式自检尚未开放，暂时无法继续生成正文' });
+    expect(fake.conversionCalls).toEqual([]);
+    fake.state = baseState({ contentGenerationRuntime: structuredClone(runtime) });
+
+    fake.exportFormat = null;
+    const template = await runServer(fakeAgent({ resumed: true }).agent, { checkpoint: { agent: {}, task: cleaned() }, objectStore: STORE });
+    expect(template.error).toMatchObject({ code: 'TECHNICAL_PLAN_TEMPLATE_REQUIRED' });
+    fake.exportFormat = { page: {} };
+
+    const unavailable = await runServer(fakeAgent({ resumed: true }).agent, { checkpoint: { agent: {}, task: cleaned() } });
+    expect(unavailable.error).toMatchObject({ code: 'EXPORT_UNAVAILABLE' });
+
+    fake.conversionSignature = 'other';
+    const changed = await runServer(fakeAgent({ resumed: true }).agent, { checkpoint: { agent: {}, task: cleaned() }, objectStore: STORE });
+    expect(changed.error).toMatchObject({ code: 'TECHNICAL_PLAN_INPUT_CHANGED' });
+    fake.conversionSignature = null;
+
+    const foreign = await runServer(fakeAgent({ resumed: true }).agent, { checkpoint: { agent: {}, task: cleaned({ wordConversion: { converted: [OTHER] } }) }, objectStore: STORE });
+    expect(foreign.error).toMatchObject({ code: 'TECHNICAL_PLAN_FAILED' });
+    expect(fake.rendered).toEqual([]);
+  });
+
+  describe('Word 转换中失败后重试（与桌面版 continuingConversion 相同）', () => {
+    const FAILED = '00000000-0000-4000-8000-0000000000f1';
+    const SOURCE = { version: 1, session: 's.jsonl', stage: 'auditing', stageIndex: 3, promptedStage: 'auditing', snapshot: 'snap-1' };
+
+    it('不打开沙箱，接着转换（跳过已转换的小节）；开始日志与桌面版相同；检查点带上失败任务的 Agent 现场', async () => {
+      const failedTask = cleaned({ wordConversion: { converted: [LEAF(1)] } });
+      fake.retry = { jobId: FAILED, regenerate: false, state: structuredClone(SOURCE), task: structuredClone(failedTask) };
+      // 已转换的 LEAF(1) 为成功，其余还不是（桌面版 tasksToRun 为没有成功的小节）。
+      const sections = { [LEAF(1)]: { id: LEAF(1), title: 't', status: 'success', content: '', error: null } };
+      const converting = { ...runtime, phase: 'word-converting', html_output: { word_sections: [{ section_id: OTHER }, { section_id: LEAF(1) }] }, pending_item_ids: [] };
+      fake.state = baseState({ contentGenerationRuntime: structuredClone(converting), contentGenerationSections: sections });
+      const desktopRun = await runDesktop(
+        { ...fake.state, contentGenerationRuntime: { ...converting, html_output: { workspace_dir: '/nonexistent', word_output_dir: '/nonexistent', word_sections: [] } } },
+        null,
+        { retryFailedSections: true },
+      );
+      const { agent, record } = fakeAgent();
+      const server = await runServer(agent, { retryOf: FAILED, objectStore: STORE });
+      expect(server.error).toBeNull();
+      expect(record.opened).toEqual([]);
+      expect(fake.rendered).toHaveLength(5);
+      const startLogs = server.logs.slice(0, server.logs.indexOf('全文一致性审计为必做阶段，正文扩写完成后将使用 Agent 检查并修复事实冲突。') + 1);
+      expect(startLogs.slice(0, 2)).toEqual(['准备生成正文，共 6 个小节。', '开始重试 5 个失败或未完成正文小节。']);
+      expect(desktopRun.logs.slice(0, startLogs.length)).toEqual(startLogs);
+      expect(server.logs.slice(startLogs.length, startLogs.length + 2)).toEqual(['开始批量转换 Word，每个小节单独转换（只检查能否转换，不保存文件）。', `Word 已转换：${label(1)}（2/6）。`]);
+      expect(server.savedCheckpoints[0]).toEqual({ agent: SOURCE, task: cleaned({ wordConversion: { converted: [LEAF(1), LEAF(2)] } }) });
+    });
+
+    it('去表格已结束、还没有开始转换（例如格式自检停下）或转换已结束：不能重试', async () => {
+      for (const task of [cleaned(), cleaned({ wordConversion: { converted: AI_LEAVES, saved: true } })]) {
+        fake.retry = { jobId: FAILED, regenerate: false, state: structuredClone(SOURCE), task };
+        const server = await runServer(fakeAgent().agent, { retryOf: FAILED, objectStore: STORE });
+        expect(server.error).toMatchObject({ code: 'TECHNICAL_PLAN_CONTENT_RETRY_UNAVAILABLE' });
+      }
+      expect(fake.rendered).toEqual([]);
+    });
+  });
+
+  it('运行进度（contentRuntimeForWordConversion）：没有运行进度或 Word 输出不合法时按空处理', () => {
+    const now = new Date('2026-12-08T00:00:00.000Z');
+    expect(conversionStage.contentRuntimeForWordConversion(null, { targetIds: [LEAF(1)], convertedIds: [LEAF(1)], phase: 'word-converting', now })).toEqual({
+      html_output: { word_sections: [{ section_id: LEAF(1) }] },
+      pending_item_ids: [],
+      phase: 'word-converting',
+      updated_at: now.toISOString(),
+    });
+    expect(
+      conversionStage.contentRuntimeForWordConversion(
+        { html_output: { workspace_dir: 'w', word_sections: ['bad', { section_id: 1 }, { section_id: OTHER, file: 'a.docx' }] }, pending_item_ids: [LEAF(1), 2] },
+        { targetIds: [LEAF(1)], convertedIds: [], phase: 'word-completed', now },
+      ),
+    ).toEqual({ html_output: { word_sections: [{ section_id: OTHER, file: 'a.docx' }] }, pending_item_ids: [LEAF(1)], phase: 'word-completed', updated_at: now.toISOString() });
   });
 });

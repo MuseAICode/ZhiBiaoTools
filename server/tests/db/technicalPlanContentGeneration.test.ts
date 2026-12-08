@@ -2,18 +2,20 @@
 // - Store：contentGenerationInputSignature 覆盖的内容（目录、目录的字数控制快照、正文生成选项、引用的知识库文档、招标解析项、全局事实、原方案；
 //   步骤与正文生成自己写入的编排、状态、运行进度不影响），saveContentPlanningResult 在签名不符时不写入、相符时整体写入编排（不在目录中的跳过）
 //   与运行进度；
-// - 任务（假 Agent、真实数据库）：基础编排写入的编排与运行进度，之后以 TECHNICAL_PLAN_CONTENT_STAGE_UNAVAILABLE 失败；状态中的
-//   contentGenerationTask；全部可以复用时不打开沙箱；全文重新生成；
+// - 任务（假 Agent、真实数据库）：基础编排写入的编排与运行进度，之后的各阶段与小节 Word 转换（8.10g3：读入库正文与模板配置，小节
+//   成功状态与转换记录写入数据库，Agent 的现场随检查点保留），任务成功；状态中的 contentGenerationTask；全部可以复用时直接写作；
+//   全文重新生成；
 // - 接口：POST .../content-generation 的前置检查（文案与桌面版相同）、202、正文生成的 Agent 任务上限、请求体字段、互斥；清空时取消；
 // - 失败后重试（8.10b2）：contentGenerationRetryable 与 POST .../content-generation/retry（接着失败任务的会话、保留阶段与草稿；不能重试的
-//   各种情形 409；其他组织 404）；写作阶段失败后的重试（8.10c3c2：不再编排，保留已写出的正文，入库后不再可以重试）；
+//   各种情形 409；其他组织 404）；写作阶段失败后的重试（8.10c3c2：不再编排，保留已写出的正文，入库后不再可以重试）；Word 转换中失败后的
+//   重试（8.10g3：不打开沙箱，跳过已转换的小节）；
 // - 输入签名含选用的正文模板（8.10c3c2：改选模板、修改模板的内容时改变）。
 // 与桌面版逐项对照见 tests/technicalPlan/contentGenerationJob.test.ts。
 import { createHash, randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import type { FastifyInstance } from 'fastify';
 import { sql, type Kysely } from 'kysely';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { AGENT_TASK_LIMITS } from '../../src/agent/budget.ts';
 import type { AgentRun, AgentStageOptions, JobAgent } from '../../src/agent/execution.ts';
 import { buildApp } from '../../src/app.ts';
@@ -58,6 +60,21 @@ import { connect, createTestDatabase, type TestDatabase } from './harness.ts';
 import { testLogger } from './jobFixtures.ts';
 import { restoreContentImageAssets } from '../../src/technicalPlan/contentImageArtifacts.ts';
 import { createContentImageAssets } from '../../src/technicalPlan/contentSectionImageRender.ts';
+
+// 小节 Word 转换（8.10g3）：export-section 沙箱中的转换换成记录输入的假实现（真实沙箱见 tests/sandbox/docker/exportSection.test.ts），
+// 读取正文、模板配置与写入状态都用真实数据库。conversionFail 中的正文转换时失败。
+const conversion = vi.hoisted(() => ({ rendered: [] as { html: string; exportFormat: unknown; assets: unknown }[], fail: null as string | null }));
+vi.mock('../../src/export/section.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/export/section.ts')>()),
+  renderContentSectionDocx: async (_context: unknown, _store: unknown, input: { html: string; exportFormat: unknown; assets: unknown }) => {
+    if (conversion.fail !== null && input.html.includes(conversion.fail)) {
+      const { JobError: Failure } = await import('../../src/jobs/definitions.ts');
+      throw new Failure('EXPORT_FAILED', '导出失败，请检查正文内容后重试');
+    }
+    conversion.rendered.push(structuredClone(input));
+    return { docx: Buffer.from('docx'), blockCount: 1, imageWarnings: [] };
+  },
+}));
 
 const PASSWORD = 'quiet-harbor-maple-91';
 
@@ -519,6 +536,44 @@ describe('Store', () => {
     expect(await saveContentPlanningResult(appDb, other.context, projectId, { plans, runtime }, signature)).toBe(false);
   });
 
+  it('saveContentWordConversion / readContentExportFormat（8.10g3）：签名不符时不写入；相符时给出的小节写为成功（错误清空、不在目录中的跳过、其余不动）并替换运行进度；模板配置经规范化，未选择时为 null；其他组织读写不了', async () => {
+    const { saveContentWordConversion, readContentExportFormat } = await import('../../src/technicalPlan/store.ts');
+    const { normalizeExportFormat } = await import('../../src/templates/exportFormat.ts');
+    const member = await newOrg();
+    const projectId = await fixture(member);
+    await saveContentSections(appDb, member.context, projectId, { [LEAVES[0]!]: { status: 'error', error: '上次失败' }, [LEAVES[2]!]: { status: 'idle' } });
+    const signature = await contentGenerationInputSignature(appDb, member.context, projectId);
+    const runtime = { generation_started: true, phase: 'word-converting', html_output: { word_sections: [{ section_id: LEAVES[0] }] } };
+    expect(await saveContentWordConversion(appDb, member.context, projectId, { successIds: [LEAVES[0]!], runtime }, 'other')).toBe(false);
+    expect((await loadTechnicalPlan(appDb, member.context, projectId)).contentGenerationSections[LEAVES[0]!]).toMatchObject({ status: 'error', error: '上次失败' });
+    expect(await saveContentWordConversion(appDb, member.context, projectId, { successIds: [LEAVES[0]!, LEAVES[1]!, randomUUID()], runtime }, signature)).toBe(true);
+    const state = await loadTechnicalPlan(appDb, member.context, projectId);
+    expect(state.contentGenerationSections[LEAVES[0]!]).toMatchObject({ status: 'success' });
+    expect(state.contentGenerationSections[LEAVES[0]!]!.error ?? null).toBeNull();
+    expect(state.contentGenerationSections[LEAVES[1]!]).toMatchObject({ status: 'success' });
+    expect(state.contentGenerationSections[LEAVES[2]!]).toMatchObject({ status: 'idle' });
+    expect(state.contentGenerationRuntime).toEqual(runtime);
+    await expect(saveContentWordConversion(appDb, member.context, projectId, { successIds: ['1.1'], runtime }, signature)).rejects.toThrow(TypeError);
+
+    // 模板配置：生成配置选用的系统模板，经 normalizeExportFormat。
+    const template = await superuser
+      .selectFrom('technical_plan_generation_config as c')
+      .innerJoin('export_templates as t', 't.id', 'c.export_template_id')
+      .select('t.config')
+      .where('c.project_id', '=', projectId)
+      .executeTakeFirstOrThrow();
+    expect(await readContentExportFormat(appDb, member.context, projectId)).toEqual(normalizeExportFormat(template.config));
+
+    // 其他组织读写不了。
+    const other = await newOrg();
+    expect(await saveContentWordConversion(appDb, other.context, projectId, { successIds: [LEAVES[2]!], runtime: {} }, signature)).toBe(false);
+    expect(await readContentExportFormat(appDb, other.context, projectId)).toBeNull();
+    expect((await loadTechnicalPlan(appDb, member.context, projectId)).contentGenerationSections[LEAVES[2]!]).toMatchObject({ status: 'idle' });
+
+    await saveGenerationConfig(appDb, member.context, projectId, { exportTemplateId: null });
+    expect(await readContentExportFormat(appDb, member.context, projectId)).toBeNull();
+  });
+
   it('saveContentWritingResult（8.10c3c1）：签名不符时不写入；相符时在同一事务中经白名单写入各节正文与运行进度；不能入库的正文整体不写；其他组织写不进', async () => {
     const member = await newOrg();
     const projectId = await fixture(member);
@@ -836,15 +891,16 @@ describe('Store', () => {
 });
 
 describe('任务', () => {
-  it('基础编排写入编排与运行进度，同一会话中进入写作阶段，正文经白名单逐节入库、运行进度写入字数，之后以 TECHNICAL_PLAN_CONTENT_STAGE_UNAVAILABLE 失败；状态中返回任务；编排全部可以复用时直接进入写作', async () => {
+  it('基础编排写入编排与运行进度，同一会话中进入写作阶段，正文经白名单逐节入库、运行进度写入字数，之后逐节转换 Word、写入小节成功状态，任务成功；状态中返回任务；编排全部可以复用时直接进入写作', async () => {
     const owner = await newOrg();
     const projectId = await fixture(owner);
     const started = await call(owner, 'POST', planUrl(projectId, '/content-generation'));
     expect(started.statusCode, started.body).toBe(202);
     const jobId = started.json().job.id as string;
+    conversion.rendered = [];
     const { status, error, record, logs } = await execute(owner, projectId, jobId, planningOutput(LEAVES));
-    expect(status).toBe('failed');
-    expect(error).toMatchObject({ code: 'TECHNICAL_PLAN_CONTENT_STAGE_UNAVAILABLE' });
+    expect(error).toBeNull();
+    expect(status).toBe('succeeded');
     expect(record.opened).toBe(1);
     expect(JSON.parse(record.files.get('正文编排目标.json')!)).toEqual({ target_ids: LEAVES });
     expect(record.files.get('正文编排结果.json')).toBe('');
@@ -855,8 +911,28 @@ describe('任务', () => {
     expect(LEAVES.map((id) => state.contentGenerationPlans[id]!.plan.target_words)).toEqual([751, 1500, 2249]);
     expect(LEAVES.map((id) => state.contentGenerationPlans[id]!.plan.image_needed)).toEqual([true, false, false]);
     expect(LEAVES.map((id) => (state.contentGenerationPlans[id]!.plan.table as { needed: boolean }).needed)).toEqual([false, true, false]);
-    // 写作阶段（8.10c3c1）：正文经白名单规范化后入库（链接与样式被清除、文字保留），字数写进运行进度。
-    expect(state.contentGenerationRuntime).toMatchObject({ generation_started: true, phase: 'generating', completed_stages: ['planning'] });
+    // 写作阶段（8.10c3c1）：正文经白名单规范化后入库（链接与样式被清除、文字保留），字数写进运行进度。之后的 Word 转换（8.10g3）：阶段为
+    // word-completed，转换记录为本轮目标（目录顺序），各节为成功。
+    expect(state.contentGenerationRuntime).toMatchObject({
+      generation_started: true,
+      phase: 'word-completed',
+      completed_stages: ['planning'],
+      pending_item_ids: [],
+      html_output: { word_sections: LEAVES.map((id) => ({ section_id: id })) },
+    });
+    expect(LEAVES.map((id) => state.contentGenerationSections[id]?.status)).toEqual(['success', 'success', 'success']);
+    // 转换的是入库正文（结构完整，原样），模板为生成配置选用的系统模板（规范化后的配置），没有配图。
+    expect(conversion.rendered.map((item) => item.html)).toEqual(LEAVES.map((_, index) => `<!-- app:block -->\n<p id="s_p001">第 ${index + 1} 节说明施工组织安排。</p>`));
+    const { readContentExportFormat } = await import('../../src/technicalPlan/store.ts');
+    const exportFormat = await readContentExportFormat(appDb, owner.context, projectId);
+    expect(exportFormat).not.toBeNull();
+    expect(conversion.rendered.every((item) => JSON.stringify(item.exportFormat) === JSON.stringify(exportFormat) && JSON.stringify(item.assets) === '[]')).toBe(true);
+    expect(logs.slice(-6)).toEqual([
+      `小节全部完成，共 ${LEAVES.length} 节。`,
+      '开始批量转换 Word，每个小节单独转换（只检查能否转换，不保存文件）。',
+      ...LEAVES.map((_, index) => expect.stringMatching(new RegExp(`^Word 已转换：.+（${index + 1}/${LEAVES.length}）。$`))),
+      `转换完成，共 ${LEAVES.length} 个小节。`,
+    ]);
     const words = state.contentGenerationRuntime!.section_words as Record<string, number>;
     expect(Object.keys(words).sort()).toEqual([...LEAVES].sort());
     for (const [index, id] of LEAVES.entries()) {
@@ -871,14 +947,27 @@ describe('任务', () => {
     expect(record.prompts).toHaveLength(3);
     expect(record.prompts[1]).toContain('基础编排已由程序处理并保存');
     expect(record.prompts[2]).toContain('现在执行全文一致性审计');
-    expect(state.contentGenerationTask).toMatchObject({ id: jobId, type: 'content-generation', status: 'failed', error: { code: 'TECHNICAL_PLAN_CONTENT_STAGE_UNAVAILABLE' } });
-    expect((await jobRow(jobId)).checkpoint.task).toMatchObject({ signature: expect.any(String), planningTargetIds: LEAVES, planned: true, targetIds: LEAVES, writing: { saved: true } });
+    expect(state.contentGenerationTask).toMatchObject({ id: jobId, type: 'content-generation', status: 'succeeded' });
+    expect(state.contentGenerationRetryable).toBe(false);
+    // 转换期间的检查点带上 Agent 的现场（之后的正文生成据此续用会话）。
+    const finished = (await jobRow(jobId)).checkpoint;
+    expect(finished.agent).toEqual(AGENT_STATE);
+    expect(finished.task).toMatchObject({ signature: expect.any(String), planningTargetIds: LEAVES, planned: true, targetIds: LEAVES, writing: { saved: true }, tableCleanup: { saved: true }, wordConversion: { converted: LEAVES, saved: true } });
 
-    // 再次开始：编排全部可以复用，不交给 Agent 编排，直接进入写作。
+    // 全部成功后再次开始：没有待生成的小节，任务直接成功（与桌面版相同）。
+    const idle = await call(owner, 'POST', planUrl(projectId, '/content-generation'), { regenerate: false });
+    expect(idle.statusCode, idle.body).toBe(202);
+    const nothing = await execute(owner, projectId, idle.json().job.id, planningOutput(LEAVES));
+    expect(nothing.status).toBe('succeeded');
+    expect(nothing.record.opened).toBe(0);
+    expect(nothing.logs.at(-1)).toBe('本次没有待生成的 AI 小节。');
+
+    // 小节状态清除后再次开始：编排全部可以复用，不交给 Agent 编排，直接进入写作。
+    await saveContentSections(appDb, owner.context, projectId, null);
     const again = await call(owner, 'POST', planUrl(projectId, '/content-generation'), { regenerate: false });
     expect(again.statusCode, again.body).toBe(202);
     const second = await execute(owner, projectId, again.json().job.id, planningOutput(LEAVES));
-    expect(second.error).toMatchObject({ code: 'TECHNICAL_PLAN_CONTENT_STAGE_UNAVAILABLE' });
+    expect(second.status).toBe('succeeded');
     expect(second.record.opened).toBe(1);
     // 写作与一致性审计（8.10f4）。
     expect(second.record.prompts).toHaveLength(2);
@@ -1000,8 +1089,8 @@ describe('失败后重试（8.10b2）', () => {
     expect(locked.json().error.code).toBe('JOB_LOCKED');
 
     const { status, error, record, logs } = await execute(owner, projectId, retryId, planningOutput(LEAVES), { snapshot });
-    expect(status).toBe('failed');
-    expect(error).toMatchObject({ code: 'TECHNICAL_PLAN_CONTENT_STAGE_UNAVAILABLE' });
+    expect(error).toBeNull();
+    expect(status).toBe('succeeded');
     const source = (await jobRow(failedId)).checkpoint as { agent: Record<string, unknown> };
     expect(record.openOptions).toEqual([{ continueFrom: source.agent, retainStages: true }]);
     // 材料重新放入，结果文件不清空（保留草稿）。
@@ -1010,7 +1099,7 @@ describe('失败后重试（8.10b2）', () => {
     expect(record.prompts[0]).toBe('继续之前的任务');
     expect(logs).toContain(`开始重试 ${LEAVES.length} 个失败或未完成正文小节。`);
     expect(Object.keys((await loadTechnicalPlan(appDb, owner.context, projectId)).contentGenerationPlans).sort()).toEqual([...LEAVES].sort());
-    // 编排已保存：不再可以重试。
+    // 任务成功：不再可以重试。
     expect((await loadTechnicalPlan(appDb, owner.context, projectId)).contentGenerationRetryable).toBe(false);
     const again = await call(owner, 'POST', planUrl(projectId, '/content-generation/retry'));
     expect(again.statusCode).toBe(409);
@@ -1036,7 +1125,7 @@ describe('失败后重试（8.10b2）', () => {
     expect(retried.statusCode, retried.body).toBe(202);
     const retryId = retried.json().job.id as string;
     const { error, record, logs } = await execute(owner, projectId, retryId, planningOutput(LEAVES), { snapshot, workspace: failed.record.workspace });
-    expect(error).toMatchObject({ code: 'TECHNICAL_PLAN_CONTENT_STAGE_UNAVAILABLE' });
+    expect(error).toBeNull();
     const source = (await jobRow(failedId)).checkpoint as { agent: Record<string, unknown> };
     expect(record.openOptions).toEqual([{ continueFrom: source.agent, retainStages: true }]);
     // 不再编排：写作阶段一条提示词（按失败任务记下的交接方式），之后一致性审计；材料不重新放入（只写图片保护记录与一致性台账），编排不变。
@@ -1051,9 +1140,10 @@ describe('失败后重试（8.10b2）', () => {
     for (const [index, id] of LEAVES.entries()) {
       expect((await getSectionBody(appDb, owner.context, projectId, id))!.html).toBe(`<!-- app:block -->\n<p id="s_p001">第 ${index + 1} 节说明施工组织安排。</p>`);
     }
-    // 正文已入库、未开启字数修复时字数校正随即结束，一致性审计提交结论后结束，表格需求不是“不要”时去表格也随即结束：不再可以重试（格式检测等随 8.10h 接入）。
+    // 正文已入库、未开启字数修复时字数校正随即结束，一致性审计提交结论后结束，表格需求不是“不要”时去表格也随即结束，转换后任务成功：
+    // 不再可以重试。
     expect(state.contentGenerationRetryable).toBe(false);
-    expect((await jobRow(retryId)).checkpoint.task).toMatchObject({ writing: { saved: true }, wordAdjust: { tool: null, saved: true }, tableCleanup: { tool: null, saved: true } });
+    expect((await jobRow(retryId)).checkpoint.task).toMatchObject({ writing: { saved: true }, wordAdjust: { tool: null, saved: true }, tableCleanup: { tool: null, saved: true }, wordConversion: { saved: true } });
 
     // 写作阶段失败后模板内容被修改：输入已变化，不能重试。
     const changed = await fixture(owner);
@@ -1158,6 +1248,51 @@ describe('失败后重试（8.10b2）', () => {
     expect(logs[0]).toBe(`继续正文任务，共 ${LEAVES.length} 个小节。`);
     expect(logs[1]).toMatch(/^文本模型并发上限：/);
     expect((await jobRow(retryId)).checkpoint.task).toMatchObject({ tableCleanup: (failedTask as { tableCleanup: unknown }).tableCleanup });
+  });
+
+  it('Word 转换中失败后可以重试（8.10g3）：已转换的小节保留成功状态；重试不打开沙箱、跳过已转换的小节，检查点带上失败任务的 Agent 现场；成功后不再可以重试', async () => {
+    const owner = await newOrg();
+    const projectId = await fixture(owner);
+    const snapshot = await insertSnapshot(owner, projectId);
+    const failedId = (await call(owner, 'POST', planUrl(projectId, '/content-generation'))).json().job.id as string;
+    // 第 2 节转换失败。
+    conversion.fail = '第 2 节';
+    conversion.rendered = [];
+    let failed;
+    try {
+      failed = await execute(owner, projectId, failedId, planningOutput(LEAVES), { snapshot });
+    } finally {
+      conversion.fail = null;
+    }
+    expect(failed.status).toBe('failed');
+    expect(failed.error).toMatchObject({ code: 'EXPORT_FAILED', message: expect.stringMatching(/^小节 .+ 转 Word 失败：导出失败，请检查正文内容后重试$/) });
+    expect(conversion.rendered).toHaveLength(1);
+    const failedRow = await jobRow(failedId);
+    expect(failedRow.checkpoint.agent).toEqual({ ...AGENT_STATE, snapshot });
+    expect(failedRow.checkpoint.task.wordConversion).toEqual({ converted: [LEAVES[0]] });
+    const failedState = await loadTechnicalPlan(appDb, owner.context, projectId);
+    expect(LEAVES.map((id) => failedState.contentGenerationSections[id]?.status)).toEqual(['success', undefined, undefined]);
+    expect(failedState.contentGenerationRuntime).toMatchObject({ phase: 'word-converting', html_output: { word_sections: [{ section_id: LEAVES[0] }] } });
+    expect(failedState.contentGenerationRetryable).toBe(true);
+
+    const retried = await call(owner, 'POST', planUrl(projectId, '/content-generation/retry'));
+    expect(retried.statusCode, retried.body).toBe(202);
+    const retryId = retried.json().job.id as string;
+    conversion.rendered = [];
+    const { status, error, record, logs } = await execute(owner, projectId, retryId, planningOutput(LEAVES), { snapshot });
+    expect(error).toBeNull();
+    expect(status).toBe('succeeded');
+    expect(record.opened).toBe(0);
+    expect(conversion.rendered).toHaveLength(2);
+    expect(logs.slice(0, 2)).toEqual([`准备生成正文，共 ${LEAVES.length} 个小节。`, '开始重试 2 个失败或未完成正文小节。']);
+    expect(logs).not.toContain(`小节全部完成，共 ${LEAVES.length} 节。`);
+    const retryRow = await jobRow(retryId);
+    expect(retryRow.checkpoint.agent).toEqual(failedRow.checkpoint.agent);
+    expect(retryRow.checkpoint.task.wordConversion).toEqual({ converted: LEAVES, saved: true });
+    const state = await loadTechnicalPlan(appDb, owner.context, projectId);
+    expect(LEAVES.map((id) => state.contentGenerationSections[id]?.status)).toEqual(['success', 'success', 'success']);
+    expect(state.contentGenerationRuntime).toMatchObject({ phase: 'word-completed', html_output: { word_sections: LEAVES.map((id) => ({ section_id: id })) } });
+    expect(state.contentGenerationRetryable).toBe(false);
   });
 
   it('不能重试：没有失败的任务、会话不能续用（快照被替换或没有检查点）、输入已变化、前置条件不满足；全文重新生成的重试沿用 regenerate', async () => {
