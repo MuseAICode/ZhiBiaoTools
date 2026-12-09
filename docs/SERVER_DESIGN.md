@@ -1282,6 +1282,19 @@ Agent 在写作阶段写完全部正文与配图后调用 `check-word-count` 统
 
 导出自检 Word 与测量随 8.10h2，补写工具的执行随 8.10h3，接入任务随 8.10h4。
 
+### 7.72 实现（路线图 8.10h2）：自检 Word 与测量
+
+整本组装的自检模式在 `server/src/export/documentHtml.ts`（`assembleDocumentHtml(snapshot, { layoutCheck })`），导出与测量在 `server/src/technicalPlan/contentLayoutInspection.ts`，取代桌面版 `technicalPlanExport.build({ layoutCheck: true })` 与 `contentGenerationLayout.cjs` 的 `runContentLayoutCheck` 中的检测与复查。
+
+- **组装**：与桌面版逐条相同（按桌面版预先生成的对照数据核对，见 7.43 节的做法）。AI 小节读调用方给出的工作区当前正文：文件不存在、为空、图片缺少 `data-app-asset-ref` 或没有对应的图片产物（按“图片文件不存在”）、结构不完整（列前三处）时整本失败（`EXPORT_LAYOUT_SECTION_INVALID`，说明与桌面版相同）；逐个顶层元素与每个标题前写 `<p>APPMARKLAYOUT:app_layout_<序号></p>`（正文块先于标题编号），来源（`LayoutSource`）随结果返回。配图引用只认工作区内的相对路径、且是配图工具写入的（`ContentImageAssets` 中有对应关系），换成小写的图片产物 id；人工正文与非自检的组装不变。
+- **导出**：export-document 沙箱（与整本导出相同的模板、输入规则与失败代码，不更新任务进度）。AI 小节引用的配图必须全部是本项目可见的图片产物，否则不创建沙箱、自检失败（`TECHNICAL_PLAN_LAYOUT_IMAGE_UNAVAILABLE`，桌面版图片文件不存在时同样失败）；人工正文中的图片与整本导出相同。
+- **测量与分析**：render-layout 沙箱（7.38 节的 `renderWordLayout`，只放入导出的 docx，版式 JSON 按不可信输入校验）→ `analyzeLayout`（7.71 节），模板为横向且两栏时按两栏分析。
+- **状态**：`runContentLayoutCheck` 与桌面版相同：`checking` 时检测，`rechecking` 时复查，其余状态不检测。
+- 失败一律抛 `JobError`（代码由组装、export、render-layout 各自决定，不采用沙箱输出的文字），任务随之失败（与桌面版自检失败相同）；中止抛 `JobInterruptedError`。
+- 正文中写有 `APPMARKLAYOUT:` 文字的段落同样会被转换器当作定位标记（与桌面版相同）；伪造的标记只能把留白归到已有的来源，补写只针对本轮目标小节的图片块、写回前重新定位，不扩大可写的范围。
+
+本模块不读工作区；读取各节正文、同一轮使用同一份目录与模板快照、状态随检查点保存随 8.10h4。
+
 ## 8. 部署架构
 
 ### 8.0 部署位置（已决定，第 9 节第 13、14 项）
