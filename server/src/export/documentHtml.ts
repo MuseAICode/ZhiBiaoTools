@@ -9,13 +9,18 @@
 //   远程地址、data:、本机路径等一律不读取（服务端不能按用户给的地址发请求或读文件），原位改为“图片无法导出”的提示，
 //   与桌面版读取失败时相同。产物是否属于本项目、是否可见，由整本导出任务（7.4e）在 RLS 下解析，这里只收集引用；
 // - ai-generate 小节：正文在 Agent 工作区（第 8 步），之前一律按桌面版“正文未生成”处理（仅保留标题并提示）；
-// - 格式自检（layoutCheck，定位标记 APPMARKLAYOUT）随第 8 步，这里不做；
+// - 格式自检（layoutCheck，8.10h2）：与桌面版 build({ layoutCheck: true }) 相同，AI 小节读调用方给出的工作区当前正文（严格校验：
+//   文件不存在、为空、图片缺少引用或没有对应的图片产物、结构不完整时整本失败），逐个顶层元素与每个标题前写
+//   <p>APPMARKLAYOUT:app_layout_<序号></p> 定位标记，来源（LayoutSource）随结果返回；配图引用换成图片产物 id。结果由
+//   tests/export/documentLayoutCheck.test.ts 按桌面版预先生成的对照数据（tests/export/fixtures/documentLayoutCheckCases.json）核对；
 // - 组装失败抛 DocumentHtmlError（代码 + 给用户看的原因），不是普通 Error。
 import MarkdownIt from 'markdown-it';
 import cjkFriendly from 'markdown-it-cjk-friendly';
 import taskLists from 'markdown-it-task-lists';
-import { defaultTreeAdapter, parseFragment, serialize, type DefaultTreeAdapterTypes } from 'parse5';
+import { defaultTreeAdapter, parseFragment, serialize, serializeOuter, type DefaultTreeAdapterTypes } from 'parse5';
 import type { TechnicalPlanExportTemplateScope } from '../db/schema.ts';
+import type { LayoutSource } from '../technicalPlan/contentLayoutCheck.ts';
+import { childrenOf, descendants, findHtmlStructureIssues } from '../technicalPlan/htmlStructure.ts';
 import type { TechnicalPlanOutlineItem } from '../technicalPlan/outline.ts';
 
 type Node = DefaultTreeAdapterTypes.Node;
@@ -71,6 +76,23 @@ export interface DocumentHtml {
   imageSections: Map<string, string[]>;
   /** 小节 → 组装阶段就无法导出的图片原因（每张一条）。 */
   imageFailures: Map<string, string[]>;
+  /** 格式自检的定位标记来源（按序号；不是格式自检时为空）。 */
+  layoutSources: LayoutSource[];
+  /** 格式自检时 AI 小节引用的产物 id（按首次出现的顺序、不重复；不是格式自检时为空），必须全部可见。 */
+  layoutAssetRefs: string[];
+}
+
+/**
+ * 格式自检的输入（8.10h2）：AI 小节的工作区当前正文与配图的产物 id。正文是 Agent 写出的不可信内容，只按固定规则解析。
+ */
+export interface DocumentLayoutCheck {
+  /** AI 叶子 id → 工作区中 正文/<encodeURIComponent(id)>.html 的内容；文件不存在时没有这一项或为 null。 */
+  readonly sections: ReadonlyMap<string, string | null>;
+  /**
+   * img 的 data-app-asset-ref（原文）→ 对应的图片产物 id（小写 uuid）；不合格、工作区中没有该图片或没有对应的产物时为
+   * undefined（按桌面版“图片文件不存在”处理）。
+   */
+  imageArtifactId(reference: string): string | undefined;
 }
 
 export interface ExportImageWarning {
@@ -218,6 +240,70 @@ function renderManualSection(content: string, refs: string[], failures: string[]
   return serialize(fragment);
 }
 
+/** 格式自检时 AI 小节的问题（桌面版 readAiSection 的 detail 与结构检查），整本失败。 */
+export const LAYOUT_SECTION_INVALID_CODE = 'EXPORT_LAYOUT_SECTION_INVALID';
+
+class LayoutSectionError extends Error {}
+
+/** 与桌面版 aiSectionFile 相同（AI 叶子的正文文件按稳定 ID 命名）。 */
+export function aiSectionFile(id: string): string {
+  return `正文/${encodeURIComponent(id)}.html`;
+}
+
+// domutils 的 textContent（cheerio 的 text()）：文本节点的文字，元素取全部后代（含 template 的内容），注释为空。
+function textContent(node: ChildNode): string {
+  if (node.nodeName === '#text') return (node as DefaultTreeAdapterTypes.TextNode).value;
+  if (!isElement(node)) return '';
+  return childrenOf(node).map(textContent).join('');
+}
+
+/**
+ * 格式自检时的一个 AI 小节（桌面版 build 的 layoutCheck 分支）：先按桌面版 readAiSection 检查文件与图片（顺序相同），再检查结构
+ * （只列前三处），把配图引用换成产物 id，逐个顶层元素（cheerio 的 children()：只有元素）写定位标记。
+ */
+function layoutCheckSection(
+  id: string,
+  layoutCheck: DocumentLayoutCheck,
+  mark: (html: string, source: Omit<LayoutSource, 'name'>) => string,
+): { body: string; refs: string[] } {
+  const file = aiSectionFile(id);
+  const html = layoutCheck.sections.get(id);
+  if (html === undefined || html === null) throw new LayoutSectionError(`正文文件不存在：${file}`);
+  if (!html.trim()) throw new LayoutSectionError(`正文文件为空：${file}`);
+  const fragment = parseFragment(html);
+  const refs: string[] = [];
+  const images = descendants(fragment).filter((node) => node.tagName === 'img');
+  for (const img of images) {
+    const reference = getAttribute(img, 'data-app-asset-ref');
+    if (!reference) throw new LayoutSectionError('图片缺少 data-app-asset-ref');
+    const artifactId = layoutCheck.imageArtifactId(reference);
+    if (artifactId === undefined) throw new LayoutSectionError(`图片文件不存在：${reference}`);
+    refs.push(artifactId.toLowerCase());
+  }
+  const problems = findHtmlStructureIssues(html);
+  if (problems.length) throw new LayoutSectionError(`正文结构不完整：${problems.slice(0, 3).join('；')}`);
+  images.forEach((img, index) => {
+    const attribute = img.attrs.find((item) => !item.prefix && item.name === 'data-app-asset-ref');
+    if (attribute) attribute.value = refs[index]!;
+  });
+  const body = fragment.childNodes
+    .filter(isElement)
+    .map((node, blockIndex) => {
+      const figures = descendants(node).filter((child) => child.tagName === 'figure');
+      if (node.tagName === 'figure') figures.unshift(node);
+      return mark(serializeOuter(node), {
+        section_id: id,
+        file,
+        block_index: blockIndex,
+        image: figures.length > 0,
+        figure_ids: figures.flatMap((figure) => getAttribute(figure, 'id') ?? []),
+        text: textContent(node).slice(0, 160),
+      });
+    })
+    .join('\n');
+  return { body, refs };
+}
+
 interface Range {
   html: string;
   useTemplate: boolean;
@@ -228,8 +314,11 @@ interface Range {
  * 按目录顺序组装整本 HTML（桌面版 technicalPlanExport.build 的组装部分）：封面两行、每节一个带目录编号
  * （data-app-outline-number）的标题加正文，相邻同样式的节合并为一个 section（data-app-export-template /
  * data-app-export-page-template）。目录为空或标题超过六级时抛 DocumentHtmlError。
+ * 给出 layoutCheck 时为格式自检的组装（见文件头）：AI 小节有问题时抛 DocumentHtmlError（LAYOUT_SECTION_INVALID_CODE，
+ * 说明与桌面版相同）。
  */
-export function assembleDocumentHtml(snapshot: DocumentSnapshot): DocumentHtml {
+export function assembleDocumentHtml(snapshot: DocumentSnapshot, options: { layoutCheck?: DocumentLayoutCheck } = {}): DocumentHtml {
+  const { layoutCheck } = options;
   const aiOnly = snapshot.exportTemplateScope === 'ai-only';
   const entries = collectOutlineExportEntries(snapshot.outline, aiOnly);
   const first = entries[0];
@@ -239,7 +328,15 @@ export function assembleDocumentHtml(snapshot: DocumentSnapshot): DocumentHtml {
   const assetRefs = new Set<string>();
   const imageSections = new Map<string, string[]>();
   const imageFailures = new Map<string, string[]>();
+  const layoutSources: LayoutSource[] = [];
+  const layoutAssetRefs = new Set<string>();
   let skippedCount = 0;
+  // 仅自检副本携带定位标记，转换器会将其替换为不可见书签（与桌面版 mark 相同：序号按写入顺序，正文块在标题之前编号）。
+  const mark = (html: string, source: Omit<LayoutSource, 'name'>): string => {
+    const name = `app_layout_${layoutSources.length}`;
+    layoutSources.push({ name, ...source });
+    return `<p>APPMARKLAYOUT:${name}</p>\n${html}`;
+  };
   const append = (html: string, useTemplate: boolean, sectionTemplate: boolean) => {
     const previous = ranges.at(-1);
     if (previous?.useTemplate === useTemplate && previous.sectionTemplate === sectionTemplate) previous.html += `\n${html}`;
@@ -256,7 +353,15 @@ export function assembleDocumentHtml(snapshot: DocumentSnapshot): DocumentHtml {
     let body = '';
     try {
       if (!item.children?.length) {
-        if (item.content_mode === 'ai-generate') {
+        if (item.content_mode === 'ai-generate' && layoutCheck) {
+          const section = layoutCheckSection(item.id, layoutCheck, mark);
+          body = section.body;
+          for (const ref of section.refs) {
+            assetRefs.add(ref);
+            layoutAssetRefs.add(ref);
+            imageSections.set(ref, [...(imageSections.get(ref) ?? []), label]);
+          }
+        } else if (item.content_mode === 'ai-generate') {
           skippedCount += 1;
           warnings.push(`小节 ${label} 未导出正文：${AI_SECTION_PENDING_REASON}`);
           body = '<p><em>[本小节未完成，未导出正文]</em></p>';
@@ -275,14 +380,26 @@ export function assembleDocumentHtml(snapshot: DocumentSnapshot): DocumentHtml {
         }
       }
     } catch (error) {
+      if (error instanceof LayoutSectionError) throw new DocumentHtmlError(LAYOUT_SECTION_INVALID_CODE, `小节 ${label} 导出失败：${error.message}`);
       throw new DocumentHtmlError('EXPORT_SECTION_FAILED', `小节 ${label} 导出失败`, { cause: error });
     }
-    append(`<h${level} data-app-outline-number="${item.number}">${escapeHtml(item.title)}</h${level}>\n${body}`, useTemplate, sectionTemplate);
+    const heading = `<h${level} data-app-outline-number="${item.number}">${escapeHtml(item.title)}</h${level}>`;
+    append(`${layoutCheck ? mark(heading, { section_id: item.id, heading: level }) : heading}\n${body}`, useTemplate, sectionTemplate);
   }
   const html = ranges
     .map((range) => `<section data-app-export-template="${range.useTemplate}" data-app-export-page-template="${range.sectionTemplate}">${range.html}</section>`)
     .join('\n');
-  return { html, sectionCount: entries.length, skippedCount, warnings, assetRefs: [...assetRefs], imageSections, imageFailures };
+  return {
+    html,
+    sectionCount: entries.length,
+    skippedCount,
+    warnings,
+    assetRefs: [...assetRefs],
+    imageSections,
+    imageFailures,
+    layoutSources,
+    layoutAssetRefs: [...layoutAssetRefs],
+  };
 }
 
 /**
