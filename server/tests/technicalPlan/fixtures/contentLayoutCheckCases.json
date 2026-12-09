@@ -1,0 +1,5141 @@
+{
+  "tool": {
+    "name": "supplement-layout-sections",
+    "label": "补写排版留白",
+    "description": "仅在格式补写阶段调用：程序按检测到的留白逐处定位图片块，生成补写段落、核对字数后插在图片前，返回完成情况和未补写位置原因。本阶段只调用本工具，并在本次调用上设置 task_complete=true。",
+    "stage_tools": [
+      "supplement-layout-sections",
+      "report-failure"
+    ],
+    "not_supplementing": "当前不在格式补写阶段"
+  },
+  "locate": [
+    {
+      "name": "按图片标识、前有分隔注释",
+      "html": "<!-- app:block -->\n<p id=\"p1\">第一段</p>\n<!-- app:block -->\n<p id=\"p2\">第二段</p>\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"总体架构图\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>总体架构图</figcaption></figure>",
+      "gap": {
+        "figure_ids": [
+          "fig-1"
+        ],
+        "block_index": 2
+      },
+      "expected": {
+        "leadId": "fig-1_lead",
+        "inserted": false,
+        "insertAt": 76,
+        "preceding": "第一段\n第二段",
+        "caption": "总体架构图"
+      },
+      "found": true
+    },
+    {
+      "name": "前文只取最近两个段落或列表",
+      "html": "<!-- app:block -->\n<p id=\"p1\">甲</p>\n<!-- app:block -->\n<ul id=\"u1\"><li>乙 一</li><li>乙  二</li></ul>\n<!-- app:block -->\n<h3 id=\"h\">小标题</h3>\n<!-- app:block -->\n<p id=\"p3\">丙\n 丁</p>\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图</figcaption></figure>",
+      "gap": {
+        "figure_ids": [
+          "fig-1"
+        ],
+        "block_index": 4
+      },
+      "expected": {
+        "leadId": "fig-1_lead",
+        "inserted": false,
+        "insertAt": 176,
+        "preceding": "乙 一乙 二\n丙 丁",
+        "caption": "图"
+      },
+      "found": true
+    },
+    {
+      "name": "没有分隔注释时插在图片块之前",
+      "html": "<p id=\"p1\">前</p>\n<figure id=\"fig-1\"><img alt=\"图\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图</figcaption></figure>",
+      "gap": {
+        "figure_ids": [
+          "fig-1"
+        ],
+        "block_index": 1
+      },
+      "expected": {
+        "leadId": "fig-1_lead",
+        "inserted": false,
+        "insertAt": 17,
+        "preceding": "前",
+        "caption": "图"
+      },
+      "found": true
+    },
+    {
+      "name": "分隔注释与图片块之间有文字",
+      "html": "<p id=\"p1\">前</p>\n<!-- app:block -->\n文字\n<figure id=\"fig-1\"><img alt=\"图\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图</figcaption></figure>",
+      "gap": {
+        "figure_ids": [
+          "fig-1"
+        ],
+        "block_index": 1
+      },
+      "expected": {
+        "leadId": "fig-1_lead",
+        "inserted": false,
+        "insertAt": 17,
+        "preceding": "前",
+        "caption": "图"
+      },
+      "found": true
+    },
+    {
+      "name": "图片表格中的图片",
+      "html": "<!-- app:block -->\n<p id=\"p1\">前</p>\n<!-- app:block -->\n<table id=\"tbl-1\" data-app-preset=\"imageText\"><tbody><tr><td><figure id=\"fig-2\"><img alt=\"左图\" data-app-asset-ref=\"图片/fig-2.png\"><figcaption>左图</figcaption></figure></td><td>右侧说明</td></tr></tbody></table>",
+      "gap": {
+        "figure_ids": [
+          "fig-2"
+        ],
+        "block_index": 1
+      },
+      "expected": {
+        "leadId": "tbl-1_lead",
+        "inserted": false,
+        "insertAt": 36,
+        "preceding": "前",
+        "caption": "左图"
+      },
+      "found": true
+    },
+    {
+      "name": "多个图注",
+      "html": "<!-- app:block -->\n<p id=\"p1\">前</p>\n<!-- app:block -->\n<table id=\"tbl-2\" data-app-preset=\"threeImages\"><tr><td><figure id=\"fig-a\"><img alt=\" 图甲 \" data-app-asset-ref=\"图片/fig-a.png\"><figcaption> 图甲 </figcaption></figure></td><td><figure id=\"fig-b\"><img alt=\"图乙\" data-app-asset-ref=\"图片/fig-b.png\"><figcaption>图乙</figcaption></figure></td></tr></table>",
+      "gap": {
+        "figure_ids": [
+          "fig-b",
+          "fig-a"
+        ],
+        "block_index": 1
+      },
+      "expected": {
+        "leadId": "tbl-2_lead",
+        "inserted": false,
+        "insertAt": 36,
+        "preceding": "前",
+        "caption": "图甲；图乙"
+      },
+      "found": true
+    },
+    {
+      "name": "图片标识找不到",
+      "html": "<!-- app:block -->\n<p id=\"p1\">前</p>\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图</figcaption></figure>",
+      "gap": {
+        "figure_ids": [
+          "fig-9"
+        ],
+        "block_index": 1
+      },
+      "expected": {},
+      "found": false
+    },
+    {
+      "name": "有图片标识时不按下标",
+      "html": "<!-- app:block -->\n<p id=\"p1\">前</p>\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图</figcaption></figure>",
+      "gap": {
+        "figure_ids": [
+          "fig-9"
+        ],
+        "block_index": 1
+      },
+      "expected": {},
+      "found": false
+    },
+    {
+      "name": "没有图片标识时按下标",
+      "html": "<!-- app:block -->\n<p id=\"p1\">前</p>\n<!-- app:block -->\n<figure><img alt=\"x\"></figure>",
+      "gap": {
+        "figure_ids": [],
+        "block_index": 1
+      },
+      "expected": {
+        "leadId": "undefined_lead",
+        "inserted": false,
+        "insertAt": 36,
+        "preceding": "前",
+        "caption": ""
+      },
+      "found": true
+    },
+    {
+      "name": "按下标的块没有图片",
+      "html": "<!-- app:block -->\n<p id=\"p1\">前</p>\n<!-- app:block -->\n<p id=\"p2\">后</p>",
+      "gap": {
+        "figure_ids": [],
+        "block_index": 1
+      },
+      "expected": {},
+      "found": false
+    },
+    {
+      "name": "下标超出",
+      "html": "<!-- app:block -->\n<p id=\"p1\">前</p>",
+      "gap": {
+        "figure_ids": [],
+        "block_index": 5
+      },
+      "expected": {},
+      "found": false
+    },
+    {
+      "name": "图片块没有 id 时用图片标识",
+      "html": "<!-- app:block -->\n<p id=\"p1\">前</p>\n<!-- app:block -->\n<div><figure id=\"fig-1\"><img alt=\"图\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图</figcaption></figure></div>",
+      "gap": {
+        "figure_ids": [
+          "fig-1"
+        ],
+        "block_index": 1
+      },
+      "expected": {
+        "leadId": "fig-1_lead",
+        "inserted": false,
+        "insertAt": 36,
+        "preceding": "前",
+        "caption": "图"
+      },
+      "found": true
+    },
+    {
+      "name": "图片块与图片都没有 id",
+      "html": "<!-- app:block -->\n<p id=\"p1\">前</p>\n<!-- app:block -->\n<figure><img alt=\"x\"></figure>",
+      "gap": {
+        "figure_ids": [],
+        "block_index": 1
+      },
+      "expected": {
+        "leadId": "undefined_lead",
+        "inserted": false,
+        "insertAt": 36,
+        "preceding": "前",
+        "caption": ""
+      },
+      "found": true
+    },
+    {
+      "name": "已补写",
+      "html": "<!-- app:block -->\n<p id=\"p1\">前</p>\n<!-- app:block -->\n<p id=\"fig-1_lead\">补写</p>\n\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图</figcaption></figure>",
+      "gap": {
+        "figure_ids": [
+          "fig-1"
+        ],
+        "block_index": 2
+      },
+      "expected": {
+        "leadId": "fig-1_lead",
+        "inserted": true,
+        "insertAt": 82,
+        "preceding": "前\n补写",
+        "caption": "图"
+      },
+      "found": true
+    },
+    {
+      "name": "补写 id 在 template 中",
+      "html": "<!-- app:block -->\n<p id=\"p1\">前<template><span id=\"fig-1_lead\">x</span></template></p>\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图</figcaption></figure>",
+      "gap": {
+        "figure_ids": [
+          "fig-1"
+        ],
+        "block_index": 1
+      },
+      "expected": {
+        "leadId": "fig-1_lead",
+        "inserted": true,
+        "insertAt": 87,
+        "preceding": "前x",
+        "caption": "图"
+      },
+      "found": true
+    },
+    {
+      "name": "长 id 截断",
+      "html": "<!-- app:block -->\n<p id=\"p1\">前</p>\n<!-- app:block -->\n<figure id=\"fxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"><img alt=\"图\" data-app-asset-ref=\"图片/fxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.png\"><figcaption>图</figcaption></figure>",
+      "gap": {
+        "figure_ids": [
+          "fxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        ],
+        "block_index": 1
+      },
+      "expected": {
+        "leadId": "fxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx_lead",
+        "inserted": false,
+        "insertAt": 36,
+        "preceding": "前",
+        "caption": "图"
+      },
+      "found": true
+    },
+    {
+      "name": "CRLF",
+      "html": "<!-- app:block -->\r\n<p id=\"p1\">前\r\n文</p>\r\n<!-- app:block -->\r\n<figure id=\"fig-1\"><img alt=\"图\r\n注\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图\r\n注</figcaption></figure>\r\n",
+      "gap": {
+        "figure_ids": [
+          "fig-1"
+        ],
+        "block_index": 1
+      },
+      "expected": {
+        "leadId": "fig-1_lead",
+        "inserted": false,
+        "insertAt": 41,
+        "preceding": "前 文",
+        "caption": "图\n注"
+      },
+      "found": true
+    },
+    {
+      "name": "其他注释不是分隔注释",
+      "html": "<!-- app:block -->\n<p id=\"p1\">前</p>\n<!-- 说明 -->\n<figure id=\"fig-1\"><img alt=\"图\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图</figcaption></figure>",
+      "gap": {
+        "figure_ids": [
+          "fig-1"
+        ],
+        "block_index": 1
+      },
+      "expected": {
+        "leadId": "fig-1_lead",
+        "inserted": false,
+        "insertAt": 48,
+        "preceding": "前",
+        "caption": "图"
+      },
+      "found": true
+    },
+    {
+      "name": "template 中的图片",
+      "html": "<!-- app:block -->\n<p id=\"p1\">前</p>\n<!-- app:block -->\n<p id=\"p2\">x<template><figure id=\"fig-t\"><img alt=\"模板图\" data-app-asset-ref=\"图片/fig-t.png\"><figcaption>模板图</figcaption></figure></template></p>",
+      "gap": {
+        "figure_ids": [
+          "fig-t"
+        ],
+        "block_index": 1
+      },
+      "expected": {
+        "leadId": "p2_lead",
+        "inserted": false,
+        "insertAt": 36,
+        "preceding": "前",
+        "caption": "模板图"
+      },
+      "found": true
+    },
+    {
+      "name": "图注中的实体与标签",
+      "html": "<!-- app:block -->\n<p id=\"p1\">a&amp;b <strong>粗</strong></p>\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"x\"><figcaption>图 &lt;1&gt; <em>说明</em></figcaption></figure>",
+      "gap": {
+        "figure_ids": [
+          "fig-1"
+        ],
+        "block_index": 1
+      },
+      "expected": {
+        "leadId": "fig-1_lead",
+        "inserted": false,
+        "insertAt": 61,
+        "preceding": "a&b 粗",
+        "caption": "图 <1> 说明"
+      },
+      "found": true
+    }
+  ],
+  "prompt": [
+    {
+      "name": "supplementing",
+      "state": {
+        "status": "supplementing",
+        "jobs": [
+          {
+            "section_id": "sec-1",
+            "file": "正文/sec-1.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-1",
+                "file": "正文/sec-1.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-1"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 20,
+                "preceding_text": "版式中的前文"
+              },
+              {
+                "section_id": "sec-1",
+                "file": "正文/sec-1.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-2"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 30,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          },
+          {
+            "section_id": "sec-2",
+            "file": "正文/sec-2.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-2",
+                "file": "正文/sec-2.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-3"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 40,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          }
+        ],
+        "completed_section_ids": [],
+        "failures": {},
+        "failed_gaps": [],
+        "remaining_gaps": []
+      },
+      "expected": "正文生成、字数校正、一致性审计及可选的去表格已结束。程序已按当前模板导出 Word 并检测页栏留白：共 2 个小节、3 处需要在图片前补写文字。调用 supplement-layout-sections，并在该调用上设置 task_complete=true。工具由程序按图片定位、生成补写段落、核对字数并写回；不要读取或修改正文，也不要调用其他工具。工具返回后本阶段结束，程序随后重新导出复查。工具报错时按错误说明重新调用。"
+    },
+    {
+      "name": "submitted",
+      "state": {
+        "status": "supplementing",
+        "jobs": [
+          {
+            "section_id": "sec-1",
+            "file": "正文/sec-1.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-1",
+                "file": "正文/sec-1.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-1"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 20,
+                "preceding_text": "版式中的前文"
+              },
+              {
+                "section_id": "sec-1",
+                "file": "正文/sec-1.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-2"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 30,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          },
+          {
+            "section_id": "sec-2",
+            "file": "正文/sec-2.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-2",
+                "file": "正文/sec-2.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-3"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 40,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          }
+        ],
+        "completed_section_ids": [],
+        "failures": {},
+        "failed_gaps": [],
+        "remaining_gaps": [],
+        "submission": {}
+      },
+      "expected": "格式补写已经完成。调用 supplement-layout-sections 读取结果，并在该调用上设置 task_complete=true；不要读取或修改正文，也不要调用其他工具。"
+    }
+  ],
+  "requests": [
+    {
+      "name": "ok",
+      "targets": [
+        {
+          "id": "sec-1",
+          "number": "1.1",
+          "title": "第 1 节",
+          "file": "正文/sec-1.html",
+          "chapter_path": "",
+          "content_plan": {}
+        }
+      ],
+      "files": {
+        "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">第 1 节前文</p>\n<!-- app:block -->\n<p id=\"s1_p2\">段落 2</p>\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图 1-1\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图 1-1</figcaption></figure>"
+      },
+      "initial": {
+        "status": "supplementing",
+        "jobs": [
+          {
+            "section_id": "sec-1",
+            "file": "正文/sec-1.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-1",
+                "file": "正文/sec-1.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-1"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 24,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          }
+        ],
+        "completed_section_ids": [],
+        "failures": {},
+        "failed_gaps": [],
+        "remaining_gaps": []
+      },
+      "expected": {
+        "calls": [
+          {
+            "logTitle": "格式补写-1.1-第 1 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节（第 1 节）\n本节写作重点：未提供\n补写位置前文：\n第 1 节前文\n段落 2\n其后图片的图注：图 1-1\n补写字数：17～24 字。"
+              }
+            ],
+            "reply": "项目实施过程中各环节衔接紧密保障质量项目实施过程"
+          }
+        ],
+        "state": {
+          "status": "supplementing",
+          "jobs": [
+            {
+              "section_id": "sec-1",
+              "file": "正文/sec-1.html",
+              "original_words": 800,
+              "gaps": [
+                {
+                  "section_id": "sec-1",
+                  "file": "正文/sec-1.html",
+                  "block_index": 1,
+                  "figure_ids": [
+                    "fig-1"
+                  ],
+                  "target_text": "图",
+                  "page": 2,
+                  "column": 1,
+                  "gap_cm": 5.2,
+                  "suggested_words": 24,
+                  "preceding_text": "版式中的前文"
+                }
+              ]
+            }
+          ],
+          "completed_section_ids": [
+            "sec-1"
+          ],
+          "failures": {},
+          "failed_gaps": [],
+          "remaining_gaps": [],
+          "submission": {}
+        },
+        "result": {
+          "sections": 1,
+          "completed": 1,
+          "failed": []
+        },
+        "error": null,
+        "files": {
+          "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">第 1 节前文</p>\n<!-- app:block -->\n<p id=\"s1_p2\">段落 2</p>\n<!-- app:block -->\n<p id=\"fig-1_lead\">项目实施过程中各环节衔接紧密保障质量项目实施过程</p>\n\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图 1-1\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图 1-1</figcaption></figure>"
+        },
+        "logs": [
+          "格式补写：补写 1 处。复查未发现需要补写的明显页栏留白。"
+        ]
+      }
+    },
+    {
+      "name": "min",
+      "targets": [
+        {
+          "id": "sec-1",
+          "number": "1.1",
+          "title": "第 1 节",
+          "file": "正文/sec-1.html",
+          "chapter_path": "第一章 / 第 1 节",
+          "content_plan": {
+            "writing_focus": "第 1 节的写作重点"
+          }
+        }
+      ],
+      "files": {
+        "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">第 1 节前文</p>\n<!-- app:block -->\n<p id=\"s1_p2\">段落 2</p>\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图 1-1\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图 1-1</figcaption></figure>"
+      },
+      "initial": {
+        "status": "supplementing",
+        "jobs": [
+          {
+            "section_id": "sec-1",
+            "file": "正文/sec-1.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-1",
+                "file": "正文/sec-1.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-1"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 7,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          }
+        ],
+        "completed_section_ids": [],
+        "failures": {},
+        "failed_gaps": [],
+        "remaining_gaps": []
+      },
+      "expected": {
+        "calls": [
+          {
+            "logTitle": "格式补写-1.1-第 1 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节（第一章 / 第 1 节）\n本节写作重点：第 1 节的写作重点\n补写位置前文：\n第 1 节前文\n段落 2\n其后图片的图注：图 1-1\n补写字数：5～7 字。"
+              }
+            ],
+            "reply": "项目实施过"
+          }
+        ],
+        "state": {
+          "status": "supplementing",
+          "jobs": [
+            {
+              "section_id": "sec-1",
+              "file": "正文/sec-1.html",
+              "original_words": 800,
+              "gaps": [
+                {
+                  "section_id": "sec-1",
+                  "file": "正文/sec-1.html",
+                  "block_index": 1,
+                  "figure_ids": [
+                    "fig-1"
+                  ],
+                  "target_text": "图",
+                  "page": 2,
+                  "column": 1,
+                  "gap_cm": 5.2,
+                  "suggested_words": 7,
+                  "preceding_text": "版式中的前文"
+                }
+              ]
+            }
+          ],
+          "completed_section_ids": [
+            "sec-1"
+          ],
+          "failures": {},
+          "failed_gaps": [],
+          "remaining_gaps": [],
+          "submission": {}
+        },
+        "result": {
+          "sections": 1,
+          "completed": 1,
+          "failed": []
+        },
+        "error": null,
+        "files": {
+          "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">第 1 节前文</p>\n<!-- app:block -->\n<p id=\"s1_p2\">段落 2</p>\n<!-- app:block -->\n<p id=\"fig-1_lead\">项目实施过</p>\n\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图 1-1\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图 1-1</figcaption></figure>"
+        },
+        "logs": [
+          "格式补写：补写 1 处。复查未发现需要补写的明显页栏留白。"
+        ]
+      }
+    },
+    {
+      "name": "short",
+      "targets": [
+        {
+          "id": "sec-1",
+          "number": "1.1",
+          "title": "第 1 节",
+          "file": "正文/sec-1.html",
+          "chapter_path": "第一章 / 第 1 节",
+          "content_plan": {
+            "writing_focus": "第 1 节的写作重点"
+          }
+        }
+      ],
+      "files": {
+        "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">第 1 节前文</p>\n<!-- app:block -->\n<p id=\"s1_p2\">段落 2</p>\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图 1-1\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图 1-1</figcaption></figure>"
+      },
+      "initial": {
+        "status": "supplementing",
+        "jobs": [
+          {
+            "section_id": "sec-1",
+            "file": "正文/sec-1.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-1",
+                "file": "正文/sec-1.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-1"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 24,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          }
+        ],
+        "completed_section_ids": [],
+        "failures": {},
+        "failed_gaps": [],
+        "remaining_gaps": []
+      },
+      "expected": {
+        "calls": [
+          {
+            "logTitle": "格式补写-1.1-第 1 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节（第一章 / 第 1 节）\n本节写作重点：第 1 节的写作重点\n补写位置前文：\n第 1 节前文\n段落 2\n其后图片的图注：图 1-1\n补写字数：17～24 字。"
+              }
+            ],
+            "reply": "项目实施过程中各环节衔接紧密保障"
+          },
+          {
+            "logTitle": "格式补写-1.1-第 1 节",
+            "attempt": 2,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节（第一章 / 第 1 节）\n本节写作重点：第 1 节的写作重点\n补写位置前文：\n第 1 节前文\n段落 2\n其后图片的图注：图 1-1\n补写字数：17～24 字。"
+              },
+              {
+                "role": "assistant",
+                "content": "项目实施过程中各环节衔接紧密保障"
+              },
+              {
+                "role": "user",
+                "content": "本次补写 16 字，少于 17 字。请补充到 17～24 字，只输出一段纯文本。"
+              }
+            ],
+            "reply": "项目实施过程中各环节衔接紧密保障质量项目实施过程"
+          }
+        ],
+        "state": {
+          "status": "supplementing",
+          "jobs": [
+            {
+              "section_id": "sec-1",
+              "file": "正文/sec-1.html",
+              "original_words": 800,
+              "gaps": [
+                {
+                  "section_id": "sec-1",
+                  "file": "正文/sec-1.html",
+                  "block_index": 1,
+                  "figure_ids": [
+                    "fig-1"
+                  ],
+                  "target_text": "图",
+                  "page": 2,
+                  "column": 1,
+                  "gap_cm": 5.2,
+                  "suggested_words": 24,
+                  "preceding_text": "版式中的前文"
+                }
+              ]
+            }
+          ],
+          "completed_section_ids": [
+            "sec-1"
+          ],
+          "failures": {},
+          "failed_gaps": [],
+          "remaining_gaps": [],
+          "submission": {}
+        },
+        "result": {
+          "sections": 1,
+          "completed": 1,
+          "failed": []
+        },
+        "error": null,
+        "files": {
+          "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">第 1 节前文</p>\n<!-- app:block -->\n<p id=\"s1_p2\">段落 2</p>\n<!-- app:block -->\n<p id=\"fig-1_lead\">项目实施过程中各环节衔接紧密保障质量项目实施过程</p>\n\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图 1-1\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图 1-1</figcaption></figure>"
+        },
+        "logs": [
+          "格式补写：补写 1 处。复查未发现需要补写的明显页栏留白。"
+        ]
+      }
+    },
+    {
+      "name": "long",
+      "targets": [
+        {
+          "id": "sec-1",
+          "number": "1.1",
+          "title": "第 1 节",
+          "file": "正文/sec-1.html",
+          "chapter_path": "第一章 / 第 1 节",
+          "content_plan": {
+            "writing_focus": "第 1 节的写作重点"
+          }
+        }
+      ],
+      "files": {
+        "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">第 1 节前文</p>\n<!-- app:block -->\n<p id=\"s1_p2\">段落 2</p>\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图 1-1\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图 1-1</figcaption></figure>"
+      },
+      "initial": {
+        "status": "supplementing",
+        "jobs": [
+          {
+            "section_id": "sec-1",
+            "file": "正文/sec-1.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-1",
+                "file": "正文/sec-1.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-1"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 24,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          }
+        ],
+        "completed_section_ids": [],
+        "failures": {},
+        "failed_gaps": [],
+        "remaining_gaps": []
+      },
+      "expected": {
+        "calls": [
+          {
+            "logTitle": "格式补写-1.1-第 1 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节（第一章 / 第 1 节）\n本节写作重点：第 1 节的写作重点\n补写位置前文：\n第 1 节前文\n段落 2\n其后图片的图注：图 1-1\n补写字数：17～24 字。"
+              }
+            ],
+            "reply": "项目实施过程中各环节衔接紧密保障质量项目实施过程中"
+          },
+          {
+            "logTitle": "格式补写-1.1-第 1 节",
+            "attempt": 2,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节（第一章 / 第 1 节）\n本节写作重点：第 1 节的写作重点\n补写位置前文：\n第 1 节前文\n段落 2\n其后图片的图注：图 1-1\n补写字数：17～24 字。"
+              },
+              {
+                "role": "assistant",
+                "content": "项目实施过程中各环节衔接紧密保障质量项目实施过程中"
+              },
+              {
+                "role": "user",
+                "content": "本次补写 25 字，超过上限 24 字。请删减到 17～24 字，只输出一段纯文本。"
+              }
+            ],
+            "reply": "项目实施过程中各环节衔接紧密保障质量项目实施过程"
+          }
+        ],
+        "state": {
+          "status": "supplementing",
+          "jobs": [
+            {
+              "section_id": "sec-1",
+              "file": "正文/sec-1.html",
+              "original_words": 800,
+              "gaps": [
+                {
+                  "section_id": "sec-1",
+                  "file": "正文/sec-1.html",
+                  "block_index": 1,
+                  "figure_ids": [
+                    "fig-1"
+                  ],
+                  "target_text": "图",
+                  "page": 2,
+                  "column": 1,
+                  "gap_cm": 5.2,
+                  "suggested_words": 24,
+                  "preceding_text": "版式中的前文"
+                }
+              ]
+            }
+          ],
+          "completed_section_ids": [
+            "sec-1"
+          ],
+          "failures": {},
+          "failed_gaps": [],
+          "remaining_gaps": [],
+          "submission": {}
+        },
+        "result": {
+          "sections": 1,
+          "completed": 1,
+          "failed": []
+        },
+        "error": null,
+        "files": {
+          "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">第 1 节前文</p>\n<!-- app:block -->\n<p id=\"s1_p2\">段落 2</p>\n<!-- app:block -->\n<p id=\"fig-1_lead\">项目实施过程中各环节衔接紧密保障质量项目实施过程</p>\n\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图 1-1\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图 1-1</figcaption></figure>"
+        },
+        "logs": [
+          "格式补写：补写 1 处。复查未发现需要补写的明显页栏留白。"
+        ]
+      }
+    },
+    {
+      "name": "html",
+      "targets": [
+        {
+          "id": "sec-1",
+          "number": "1.1",
+          "title": "第 1 节",
+          "file": "正文/sec-1.html",
+          "chapter_path": "第一章 / 第 1 节",
+          "content_plan": {
+            "writing_focus": "第 1 节的写作重点"
+          }
+        }
+      ],
+      "files": {
+        "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">第 1 节前文</p>\n<!-- app:block -->\n<p id=\"s1_p2\">段落 2</p>\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图 1-1\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图 1-1</figcaption></figure>"
+      },
+      "initial": {
+        "status": "supplementing",
+        "jobs": [
+          {
+            "section_id": "sec-1",
+            "file": "正文/sec-1.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-1",
+                "file": "正文/sec-1.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-1"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 24,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          }
+        ],
+        "completed_section_ids": [],
+        "failures": {},
+        "failed_gaps": [],
+        "remaining_gaps": []
+      },
+      "expected": {
+        "calls": [
+          {
+            "logTitle": "格式补写-1.1-第 1 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节（第一章 / 第 1 节）\n本节写作重点：第 1 节的写作重点\n补写位置前文：\n第 1 节前文\n段落 2\n其后图片的图注：图 1-1\n补写字数：17～24 字。"
+              }
+            ],
+            "reply": "<p>项目实施过程中各环节衔接紧密保障质量项目实施过程</p>"
+          },
+          {
+            "logTitle": "格式补写-1.1-第 1 节",
+            "attempt": 2,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节（第一章 / 第 1 节）\n本节写作重点：第 1 节的写作重点\n补写位置前文：\n第 1 节前文\n段落 2\n其后图片的图注：图 1-1\n补写字数：17～24 字。"
+              },
+              {
+                "role": "assistant",
+                "content": "<p>项目实施过程中各环节衔接紧密保障质量项目实施过程</p>"
+              },
+              {
+                "role": "user",
+                "content": "上次输出不可用：只输出一段纯文本，不使用 HTML 标签。请修正后按原要求重新输出。"
+              }
+            ],
+            "reply": "项目实施过程中各环节衔接紧密保障质量项目实施过程"
+          }
+        ],
+        "state": {
+          "status": "supplementing",
+          "jobs": [
+            {
+              "section_id": "sec-1",
+              "file": "正文/sec-1.html",
+              "original_words": 800,
+              "gaps": [
+                {
+                  "section_id": "sec-1",
+                  "file": "正文/sec-1.html",
+                  "block_index": 1,
+                  "figure_ids": [
+                    "fig-1"
+                  ],
+                  "target_text": "图",
+                  "page": 2,
+                  "column": 1,
+                  "gap_cm": 5.2,
+                  "suggested_words": 24,
+                  "preceding_text": "版式中的前文"
+                }
+              ]
+            }
+          ],
+          "completed_section_ids": [
+            "sec-1"
+          ],
+          "failures": {},
+          "failed_gaps": [],
+          "remaining_gaps": [],
+          "submission": {}
+        },
+        "result": {
+          "sections": 1,
+          "completed": 1,
+          "failed": []
+        },
+        "error": null,
+        "files": {
+          "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">第 1 节前文</p>\n<!-- app:block -->\n<p id=\"s1_p2\">段落 2</p>\n<!-- app:block -->\n<p id=\"fig-1_lead\">项目实施过程中各环节衔接紧密保障质量项目实施过程</p>\n\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图 1-1\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图 1-1</figcaption></figure>"
+        },
+        "logs": [
+          "格式补写：补写 1 处。复查未发现需要补写的明显页栏留白。"
+        ]
+      }
+    },
+    {
+      "name": "empty",
+      "targets": [
+        {
+          "id": "sec-1",
+          "number": "1.1",
+          "title": "第 1 节",
+          "file": "正文/sec-1.html",
+          "chapter_path": "第一章 / 第 1 节",
+          "content_plan": {
+            "writing_focus": "第 1 节的写作重点"
+          }
+        }
+      ],
+      "files": {
+        "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">第 1 节前文</p>\n<!-- app:block -->\n<p id=\"s1_p2\">段落 2</p>\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图 1-1\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图 1-1</figcaption></figure>"
+      },
+      "initial": {
+        "status": "supplementing",
+        "jobs": [
+          {
+            "section_id": "sec-1",
+            "file": "正文/sec-1.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-1",
+                "file": "正文/sec-1.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-1"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 24,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          }
+        ],
+        "completed_section_ids": [],
+        "failures": {},
+        "failed_gaps": [],
+        "remaining_gaps": []
+      },
+      "expected": {
+        "calls": [
+          {
+            "logTitle": "格式补写-1.1-第 1 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节（第一章 / 第 1 节）\n本节写作重点：第 1 节的写作重点\n补写位置前文：\n第 1 节前文\n段落 2\n其后图片的图注：图 1-1\n补写字数：17～24 字。"
+              }
+            ],
+            "reply": "```text\n \n```"
+          },
+          {
+            "logTitle": "格式补写-1.1-第 1 节",
+            "attempt": 2,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节（第一章 / 第 1 节）\n本节写作重点：第 1 节的写作重点\n补写位置前文：\n第 1 节前文\n段落 2\n其后图片的图注：图 1-1\n补写字数：17～24 字。"
+              },
+              {
+                "role": "assistant",
+                "content": "```text\n \n```"
+              },
+              {
+                "role": "user",
+                "content": "上次输出不可用：AI 源码不能为空。请修正后按原要求重新输出。"
+              }
+            ],
+            "reply": "项目实施过程中各环节衔接紧密保障质量项目实施过程"
+          }
+        ],
+        "state": {
+          "status": "supplementing",
+          "jobs": [
+            {
+              "section_id": "sec-1",
+              "file": "正文/sec-1.html",
+              "original_words": 800,
+              "gaps": [
+                {
+                  "section_id": "sec-1",
+                  "file": "正文/sec-1.html",
+                  "block_index": 1,
+                  "figure_ids": [
+                    "fig-1"
+                  ],
+                  "target_text": "图",
+                  "page": 2,
+                  "column": 1,
+                  "gap_cm": 5.2,
+                  "suggested_words": 24,
+                  "preceding_text": "版式中的前文"
+                }
+              ]
+            }
+          ],
+          "completed_section_ids": [
+            "sec-1"
+          ],
+          "failures": {},
+          "failed_gaps": [],
+          "remaining_gaps": [],
+          "submission": {}
+        },
+        "result": {
+          "sections": 1,
+          "completed": 1,
+          "failed": []
+        },
+        "error": null,
+        "files": {
+          "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">第 1 节前文</p>\n<!-- app:block -->\n<p id=\"s1_p2\">段落 2</p>\n<!-- app:block -->\n<p id=\"fig-1_lead\">项目实施过程中各环节衔接紧密保障质量项目实施过程</p>\n\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图 1-1\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图 1-1</figcaption></figure>"
+        },
+        "logs": [
+          "格式补写：补写 1 处。复查未发现需要补写的明显页栏留白。"
+        ]
+      }
+    },
+    {
+      "name": "fenced",
+      "targets": [
+        {
+          "id": "sec-1",
+          "number": "1.1",
+          "title": "第 1 节",
+          "file": "正文/sec-1.html",
+          "chapter_path": "第一章 / 第 1 节",
+          "content_plan": {
+            "writing_focus": "第 1 节的写作重点"
+          }
+        }
+      ],
+      "files": {
+        "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">第 1 节前文</p>\n<!-- app:block -->\n<p id=\"s1_p2\">段落 2</p>\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图 1-1\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图 1-1</figcaption></figure>"
+      },
+      "initial": {
+        "status": "supplementing",
+        "jobs": [
+          {
+            "section_id": "sec-1",
+            "file": "正文/sec-1.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-1",
+                "file": "正文/sec-1.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-1"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 24,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          }
+        ],
+        "completed_section_ids": [],
+        "failures": {},
+        "failed_gaps": [],
+        "remaining_gaps": []
+      },
+      "expected": {
+        "calls": [
+          {
+            "logTitle": "格式补写-1.1-第 1 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节（第一章 / 第 1 节）\n本节写作重点：第 1 节的写作重点\n补写位置前文：\n第 1 节前文\n段落 2\n其后图片的图注：图 1-1\n补写字数：17～24 字。"
+              }
+            ],
+            "reply": "```text\n项目实施过程中各环节衔接紧密保障质\n```"
+          }
+        ],
+        "state": {
+          "status": "supplementing",
+          "jobs": [
+            {
+              "section_id": "sec-1",
+              "file": "正文/sec-1.html",
+              "original_words": 800,
+              "gaps": [
+                {
+                  "section_id": "sec-1",
+                  "file": "正文/sec-1.html",
+                  "block_index": 1,
+                  "figure_ids": [
+                    "fig-1"
+                  ],
+                  "target_text": "图",
+                  "page": 2,
+                  "column": 1,
+                  "gap_cm": 5.2,
+                  "suggested_words": 24,
+                  "preceding_text": "版式中的前文"
+                }
+              ]
+            }
+          ],
+          "completed_section_ids": [
+            "sec-1"
+          ],
+          "failures": {},
+          "failed_gaps": [],
+          "remaining_gaps": [],
+          "submission": {}
+        },
+        "result": {
+          "sections": 1,
+          "completed": 1,
+          "failed": []
+        },
+        "error": null,
+        "files": {
+          "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">第 1 节前文</p>\n<!-- app:block -->\n<p id=\"s1_p2\">段落 2</p>\n<!-- app:block -->\n<p id=\"fig-1_lead\">项目实施过程中各环节衔接紧密保障质</p>\n\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图 1-1\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图 1-1</figcaption></figure>"
+        },
+        "logs": [
+          "格式补写：补写 1 处。复查未发现需要补写的明显页栏留白。"
+        ]
+      }
+    },
+    {
+      "name": "wrong-fence",
+      "targets": [
+        {
+          "id": "sec-1",
+          "number": "1.1",
+          "title": "第 1 节",
+          "file": "正文/sec-1.html",
+          "chapter_path": "第一章 / 第 1 节",
+          "content_plan": {
+            "writing_focus": "第 1 节的写作重点"
+          }
+        }
+      ],
+      "files": {
+        "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">第 1 节前文</p>\n<!-- app:block -->\n<p id=\"s1_p2\">段落 2</p>\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图 1-1\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图 1-1</figcaption></figure>"
+      },
+      "initial": {
+        "status": "supplementing",
+        "jobs": [
+          {
+            "section_id": "sec-1",
+            "file": "正文/sec-1.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-1",
+                "file": "正文/sec-1.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-1"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 24,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          }
+        ],
+        "completed_section_ids": [],
+        "failures": {},
+        "failed_gaps": [],
+        "remaining_gaps": []
+      },
+      "expected": {
+        "calls": [
+          {
+            "logTitle": "格式补写-1.1-第 1 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节（第一章 / 第 1 节）\n本节写作重点：第 1 节的写作重点\n补写位置前文：\n第 1 节前文\n段落 2\n其后图片的图注：图 1-1\n补写字数：17～24 字。"
+              }
+            ],
+            "reply": "```html\n项目实施过程中各环节衔接紧密保障质\n```"
+          },
+          {
+            "logTitle": "格式补写-1.1-第 1 节",
+            "attempt": 2,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节（第一章 / 第 1 节）\n本节写作重点：第 1 节的写作重点\n补写位置前文：\n第 1 节前文\n段落 2\n其后图片的图注：图 1-1\n补写字数：17～24 字。"
+              },
+              {
+                "role": "assistant",
+                "content": "```html\n项目实施过程中各环节衔接紧密保障质\n```"
+              },
+              {
+                "role": "user",
+                "content": "上次输出不可用：源码围栏语言应为 text，实际为 html。请修正后按原要求重新输出。"
+              }
+            ],
+            "reply": "项目实施过程中各环节衔接紧密保障质量项目实施过程"
+          }
+        ],
+        "state": {
+          "status": "supplementing",
+          "jobs": [
+            {
+              "section_id": "sec-1",
+              "file": "正文/sec-1.html",
+              "original_words": 800,
+              "gaps": [
+                {
+                  "section_id": "sec-1",
+                  "file": "正文/sec-1.html",
+                  "block_index": 1,
+                  "figure_ids": [
+                    "fig-1"
+                  ],
+                  "target_text": "图",
+                  "page": 2,
+                  "column": 1,
+                  "gap_cm": 5.2,
+                  "suggested_words": 24,
+                  "preceding_text": "版式中的前文"
+                }
+              ]
+            }
+          ],
+          "completed_section_ids": [
+            "sec-1"
+          ],
+          "failures": {},
+          "failed_gaps": [],
+          "remaining_gaps": [],
+          "submission": {}
+        },
+        "result": {
+          "sections": 1,
+          "completed": 1,
+          "failed": []
+        },
+        "error": null,
+        "files": {
+          "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">第 1 节前文</p>\n<!-- app:block -->\n<p id=\"s1_p2\">段落 2</p>\n<!-- app:block -->\n<p id=\"fig-1_lead\">项目实施过程中各环节衔接紧密保障质量项目实施过程</p>\n\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图 1-1\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图 1-1</figcaption></figure>"
+        },
+        "logs": [
+          "格式补写：补写 1 处。复查未发现需要补写的明显页栏留白。"
+        ]
+      }
+    },
+    {
+      "name": "multiline",
+      "targets": [
+        {
+          "id": "sec-1",
+          "number": "1.1",
+          "title": "第 1 节",
+          "file": "正文/sec-1.html",
+          "chapter_path": "第一章 / 第 1 节",
+          "content_plan": {
+            "writing_focus": "第 1 节的写作重点"
+          }
+        }
+      ],
+      "files": {
+        "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">第 1 节前文</p>\n<!-- app:block -->\n<p id=\"s1_p2\">段落 2</p>\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图 1-1\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图 1-1</figcaption></figure>"
+      },
+      "initial": {
+        "status": "supplementing",
+        "jobs": [
+          {
+            "section_id": "sec-1",
+            "file": "正文/sec-1.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-1",
+                "file": "正文/sec-1.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-1"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 24,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          }
+        ],
+        "completed_section_ids": [],
+        "failures": {},
+        "failed_gaps": [],
+        "remaining_gaps": []
+      },
+      "expected": {
+        "calls": [
+          {
+            "logTitle": "格式补写-1.1-第 1 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节（第一章 / 第 1 节）\n本节写作重点：第 1 节的写作重点\n补写位置前文：\n第 1 节前文\n段落 2\n其后图片的图注：图 1-1\n补写字数：17～24 字。"
+              }
+            ],
+            "reply": "项目\n  项目实施过程中各环节衔接紧密保\r\n"
+          }
+        ],
+        "state": {
+          "status": "supplementing",
+          "jobs": [
+            {
+              "section_id": "sec-1",
+              "file": "正文/sec-1.html",
+              "original_words": 800,
+              "gaps": [
+                {
+                  "section_id": "sec-1",
+                  "file": "正文/sec-1.html",
+                  "block_index": 1,
+                  "figure_ids": [
+                    "fig-1"
+                  ],
+                  "target_text": "图",
+                  "page": 2,
+                  "column": 1,
+                  "gap_cm": 5.2,
+                  "suggested_words": 24,
+                  "preceding_text": "版式中的前文"
+                }
+              ]
+            }
+          ],
+          "completed_section_ids": [
+            "sec-1"
+          ],
+          "failures": {},
+          "failed_gaps": [],
+          "remaining_gaps": [],
+          "submission": {}
+        },
+        "result": {
+          "sections": 1,
+          "completed": 1,
+          "failed": []
+        },
+        "error": null,
+        "files": {
+          "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">第 1 节前文</p>\n<!-- app:block -->\n<p id=\"s1_p2\">段落 2</p>\n<!-- app:block -->\n<p id=\"fig-1_lead\">项目项目实施过程中各环节衔接紧密保</p>\n\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图 1-1\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图 1-1</figcaption></figure>"
+        },
+        "logs": [
+          "格式补写：补写 1 处。复查未发现需要补写的明显页栏留白。"
+        ]
+      }
+    },
+    {
+      "name": "amp",
+      "targets": [
+        {
+          "id": "sec-1",
+          "number": "1.1",
+          "title": "第 1 节",
+          "file": "正文/sec-1.html",
+          "chapter_path": "第一章 / 第 1 节",
+          "content_plan": {
+            "writing_focus": "第 1 节的写作重点"
+          }
+        }
+      ],
+      "files": {
+        "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">第 1 节前文</p>\n<!-- app:block -->\n<p id=\"s1_p2\">段落 2</p>\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图 1-1\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图 1-1</figcaption></figure>"
+      },
+      "initial": {
+        "status": "supplementing",
+        "jobs": [
+          {
+            "section_id": "sec-1",
+            "file": "正文/sec-1.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-1",
+                "file": "正文/sec-1.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-1"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 24,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          }
+        ],
+        "completed_section_ids": [],
+        "failures": {},
+        "failed_gaps": [],
+        "remaining_gaps": []
+      },
+      "expected": {
+        "calls": [
+          {
+            "logTitle": "格式补写-1.1-第 1 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节（第一章 / 第 1 节）\n本节写作重点：第 1 节的写作重点\n补写位置前文：\n第 1 节前文\n段落 2\n其后图片的图注：图 1-1\n补写字数：17～24 字。"
+              }
+            ],
+            "reply": "A&B 项目实施过程中各环节衔接紧密保障质"
+          }
+        ],
+        "state": {
+          "status": "supplementing",
+          "jobs": [
+            {
+              "section_id": "sec-1",
+              "file": "正文/sec-1.html",
+              "original_words": 800,
+              "gaps": [
+                {
+                  "section_id": "sec-1",
+                  "file": "正文/sec-1.html",
+                  "block_index": 1,
+                  "figure_ids": [
+                    "fig-1"
+                  ],
+                  "target_text": "图",
+                  "page": 2,
+                  "column": 1,
+                  "gap_cm": 5.2,
+                  "suggested_words": 24,
+                  "preceding_text": "版式中的前文"
+                }
+              ]
+            }
+          ],
+          "completed_section_ids": [
+            "sec-1"
+          ],
+          "failures": {},
+          "failed_gaps": [],
+          "remaining_gaps": [],
+          "submission": {}
+        },
+        "result": {
+          "sections": 1,
+          "completed": 1,
+          "failed": []
+        },
+        "error": null,
+        "files": {
+          "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">第 1 节前文</p>\n<!-- app:block -->\n<p id=\"s1_p2\">段落 2</p>\n<!-- app:block -->\n<p id=\"fig-1_lead\">A&amp;B 项目实施过程中各环节衔接紧密保障质</p>\n\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图 1-1\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图 1-1</figcaption></figure>"
+        },
+        "logs": [
+          "格式补写：补写 1 处。复查未发现需要补写的明显页栏留白。"
+        ]
+      }
+    },
+    {
+      "name": "gt",
+      "targets": [
+        {
+          "id": "sec-1",
+          "number": "1.1",
+          "title": "第 1 节",
+          "file": "正文/sec-1.html",
+          "chapter_path": "第一章 / 第 1 节",
+          "content_plan": {
+            "writing_focus": "第 1 节的写作重点"
+          }
+        }
+      ],
+      "files": {
+        "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">第 1 节前文</p>\n<!-- app:block -->\n<p id=\"s1_p2\">段落 2</p>\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图 1-1\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图 1-1</figcaption></figure>"
+      },
+      "initial": {
+        "status": "supplementing",
+        "jobs": [
+          {
+            "section_id": "sec-1",
+            "file": "正文/sec-1.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-1",
+                "file": "正文/sec-1.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-1"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 24,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          }
+        ],
+        "completed_section_ids": [],
+        "failures": {},
+        "failed_gaps": [],
+        "remaining_gaps": []
+      },
+      "expected": {
+        "calls": [
+          {
+            "logTitle": "格式补写-1.1-第 1 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节（第一章 / 第 1 节）\n本节写作重点：第 1 节的写作重点\n补写位置前文：\n第 1 节前文\n段落 2\n其后图片的图注：图 1-1\n补写字数：17～24 字。"
+              }
+            ],
+            "reply": "项目实施过程中各环节衔接紧密保障质 > 1"
+          },
+          {
+            "logTitle": "格式补写-1.1-第 1 节",
+            "attempt": 2,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节（第一章 / 第 1 节）\n本节写作重点：第 1 节的写作重点\n补写位置前文：\n第 1 节前文\n段落 2\n其后图片的图注：图 1-1\n补写字数：17～24 字。"
+              },
+              {
+                "role": "assistant",
+                "content": "项目实施过程中各环节衔接紧密保障质 > 1"
+              },
+              {
+                "role": "user",
+                "content": "上次输出不可用：只输出一段纯文本，不使用 HTML 标签。请修正后按原要求重新输出。"
+              }
+            ],
+            "reply": "项目实施过程中各环节衔接紧密保障质量项目实施过程"
+          }
+        ],
+        "state": {
+          "status": "supplementing",
+          "jobs": [
+            {
+              "section_id": "sec-1",
+              "file": "正文/sec-1.html",
+              "original_words": 800,
+              "gaps": [
+                {
+                  "section_id": "sec-1",
+                  "file": "正文/sec-1.html",
+                  "block_index": 1,
+                  "figure_ids": [
+                    "fig-1"
+                  ],
+                  "target_text": "图",
+                  "page": 2,
+                  "column": 1,
+                  "gap_cm": 5.2,
+                  "suggested_words": 24,
+                  "preceding_text": "版式中的前文"
+                }
+              ]
+            }
+          ],
+          "completed_section_ids": [
+            "sec-1"
+          ],
+          "failures": {},
+          "failed_gaps": [],
+          "remaining_gaps": [],
+          "submission": {}
+        },
+        "result": {
+          "sections": 1,
+          "completed": 1,
+          "failed": []
+        },
+        "error": null,
+        "files": {
+          "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">第 1 节前文</p>\n<!-- app:block -->\n<p id=\"s1_p2\">段落 2</p>\n<!-- app:block -->\n<p id=\"fig-1_lead\">项目实施过程中各环节衔接紧密保障质量项目实施过程</p>\n\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图 1-1\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图 1-1</figcaption></figure>"
+        },
+        "logs": [
+          "格式补写：补写 1 处。复查未发现需要补写的明显页栏留白。"
+        ]
+      }
+    }
+  ],
+  "runs": [
+    {
+      "name": "一节一处一次通过",
+      "targets": [
+        {
+          "id": "sec-1",
+          "number": "1.1",
+          "title": "第 1 节",
+          "file": "正文/sec-1.html",
+          "chapter_path": "第一章 / 第 1 节",
+          "content_plan": {
+            "writing_focus": "第 1 节的写作重点"
+          }
+        }
+      ],
+      "files": {
+        "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">第 1 节前文</p>\n<!-- app:block -->\n<p id=\"s1_p2\">段落 2</p>\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图 1-1\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图 1-1</figcaption></figure>"
+      },
+      "strategies": {},
+      "initial": {
+        "status": "supplementing",
+        "jobs": [
+          {
+            "section_id": "sec-1",
+            "file": "正文/sec-1.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-1",
+                "file": "正文/sec-1.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-1"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 40,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          }
+        ],
+        "completed_section_ids": [],
+        "failures": {},
+        "failed_gaps": [],
+        "remaining_gaps": []
+      },
+      "expected": {
+        "calls": [
+          {
+            "logTitle": "格式补写-1.1-第 1 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节（第一章 / 第 1 节）\n本节写作重点：第 1 节的写作重点\n补写位置前文：\n第 1 节前文\n段落 2\n其后图片的图注：图 1-1\n补写字数：28～40 字。"
+              }
+            ],
+            "reply": "项目实施过程中各环节衔接紧密保障质量项目实施过程中各环节衔接紧密保障质量项目实施"
+          }
+        ],
+        "state": {
+          "status": "supplementing",
+          "jobs": [
+            {
+              "section_id": "sec-1",
+              "file": "正文/sec-1.html",
+              "original_words": 800,
+              "gaps": [
+                {
+                  "section_id": "sec-1",
+                  "file": "正文/sec-1.html",
+                  "block_index": 1,
+                  "figure_ids": [
+                    "fig-1"
+                  ],
+                  "target_text": "图",
+                  "page": 2,
+                  "column": 1,
+                  "gap_cm": 5.2,
+                  "suggested_words": 40,
+                  "preceding_text": "版式中的前文"
+                }
+              ]
+            }
+          ],
+          "completed_section_ids": [
+            "sec-1"
+          ],
+          "failures": {},
+          "failed_gaps": [],
+          "remaining_gaps": [],
+          "submission": {}
+        },
+        "result": {
+          "sections": 1,
+          "completed": 1,
+          "failed": []
+        },
+        "error": null,
+        "files": {
+          "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">第 1 节前文</p>\n<!-- app:block -->\n<p id=\"s1_p2\">段落 2</p>\n<!-- app:block -->\n<p id=\"fig-1_lead\">项目实施过程中各环节衔接紧密保障质量项目实施过程中各环节衔接紧密保障质量项目实施</p>\n\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图 1-1\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图 1-1</figcaption></figure>"
+        },
+        "logs": [
+          "格式补写：补写 1 处。复查未发现需要补写的明显页栏留白。"
+        ]
+      }
+    },
+    {
+      "name": "同节两处（其中一处追问）与按下标定位",
+      "targets": [
+        {
+          "id": "sec-1",
+          "number": "1.1",
+          "title": "第 1 节",
+          "file": "正文/sec-1.html",
+          "chapter_path": "第一章 / 第 1 节",
+          "content_plan": {
+            "writing_focus": "第 1 节的写作重点"
+          }
+        },
+        {
+          "id": "sec-2",
+          "number": "1.2",
+          "title": "第 2 节",
+          "file": "正文/sec-2.html",
+          "chapter_path": "第一章 / 第 2 节",
+          "content_plan": {
+            "writing_focus": "第 2 节的写作重点"
+          }
+        }
+      ],
+      "files": {
+        "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">第 1 节前文</p>\n<!-- app:block -->\n<p id=\"s1_p2\">段落 2</p>\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图 1-1\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图 1-1</figcaption></figure>\n<!-- app:block -->\n<p id=\"s1_p3\">段落 3</p>\n<!-- app:block -->\n<figure id=\"fig-2\"><img alt=\"图 1-2\" data-app-asset-ref=\"图片/fig-2.png\"><figcaption>图 1-2</figcaption></figure>",
+        "正文/sec-2.html": "<!-- app:block -->\n<p id=\"s2_p1\">前文</p>\n<!-- app:block -->\n<figure><img alt=\"x\" data-app-asset-ref=\"图片/a.png\"><figcaption>无标识的图</figcaption></figure>"
+      },
+      "strategies": {
+        "格式补写-1.1-第 1 节#图 1-2": [
+          "short",
+          "ok"
+        ]
+      },
+      "initial": {
+        "status": "supplementing",
+        "jobs": [
+          {
+            "section_id": "sec-1",
+            "file": "正文/sec-1.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-1",
+                "file": "正文/sec-1.html",
+                "block_index": 2,
+                "figure_ids": [
+                  "fig-1"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 30,
+                "preceding_text": "版式中的前文"
+              },
+              {
+                "section_id": "sec-1",
+                "file": "正文/sec-1.html",
+                "block_index": 4,
+                "figure_ids": [
+                  "fig-2"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 50,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          },
+          {
+            "section_id": "sec-2",
+            "file": "正文/sec-2.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-2",
+                "file": "正文/sec-2.html",
+                "block_index": 1,
+                "figure_ids": [],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 20,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          }
+        ],
+        "completed_section_ids": [],
+        "failures": {},
+        "failed_gaps": [],
+        "remaining_gaps": []
+      },
+      "expected": {
+        "calls": [
+          {
+            "logTitle": "格式补写-公共前缀预热",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              }
+            ],
+            "output_token_limit": 1,
+            "reply": ""
+          },
+          {
+            "logTitle": "格式补写-1.1-第 1 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节（第一章 / 第 1 节）\n本节写作重点：第 1 节的写作重点\n补写位置前文：\n第 1 节前文\n段落 2\n其后图片的图注：图 1-1\n补写字数：21～30 字。"
+              }
+            ],
+            "reply": "项目实施过程中各环节衔接紧密保障质量项目实施过程中各环节衔接"
+          },
+          {
+            "logTitle": "格式补写-1.1-第 1 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节（第一章 / 第 1 节）\n本节写作重点：第 1 节的写作重点\n补写位置前文：\n段落 2\n段落 3\n其后图片的图注：图 1-2\n补写字数：35～50 字。"
+              }
+            ],
+            "reply": "项目实施过程中各环节衔接紧密保障质量项目实施过程中各环节衔接紧密保障"
+          },
+          {
+            "logTitle": "格式补写-1.2-第 2 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.2 第 2 节（第一章 / 第 2 节）\n本节写作重点：第 2 节的写作重点\n补写位置前文：\n前文\n其后图片的图注：无标识的图\n补写字数：14～20 字。"
+              }
+            ],
+            "reply": "项目实施过程中各环节衔接紧密保障质量项目"
+          },
+          {
+            "logTitle": "格式补写-1.1-第 1 节",
+            "attempt": 2,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节（第一章 / 第 1 节）\n本节写作重点：第 1 节的写作重点\n补写位置前文：\n段落 2\n段落 3\n其后图片的图注：图 1-2\n补写字数：35～50 字。"
+              },
+              {
+                "role": "assistant",
+                "content": "项目实施过程中各环节衔接紧密保障质量项目实施过程中各环节衔接紧密保障"
+              },
+              {
+                "role": "user",
+                "content": "本次补写 34 字，少于 35 字。请补充到 35～50 字，只输出一段纯文本。"
+              }
+            ],
+            "reply": "项目实施过程中各环节衔接紧密保障质量项目实施过程中各环节衔接紧密保障质量项目实施过程中各环节衔接紧密"
+          }
+        ],
+        "state": {
+          "status": "supplementing",
+          "jobs": [
+            {
+              "section_id": "sec-1",
+              "file": "正文/sec-1.html",
+              "original_words": 800,
+              "gaps": [
+                {
+                  "section_id": "sec-1",
+                  "file": "正文/sec-1.html",
+                  "block_index": 2,
+                  "figure_ids": [
+                    "fig-1"
+                  ],
+                  "target_text": "图",
+                  "page": 2,
+                  "column": 1,
+                  "gap_cm": 5.2,
+                  "suggested_words": 30,
+                  "preceding_text": "版式中的前文"
+                },
+                {
+                  "section_id": "sec-1",
+                  "file": "正文/sec-1.html",
+                  "block_index": 4,
+                  "figure_ids": [
+                    "fig-2"
+                  ],
+                  "target_text": "图",
+                  "page": 2,
+                  "column": 1,
+                  "gap_cm": 5.2,
+                  "suggested_words": 50,
+                  "preceding_text": "版式中的前文"
+                }
+              ]
+            },
+            {
+              "section_id": "sec-2",
+              "file": "正文/sec-2.html",
+              "original_words": 800,
+              "gaps": [
+                {
+                  "section_id": "sec-2",
+                  "file": "正文/sec-2.html",
+                  "block_index": 1,
+                  "figure_ids": [],
+                  "target_text": "图",
+                  "page": 2,
+                  "column": 1,
+                  "gap_cm": 5.2,
+                  "suggested_words": 20,
+                  "preceding_text": "版式中的前文"
+                }
+              ]
+            }
+          ],
+          "completed_section_ids": [
+            "sec-1"
+          ],
+          "failures": {},
+          "failed_gaps": [
+            {
+              "section_id": "sec-2",
+              "number": "1.2",
+              "title": "第 2 节",
+              "figure_id": "",
+              "reason": "补写未完成"
+            }
+          ],
+          "remaining_gaps": [],
+          "submission": {}
+        },
+        "result": {
+          "sections": 2,
+          "completed": 1,
+          "failed": [
+            {
+              "number": "1.2",
+              "title": "第 2 节",
+              "figure_id": "",
+              "reason": "补写未完成"
+            }
+          ]
+        },
+        "error": null,
+        "files": {
+          "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">第 1 节前文</p>\n<!-- app:block -->\n<p id=\"s1_p2\">段落 2</p>\n<!-- app:block -->\n<p id=\"fig-1_lead\">项目实施过程中各环节衔接紧密保障质量项目实施过程中各环节衔接</p>\n\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图 1-1\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图 1-1</figcaption></figure>\n<!-- app:block -->\n<p id=\"s1_p3\">段落 3</p>\n<!-- app:block -->\n<p id=\"fig-2_lead\">项目实施过程中各环节衔接紧密保障质量项目实施过程中各环节衔接紧密保障质量项目实施过程中各环节衔接紧密</p>\n\n<!-- app:block -->\n<figure id=\"fig-2\"><img alt=\"图 1-2\" data-app-asset-ref=\"图片/fig-2.png\"><figcaption>图 1-2</figcaption></figure>",
+          "正文/sec-2.html": "<!-- app:block -->\n<p id=\"s2_p1\">前文</p>\n<!-- app:block -->\n<p id=\"undefined_lead\">项目实施过程中各环节衔接紧密保障质量项目</p>\n\n<!-- app:block -->\n<figure><img alt=\"x\" data-app-asset-ref=\"图片/a.png\"><figcaption>无标识的图</figcaption></figure>"
+        },
+        "logs": [
+          "格式补写：补写 2 处，1 处未补写——1.2 第 2 节 图 未定位 前（补写未完成）。复查未发现需要补写的明显页栏留白。"
+        ]
+      }
+    },
+    {
+      "name": "两次超过上限、两次少于下限",
+      "targets": [
+        {
+          "id": "sec-1",
+          "number": "1.1",
+          "title": "第 1 节",
+          "file": "正文/sec-1.html",
+          "chapter_path": "第一章 / 第 1 节",
+          "content_plan": {
+            "writing_focus": "第 1 节的写作重点"
+          }
+        },
+        {
+          "id": "sec-2",
+          "number": "1.2",
+          "title": "第 2 节",
+          "file": "正文/sec-2.html",
+          "chapter_path": "第一章 / 第 2 节",
+          "content_plan": {
+            "writing_focus": "第 2 节的写作重点"
+          }
+        }
+      ],
+      "files": {
+        "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">第 1 节前文</p>\n<!-- app:block -->\n<p id=\"s1_p2\">段落 2</p>\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图 1-1\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图 1-1</figcaption></figure>",
+        "正文/sec-2.html": "<!-- app:block -->\n<p id=\"s2_p1\">第 2 节前文</p>\n<!-- app:block -->\n<p id=\"s2_p2\">段落 2</p>\n<!-- app:block -->\n<figure id=\"fig-2\"><img alt=\"图 2-1\" data-app-asset-ref=\"图片/fig-2.png\"><figcaption>图 2-1</figcaption></figure>"
+      },
+      "strategies": {
+        "格式补写-1.1-第 1 节": [
+          "long",
+          "long"
+        ],
+        "格式补写-1.2-第 2 节": [
+          "short",
+          "shorter"
+        ]
+      },
+      "initial": {
+        "status": "supplementing",
+        "jobs": [
+          {
+            "section_id": "sec-1",
+            "file": "正文/sec-1.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-1",
+                "file": "正文/sec-1.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-1"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 20,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          },
+          {
+            "section_id": "sec-2",
+            "file": "正文/sec-2.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-2",
+                "file": "正文/sec-2.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-2"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 20,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          }
+        ],
+        "completed_section_ids": [],
+        "failures": {},
+        "failed_gaps": [],
+        "remaining_gaps": []
+      },
+      "expected": {
+        "calls": [
+          {
+            "logTitle": "格式补写-公共前缀预热",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              }
+            ],
+            "output_token_limit": 1,
+            "reply": ""
+          },
+          {
+            "logTitle": "格式补写-1.1-第 1 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节（第一章 / 第 1 节）\n本节写作重点：第 1 节的写作重点\n补写位置前文：\n第 1 节前文\n段落 2\n其后图片的图注：图 1-1\n补写字数：14～20 字。"
+              }
+            ],
+            "reply": "项目实施过程中各环节衔接紧密保障质量项目实"
+          },
+          {
+            "logTitle": "格式补写-1.2-第 2 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.2 第 2 节（第一章 / 第 2 节）\n本节写作重点：第 2 节的写作重点\n补写位置前文：\n第 2 节前文\n段落 2\n其后图片的图注：图 2-1\n补写字数：14～20 字。"
+              }
+            ],
+            "reply": "项目实施过程中各环节衔接紧"
+          },
+          {
+            "logTitle": "格式补写-1.1-第 1 节",
+            "attempt": 2,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节（第一章 / 第 1 节）\n本节写作重点：第 1 节的写作重点\n补写位置前文：\n第 1 节前文\n段落 2\n其后图片的图注：图 1-1\n补写字数：14～20 字。"
+              },
+              {
+                "role": "assistant",
+                "content": "项目实施过程中各环节衔接紧密保障质量项目实"
+              },
+              {
+                "role": "user",
+                "content": "本次补写 21 字，超过上限 20 字。请删减到 14～20 字，只输出一段纯文本。"
+              }
+            ],
+            "reply": "项目实施过程中各环节衔接紧密保障质量项目实"
+          },
+          {
+            "logTitle": "格式补写-1.2-第 2 节",
+            "attempt": 2,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.2 第 2 节（第一章 / 第 2 节）\n本节写作重点：第 2 节的写作重点\n补写位置前文：\n第 2 节前文\n段落 2\n其后图片的图注：图 2-1\n补写字数：14～20 字。"
+              },
+              {
+                "role": "assistant",
+                "content": "项目实施过程中各环节衔接紧"
+              },
+              {
+                "role": "user",
+                "content": "本次补写 13 字，少于 14 字。请补充到 14～20 字，只输出一段纯文本。"
+              }
+            ],
+            "reply": "项目实施过程中各环节衔"
+          }
+        ],
+        "state": {
+          "status": "supplementing",
+          "jobs": [
+            {
+              "section_id": "sec-1",
+              "file": "正文/sec-1.html",
+              "original_words": 800,
+              "gaps": [
+                {
+                  "section_id": "sec-1",
+                  "file": "正文/sec-1.html",
+                  "block_index": 1,
+                  "figure_ids": [
+                    "fig-1"
+                  ],
+                  "target_text": "图",
+                  "page": 2,
+                  "column": 1,
+                  "gap_cm": 5.2,
+                  "suggested_words": 20,
+                  "preceding_text": "版式中的前文"
+                }
+              ]
+            },
+            {
+              "section_id": "sec-2",
+              "file": "正文/sec-2.html",
+              "original_words": 800,
+              "gaps": [
+                {
+                  "section_id": "sec-2",
+                  "file": "正文/sec-2.html",
+                  "block_index": 1,
+                  "figure_ids": [
+                    "fig-2"
+                  ],
+                  "target_text": "图",
+                  "page": 2,
+                  "column": 1,
+                  "gap_cm": 5.2,
+                  "suggested_words": 20,
+                  "preceding_text": "版式中的前文"
+                }
+              ]
+            }
+          ],
+          "completed_section_ids": [
+            "sec-2"
+          ],
+          "failures": {
+            "sec-1:fig-1": {
+              "reason": "补写 21 字，超过上限 20 字",
+              "retry": false
+            }
+          },
+          "failed_gaps": [
+            {
+              "section_id": "sec-1",
+              "number": "1.1",
+              "title": "第 1 节",
+              "figure_id": "fig-1",
+              "reason": "补写 21 字，超过上限 20 字"
+            }
+          ],
+          "remaining_gaps": [],
+          "submission": {}
+        },
+        "result": {
+          "sections": 2,
+          "completed": 1,
+          "failed": [
+            {
+              "number": "1.1",
+              "title": "第 1 节",
+              "figure_id": "fig-1",
+              "reason": "补写 21 字，超过上限 20 字"
+            }
+          ]
+        },
+        "error": null,
+        "files": {
+          "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">第 1 节前文</p>\n<!-- app:block -->\n<p id=\"s1_p2\">段落 2</p>\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图 1-1\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图 1-1</figcaption></figure>",
+          "正文/sec-2.html": "<!-- app:block -->\n<p id=\"s2_p1\">第 2 节前文</p>\n<!-- app:block -->\n<p id=\"s2_p2\">段落 2</p>\n<!-- app:block -->\n<p id=\"fig-2_lead\">项目实施过程中各环节衔接紧</p>\n\n<!-- app:block -->\n<figure id=\"fig-2\"><img alt=\"图 2-1\" data-app-asset-ref=\"图片/fig-2.png\"><figcaption>图 2-1</figcaption></figure>"
+        },
+        "logs": [
+          "格式补写：补写 1 处，1 处未补写——1.1 第 1 节 图 fig-1 前（补写 21 字，超过上限 20 字）。复查未发现需要补写的明显页栏留白。"
+        ]
+      }
+    },
+    {
+      "name": "不可用的输出后追问",
+      "targets": [
+        {
+          "id": "sec-1",
+          "number": "1.1",
+          "title": "第 1 节",
+          "file": "正文/sec-1.html",
+          "chapter_path": "第一章 / 第 1 节",
+          "content_plan": {
+            "writing_focus": "第 1 节的写作重点"
+          }
+        },
+        {
+          "id": "sec-2",
+          "number": "1.2",
+          "title": "第 2 节",
+          "file": "正文/sec-2.html",
+          "chapter_path": "第一章 / 第 2 节",
+          "content_plan": {
+            "writing_focus": "第 2 节的写作重点"
+          }
+        },
+        {
+          "id": "sec-3",
+          "number": "1.3",
+          "title": "第 3 节",
+          "file": "正文/sec-3.html",
+          "chapter_path": "第一章 / 第 3 节",
+          "content_plan": {
+            "writing_focus": "第 3 节的写作重点"
+          }
+        },
+        {
+          "id": "sec-4",
+          "number": "1.4",
+          "title": "第 4 节",
+          "file": "正文/sec-4.html",
+          "chapter_path": "第一章 / 第 4 节",
+          "content_plan": {
+            "writing_focus": "第 4 节的写作重点"
+          }
+        },
+        {
+          "id": "sec-5",
+          "number": "1.5",
+          "title": "第 5 节",
+          "file": "正文/sec-5.html",
+          "chapter_path": "第一章 / 第 5 节",
+          "content_plan": {
+            "writing_focus": "第 5 节的写作重点"
+          }
+        }
+      ],
+      "files": {
+        "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">第 1 节前文</p>\n<!-- app:block -->\n<p id=\"s1_p2\">段落 2</p>\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图 1-1\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图 1-1</figcaption></figure>",
+        "正文/sec-2.html": "<!-- app:block -->\n<p id=\"s2_p1\">第 2 节前文</p>\n<!-- app:block -->\n<p id=\"s2_p2\">段落 2</p>\n<!-- app:block -->\n<figure id=\"fig-2\"><img alt=\"图 2-1\" data-app-asset-ref=\"图片/fig-2.png\"><figcaption>图 2-1</figcaption></figure>",
+        "正文/sec-3.html": "<!-- app:block -->\n<p id=\"s3_p1\">第 3 节前文</p>\n<!-- app:block -->\n<p id=\"s3_p2\">段落 2</p>\n<!-- app:block -->\n<figure id=\"fig-3\"><img alt=\"图 3-1\" data-app-asset-ref=\"图片/fig-3.png\"><figcaption>图 3-1</figcaption></figure>",
+        "正文/sec-4.html": "<!-- app:block -->\n<p id=\"s4_p1\">第 4 节前文</p>\n<!-- app:block -->\n<p id=\"s4_p2\">段落 2</p>\n<!-- app:block -->\n<figure id=\"fig-4\"><img alt=\"图 4-1\" data-app-asset-ref=\"图片/fig-4.png\"><figcaption>图 4-1</figcaption></figure>",
+        "正文/sec-5.html": "<!-- app:block -->\n<p id=\"s5_p1\">第 5 节前文</p>\n<!-- app:block -->\n<p id=\"s5_p2\">段落 2</p>\n<!-- app:block -->\n<figure id=\"fig-5\"><img alt=\"图 5-1\" data-app-asset-ref=\"图片/fig-5.png\"><figcaption>图 5-1</figcaption></figure>"
+      },
+      "strategies": {
+        "格式补写-1.1-第 1 节": [
+          "html",
+          "fenced"
+        ],
+        "格式补写-1.2-第 2 节": [
+          "empty",
+          "multiline"
+        ],
+        "格式补写-1.3-第 3 节": [
+          "wrong-fence",
+          "amp"
+        ],
+        "格式补写-1.4-第 4 节": [
+          "gt",
+          "min"
+        ],
+        "格式补写-1.5-第 5 节": [
+          "long",
+          "html"
+        ]
+      },
+      "initial": {
+        "status": "supplementing",
+        "jobs": [
+          {
+            "section_id": "sec-1",
+            "file": "正文/sec-1.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-1",
+                "file": "正文/sec-1.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-1"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 24,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          },
+          {
+            "section_id": "sec-2",
+            "file": "正文/sec-2.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-2",
+                "file": "正文/sec-2.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-2"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 24,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          },
+          {
+            "section_id": "sec-3",
+            "file": "正文/sec-3.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-3",
+                "file": "正文/sec-3.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-3"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 24,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          },
+          {
+            "section_id": "sec-4",
+            "file": "正文/sec-4.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-4",
+                "file": "正文/sec-4.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-4"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 24,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          },
+          {
+            "section_id": "sec-5",
+            "file": "正文/sec-5.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-5",
+                "file": "正文/sec-5.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-5"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 24,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          }
+        ],
+        "completed_section_ids": [],
+        "failures": {},
+        "failed_gaps": [],
+        "remaining_gaps": []
+      },
+      "expected": {
+        "calls": [
+          {
+            "logTitle": "格式补写-公共前缀预热",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              }
+            ],
+            "output_token_limit": 1,
+            "reply": ""
+          },
+          {
+            "logTitle": "格式补写-1.1-第 1 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节（第一章 / 第 1 节）\n本节写作重点：第 1 节的写作重点\n补写位置前文：\n第 1 节前文\n段落 2\n其后图片的图注：图 1-1\n补写字数：17～24 字。"
+              }
+            ],
+            "reply": "<p>项目实施过程中各环节衔接紧密保障质量项目实施过程</p>"
+          },
+          {
+            "logTitle": "格式补写-1.2-第 2 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.2 第 2 节（第一章 / 第 2 节）\n本节写作重点：第 2 节的写作重点\n补写位置前文：\n第 2 节前文\n段落 2\n其后图片的图注：图 2-1\n补写字数：17～24 字。"
+              }
+            ],
+            "reply": "```text\n \n```"
+          },
+          {
+            "logTitle": "格式补写-1.3-第 3 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.3 第 3 节（第一章 / 第 3 节）\n本节写作重点：第 3 节的写作重点\n补写位置前文：\n第 3 节前文\n段落 2\n其后图片的图注：图 3-1\n补写字数：17～24 字。"
+              }
+            ],
+            "reply": "```html\n项目实施过程中各环节衔接紧密保障质\n```"
+          },
+          {
+            "logTitle": "格式补写-1.4-第 4 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.4 第 4 节（第一章 / 第 4 节）\n本节写作重点：第 4 节的写作重点\n补写位置前文：\n第 4 节前文\n段落 2\n其后图片的图注：图 4-1\n补写字数：17～24 字。"
+              }
+            ],
+            "reply": "项目实施过程中各环节衔接紧密保障质 > 1"
+          },
+          {
+            "logTitle": "格式补写-1.5-第 5 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.5 第 5 节（第一章 / 第 5 节）\n本节写作重点：第 5 节的写作重点\n补写位置前文：\n第 5 节前文\n段落 2\n其后图片的图注：图 5-1\n补写字数：17～24 字。"
+              }
+            ],
+            "reply": "项目实施过程中各环节衔接紧密保障质量项目实施过程中"
+          },
+          {
+            "logTitle": "格式补写-1.1-第 1 节",
+            "attempt": 2,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节（第一章 / 第 1 节）\n本节写作重点：第 1 节的写作重点\n补写位置前文：\n第 1 节前文\n段落 2\n其后图片的图注：图 1-1\n补写字数：17～24 字。"
+              },
+              {
+                "role": "assistant",
+                "content": "<p>项目实施过程中各环节衔接紧密保障质量项目实施过程</p>"
+              },
+              {
+                "role": "user",
+                "content": "上次输出不可用：只输出一段纯文本，不使用 HTML 标签。请修正后按原要求重新输出。"
+              }
+            ],
+            "reply": "```text\n项目实施过程中各环节衔接紧密保障质\n```"
+          },
+          {
+            "logTitle": "格式补写-1.2-第 2 节",
+            "attempt": 2,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.2 第 2 节（第一章 / 第 2 节）\n本节写作重点：第 2 节的写作重点\n补写位置前文：\n第 2 节前文\n段落 2\n其后图片的图注：图 2-1\n补写字数：17～24 字。"
+              },
+              {
+                "role": "assistant",
+                "content": "```text\n \n```"
+              },
+              {
+                "role": "user",
+                "content": "上次输出不可用：AI 源码不能为空。请修正后按原要求重新输出。"
+              }
+            ],
+            "reply": "项目\n  项目实施过程中各环节衔接紧密保\r\n"
+          },
+          {
+            "logTitle": "格式补写-1.3-第 3 节",
+            "attempt": 2,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.3 第 3 节（第一章 / 第 3 节）\n本节写作重点：第 3 节的写作重点\n补写位置前文：\n第 3 节前文\n段落 2\n其后图片的图注：图 3-1\n补写字数：17～24 字。"
+              },
+              {
+                "role": "assistant",
+                "content": "```html\n项目实施过程中各环节衔接紧密保障质\n```"
+              },
+              {
+                "role": "user",
+                "content": "上次输出不可用：源码围栏语言应为 text，实际为 html。请修正后按原要求重新输出。"
+              }
+            ],
+            "reply": "A&B 项目实施过程中各环节衔接紧密保障质"
+          },
+          {
+            "logTitle": "格式补写-1.4-第 4 节",
+            "attempt": 2,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.4 第 4 节（第一章 / 第 4 节）\n本节写作重点：第 4 节的写作重点\n补写位置前文：\n第 4 节前文\n段落 2\n其后图片的图注：图 4-1\n补写字数：17～24 字。"
+              },
+              {
+                "role": "assistant",
+                "content": "项目实施过程中各环节衔接紧密保障质 > 1"
+              },
+              {
+                "role": "user",
+                "content": "上次输出不可用：只输出一段纯文本，不使用 HTML 标签。请修正后按原要求重新输出。"
+              }
+            ],
+            "reply": "项目实施过程中各环节衔接紧密保障质"
+          },
+          {
+            "logTitle": "格式补写-1.5-第 5 节",
+            "attempt": 2,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.5 第 5 节（第一章 / 第 5 节）\n本节写作重点：第 5 节的写作重点\n补写位置前文：\n第 5 节前文\n段落 2\n其后图片的图注：图 5-1\n补写字数：17～24 字。"
+              },
+              {
+                "role": "assistant",
+                "content": "项目实施过程中各环节衔接紧密保障质量项目实施过程中"
+              },
+              {
+                "role": "user",
+                "content": "本次补写 25 字，超过上限 24 字。请删减到 17～24 字，只输出一段纯文本。"
+              }
+            ],
+            "reply": "<p>项目实施过程中各环节衔接紧密保障质量项目实施过程</p>"
+          }
+        ],
+        "state": {
+          "status": "supplementing",
+          "jobs": [
+            {
+              "section_id": "sec-1",
+              "file": "正文/sec-1.html",
+              "original_words": 800,
+              "gaps": [
+                {
+                  "section_id": "sec-1",
+                  "file": "正文/sec-1.html",
+                  "block_index": 1,
+                  "figure_ids": [
+                    "fig-1"
+                  ],
+                  "target_text": "图",
+                  "page": 2,
+                  "column": 1,
+                  "gap_cm": 5.2,
+                  "suggested_words": 24,
+                  "preceding_text": "版式中的前文"
+                }
+              ]
+            },
+            {
+              "section_id": "sec-2",
+              "file": "正文/sec-2.html",
+              "original_words": 800,
+              "gaps": [
+                {
+                  "section_id": "sec-2",
+                  "file": "正文/sec-2.html",
+                  "block_index": 1,
+                  "figure_ids": [
+                    "fig-2"
+                  ],
+                  "target_text": "图",
+                  "page": 2,
+                  "column": 1,
+                  "gap_cm": 5.2,
+                  "suggested_words": 24,
+                  "preceding_text": "版式中的前文"
+                }
+              ]
+            },
+            {
+              "section_id": "sec-3",
+              "file": "正文/sec-3.html",
+              "original_words": 800,
+              "gaps": [
+                {
+                  "section_id": "sec-3",
+                  "file": "正文/sec-3.html",
+                  "block_index": 1,
+                  "figure_ids": [
+                    "fig-3"
+                  ],
+                  "target_text": "图",
+                  "page": 2,
+                  "column": 1,
+                  "gap_cm": 5.2,
+                  "suggested_words": 24,
+                  "preceding_text": "版式中的前文"
+                }
+              ]
+            },
+            {
+              "section_id": "sec-4",
+              "file": "正文/sec-4.html",
+              "original_words": 800,
+              "gaps": [
+                {
+                  "section_id": "sec-4",
+                  "file": "正文/sec-4.html",
+                  "block_index": 1,
+                  "figure_ids": [
+                    "fig-4"
+                  ],
+                  "target_text": "图",
+                  "page": 2,
+                  "column": 1,
+                  "gap_cm": 5.2,
+                  "suggested_words": 24,
+                  "preceding_text": "版式中的前文"
+                }
+              ]
+            },
+            {
+              "section_id": "sec-5",
+              "file": "正文/sec-5.html",
+              "original_words": 800,
+              "gaps": [
+                {
+                  "section_id": "sec-5",
+                  "file": "正文/sec-5.html",
+                  "block_index": 1,
+                  "figure_ids": [
+                    "fig-5"
+                  ],
+                  "target_text": "图",
+                  "page": 2,
+                  "column": 1,
+                  "gap_cm": 5.2,
+                  "suggested_words": 24,
+                  "preceding_text": "版式中的前文"
+                }
+              ]
+            }
+          ],
+          "completed_section_ids": [
+            "sec-1",
+            "sec-2",
+            "sec-3",
+            "sec-4"
+          ],
+          "failures": {
+            "sec-5:fig-5": {
+              "reason": "只输出一段纯文本，不使用 HTML 标签",
+              "retry": false
+            }
+          },
+          "failed_gaps": [
+            {
+              "section_id": "sec-5",
+              "number": "1.5",
+              "title": "第 5 节",
+              "figure_id": "fig-5",
+              "reason": "只输出一段纯文本，不使用 HTML 标签"
+            }
+          ],
+          "remaining_gaps": [],
+          "submission": {}
+        },
+        "result": {
+          "sections": 5,
+          "completed": 4,
+          "failed": [
+            {
+              "number": "1.5",
+              "title": "第 5 节",
+              "figure_id": "fig-5",
+              "reason": "只输出一段纯文本，不使用 HTML 标签"
+            }
+          ]
+        },
+        "error": null,
+        "files": {
+          "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">第 1 节前文</p>\n<!-- app:block -->\n<p id=\"s1_p2\">段落 2</p>\n<!-- app:block -->\n<p id=\"fig-1_lead\">项目实施过程中各环节衔接紧密保障质</p>\n\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图 1-1\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图 1-1</figcaption></figure>",
+          "正文/sec-2.html": "<!-- app:block -->\n<p id=\"s2_p1\">第 2 节前文</p>\n<!-- app:block -->\n<p id=\"s2_p2\">段落 2</p>\n<!-- app:block -->\n<p id=\"fig-2_lead\">项目项目实施过程中各环节衔接紧密保</p>\n\n<!-- app:block -->\n<figure id=\"fig-2\"><img alt=\"图 2-1\" data-app-asset-ref=\"图片/fig-2.png\"><figcaption>图 2-1</figcaption></figure>",
+          "正文/sec-3.html": "<!-- app:block -->\n<p id=\"s3_p1\">第 3 节前文</p>\n<!-- app:block -->\n<p id=\"s3_p2\">段落 2</p>\n<!-- app:block -->\n<p id=\"fig-3_lead\">A&amp;B 项目实施过程中各环节衔接紧密保障质</p>\n\n<!-- app:block -->\n<figure id=\"fig-3\"><img alt=\"图 3-1\" data-app-asset-ref=\"图片/fig-3.png\"><figcaption>图 3-1</figcaption></figure>",
+          "正文/sec-4.html": "<!-- app:block -->\n<p id=\"s4_p1\">第 4 节前文</p>\n<!-- app:block -->\n<p id=\"s4_p2\">段落 2</p>\n<!-- app:block -->\n<p id=\"fig-4_lead\">项目实施过程中各环节衔接紧密保障质</p>\n\n<!-- app:block -->\n<figure id=\"fig-4\"><img alt=\"图 4-1\" data-app-asset-ref=\"图片/fig-4.png\"><figcaption>图 4-1</figcaption></figure>",
+          "正文/sec-5.html": "<!-- app:block -->\n<p id=\"s5_p1\">第 5 节前文</p>\n<!-- app:block -->\n<p id=\"s5_p2\">段落 2</p>\n<!-- app:block -->\n<figure id=\"fig-5\"><img alt=\"图 5-1\" data-app-asset-ref=\"图片/fig-5.png\"><figcaption>图 5-1</figcaption></figure>"
+        },
+        "logs": [
+          "格式补写：补写 4 处，1 处未补写——1.5 第 5 节 图 fig-5 前（只输出一段纯文本，不使用 HTML 标签）。复查未发现需要补写的明显页栏留白。"
+        ]
+      }
+    },
+    {
+      "name": "服务端失败与图片块在补写期间变化",
+      "targets": [
+        {
+          "id": "sec-1",
+          "number": "1.1",
+          "title": "第 1 节",
+          "file": "正文/sec-1.html",
+          "chapter_path": "第一章 / 第 1 节",
+          "content_plan": {
+            "writing_focus": "第 1 节的写作重点"
+          }
+        },
+        {
+          "id": "sec-2",
+          "number": "1.2",
+          "title": "第 2 节",
+          "file": "正文/sec-2.html",
+          "chapter_path": "第一章 / 第 2 节",
+          "content_plan": {
+            "writing_focus": "第 2 节的写作重点"
+          }
+        },
+        {
+          "id": "sec-3",
+          "number": "1.3",
+          "title": "第 3 节",
+          "file": "正文/sec-3.html",
+          "chapter_path": "第一章 / 第 3 节",
+          "content_plan": {
+            "writing_focus": "第 3 节的写作重点"
+          }
+        }
+      ],
+      "files": {
+        "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">第 1 节前文</p>\n<!-- app:block -->\n<p id=\"s1_p2\">段落 2</p>\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图 1-1\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图 1-1</figcaption></figure>",
+        "正文/sec-2.html": "<!-- app:block -->\n<p id=\"s2_p1\">第 2 节前文</p>\n<!-- app:block -->\n<p id=\"s2_p2\">段落 2</p>\n<!-- app:block -->\n<figure id=\"fig-2\"><img alt=\"图 2-1\" data-app-asset-ref=\"图片/fig-2.png\"><figcaption>图 2-1</figcaption></figure>",
+        "正文/sec-3.html": "<!-- app:block -->\n<p id=\"s3_p1\">第 3 节前文</p>\n<!-- app:block -->\n<p id=\"s3_p2\">段落 2</p>\n<!-- app:block -->\n<figure id=\"fig-3\"><img alt=\"图 3-1\" data-app-asset-ref=\"图片/fig-3.png\"><figcaption>图 3-1</figcaption></figure>"
+      },
+      "strategies": {
+        "格式补写-1.2-第 2 节": "ai-error",
+        "格式补写-1.3-第 3 节": "mutate"
+      },
+      "initial": {
+        "status": "supplementing",
+        "jobs": [
+          {
+            "section_id": "sec-1",
+            "file": "正文/sec-1.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-1",
+                "file": "正文/sec-1.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-1"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 20,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          },
+          {
+            "section_id": "sec-2",
+            "file": "正文/sec-2.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-2",
+                "file": "正文/sec-2.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-2"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 20,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          },
+          {
+            "section_id": "sec-3",
+            "file": "正文/sec-3.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-3",
+                "file": "正文/sec-3.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-3"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 20,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          }
+        ],
+        "completed_section_ids": [],
+        "failures": {},
+        "failed_gaps": [],
+        "remaining_gaps": []
+      },
+      "expected": {
+        "calls": [
+          {
+            "logTitle": "格式补写-公共前缀预热",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              }
+            ],
+            "output_token_limit": 1,
+            "reply": ""
+          },
+          {
+            "logTitle": "格式补写-1.1-第 1 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节（第一章 / 第 1 节）\n本节写作重点：第 1 节的写作重点\n补写位置前文：\n第 1 节前文\n段落 2\n其后图片的图注：图 1-1\n补写字数：14～20 字。"
+              }
+            ],
+            "reply": "项目实施过程中各环节衔接紧密保障质量项目"
+          },
+          {
+            "logTitle": "格式补写-1.2-第 2 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.2 第 2 节（第一章 / 第 2 节）\n本节写作重点：第 2 节的写作重点\n补写位置前文：\n第 2 节前文\n段落 2\n其后图片的图注：图 2-1\n补写字数：14～20 字。"
+              }
+            ],
+            "error": {
+              "message": "模型服务暂时不可用",
+              "isAiRequestError": true
+            }
+          },
+          {
+            "logTitle": "格式补写-1.3-第 3 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.3 第 3 节（第一章 / 第 3 节）\n本节写作重点：第 3 节的写作重点\n补写位置前文：\n第 3 节前文\n段落 2\n其后图片的图注：图 3-1\n补写字数：14～20 字。"
+              }
+            ],
+            "reply": "项目实施过程中各环节衔接紧密保障质量项目"
+          }
+        ],
+        "state": {
+          "status": "supplementing",
+          "jobs": [
+            {
+              "section_id": "sec-1",
+              "file": "正文/sec-1.html",
+              "original_words": 800,
+              "gaps": [
+                {
+                  "section_id": "sec-1",
+                  "file": "正文/sec-1.html",
+                  "block_index": 1,
+                  "figure_ids": [
+                    "fig-1"
+                  ],
+                  "target_text": "图",
+                  "page": 2,
+                  "column": 1,
+                  "gap_cm": 5.2,
+                  "suggested_words": 20,
+                  "preceding_text": "版式中的前文"
+                }
+              ]
+            },
+            {
+              "section_id": "sec-2",
+              "file": "正文/sec-2.html",
+              "original_words": 800,
+              "gaps": [
+                {
+                  "section_id": "sec-2",
+                  "file": "正文/sec-2.html",
+                  "block_index": 1,
+                  "figure_ids": [
+                    "fig-2"
+                  ],
+                  "target_text": "图",
+                  "page": 2,
+                  "column": 1,
+                  "gap_cm": 5.2,
+                  "suggested_words": 20,
+                  "preceding_text": "版式中的前文"
+                }
+              ]
+            },
+            {
+              "section_id": "sec-3",
+              "file": "正文/sec-3.html",
+              "original_words": 800,
+              "gaps": [
+                {
+                  "section_id": "sec-3",
+                  "file": "正文/sec-3.html",
+                  "block_index": 1,
+                  "figure_ids": [
+                    "fig-3"
+                  ],
+                  "target_text": "图",
+                  "page": 2,
+                  "column": 1,
+                  "gap_cm": 5.2,
+                  "suggested_words": 20,
+                  "preceding_text": "版式中的前文"
+                }
+              ]
+            }
+          ],
+          "completed_section_ids": [
+            "sec-1"
+          ],
+          "failures": {
+            "sec-2:fig-2": {
+              "reason": "模型服务暂时不可用",
+              "retry": true
+            },
+            "sec-3:fig-3": {
+              "reason": "图片块在补写期间已变化，未写回",
+              "retry": false
+            }
+          },
+          "failed_gaps": [
+            {
+              "section_id": "sec-2",
+              "number": "1.2",
+              "title": "第 2 节",
+              "figure_id": "fig-2",
+              "reason": "模型服务暂时不可用"
+            },
+            {
+              "section_id": "sec-3",
+              "number": "1.3",
+              "title": "第 3 节",
+              "figure_id": "fig-3",
+              "reason": "图片块在补写期间已变化，未写回"
+            }
+          ],
+          "remaining_gaps": [],
+          "submission": {}
+        },
+        "result": {
+          "sections": 3,
+          "completed": 1,
+          "failed": [
+            {
+              "number": "1.2",
+              "title": "第 2 节",
+              "figure_id": "fig-2",
+              "reason": "模型服务暂时不可用"
+            },
+            {
+              "number": "1.3",
+              "title": "第 3 节",
+              "figure_id": "fig-3",
+              "reason": "图片块在补写期间已变化，未写回"
+            }
+          ]
+        },
+        "error": null,
+        "files": {
+          "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">第 1 节前文</p>\n<!-- app:block -->\n<p id=\"s1_p2\">段落 2</p>\n<!-- app:block -->\n<p id=\"fig-1_lead\">项目实施过程中各环节衔接紧密保障质量项目</p>\n\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图 1-1\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图 1-1</figcaption></figure>",
+          "正文/sec-2.html": "<!-- app:block -->\n<p id=\"s2_p1\">第 2 节前文</p>\n<!-- app:block -->\n<p id=\"s2_p2\">段落 2</p>\n<!-- app:block -->\n<figure id=\"fig-2\"><img alt=\"图 2-1\" data-app-asset-ref=\"图片/fig-2.png\"><figcaption>图 2-1</figcaption></figure>",
+          "正文/sec-3.html": "<!-- app:block -->\n<p id=\"s3_p1\">第 3 节前文</p>\n<!-- app:block -->\n<p id=\"s3_p2\">段落 2</p>\n<!-- app:block -->\n<figure id=\"changed\"><img alt=\"图 3-1\" data-app-asset-ref=\"图片/fig-3.png\"><figcaption>图 3-1</figcaption></figure>"
+        },
+        "logs": [
+          "格式补写：补写 1 处，2 处未补写——1.2 第 2 节 图 fig-2 前（模型服务暂时不可用）；1.3 第 3 节 图 fig-3 前（图片块在补写期间已变化，未写回）。复查未发现需要补写的明显页栏留白。"
+        ]
+      }
+    },
+    {
+      "name": "找不到图片块",
+      "targets": [
+        {
+          "id": "sec-1",
+          "number": "1.1",
+          "title": "第 1 节",
+          "file": "正文/sec-1.html",
+          "chapter_path": "第一章 / 第 1 节",
+          "content_plan": {
+            "writing_focus": "第 1 节的写作重点"
+          }
+        }
+      ],
+      "files": {
+        "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">第 1 节前文</p>\n<!-- app:block -->\n<p id=\"s1_p2\">段落 2</p>\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图 1-1\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图 1-1</figcaption></figure>"
+      },
+      "strategies": {},
+      "initial": {
+        "status": "supplementing",
+        "jobs": [
+          {
+            "section_id": "sec-1",
+            "file": "正文/sec-1.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-1",
+                "file": "正文/sec-1.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-9"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 20,
+                "preceding_text": "版式中的前文"
+              },
+              {
+                "section_id": "sec-1",
+                "file": "正文/sec-1.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-1"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 20,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          }
+        ],
+        "completed_section_ids": [],
+        "failures": {},
+        "failed_gaps": [],
+        "remaining_gaps": []
+      },
+      "expected": {
+        "calls": [
+          {
+            "logTitle": "格式补写-公共前缀预热",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              }
+            ],
+            "output_token_limit": 1,
+            "reply": ""
+          },
+          {
+            "logTitle": "格式补写-1.1-第 1 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节（第一章 / 第 1 节）\n本节写作重点：第 1 节的写作重点\n补写位置前文：\n第 1 节前文\n段落 2\n其后图片的图注：图 1-1\n补写字数：14～20 字。"
+              }
+            ],
+            "reply": "项目实施过程中各环节衔接紧密保障质量项目"
+          }
+        ],
+        "state": {
+          "status": "supplementing",
+          "jobs": [
+            {
+              "section_id": "sec-1",
+              "file": "正文/sec-1.html",
+              "original_words": 800,
+              "gaps": [
+                {
+                  "section_id": "sec-1",
+                  "file": "正文/sec-1.html",
+                  "block_index": 1,
+                  "figure_ids": [
+                    "fig-9"
+                  ],
+                  "target_text": "图",
+                  "page": 2,
+                  "column": 1,
+                  "gap_cm": 5.2,
+                  "suggested_words": 20,
+                  "preceding_text": "版式中的前文"
+                },
+                {
+                  "section_id": "sec-1",
+                  "file": "正文/sec-1.html",
+                  "block_index": 1,
+                  "figure_ids": [
+                    "fig-1"
+                  ],
+                  "target_text": "图",
+                  "page": 2,
+                  "column": 1,
+                  "gap_cm": 5.2,
+                  "suggested_words": 20,
+                  "preceding_text": "版式中的前文"
+                }
+              ]
+            }
+          ],
+          "completed_section_ids": [],
+          "failures": {
+            "sec-1:fig-9": {
+              "reason": "未找到对应的图片块",
+              "retry": false
+            }
+          },
+          "failed_gaps": [
+            {
+              "section_id": "sec-1",
+              "number": "1.1",
+              "title": "第 1 节",
+              "figure_id": "fig-9",
+              "reason": "未找到对应的图片块"
+            }
+          ],
+          "remaining_gaps": [],
+          "submission": {}
+        },
+        "result": {
+          "sections": 1,
+          "completed": 0,
+          "failed": [
+            {
+              "number": "1.1",
+              "title": "第 1 节",
+              "figure_id": "fig-9",
+              "reason": "未找到对应的图片块"
+            }
+          ]
+        },
+        "error": null,
+        "files": {
+          "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">第 1 节前文</p>\n<!-- app:block -->\n<p id=\"s1_p2\">段落 2</p>\n<!-- app:block -->\n<p id=\"fig-1_lead\">项目实施过程中各环节衔接紧密保障质量项目</p>\n\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图 1-1\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图 1-1</figcaption></figure>"
+        },
+        "logs": [
+          "格式补写：补写 1 处，1 处未补写——1.1 第 1 节 图 fig-9 前（未找到对应的图片块）。复查未发现需要补写的明显页栏留白。"
+        ]
+      }
+    },
+    {
+      "name": "继续：服务端失败的重试、结果不可用的不再重试、已补写的跳过",
+      "targets": [
+        {
+          "id": "sec-1",
+          "number": "1.1",
+          "title": "第 1 节",
+          "file": "正文/sec-1.html",
+          "chapter_path": "第一章 / 第 1 节",
+          "content_plan": {
+            "writing_focus": "第 1 节的写作重点"
+          }
+        },
+        {
+          "id": "sec-2",
+          "number": "1.2",
+          "title": "第 2 节",
+          "file": "正文/sec-2.html",
+          "chapter_path": "第一章 / 第 2 节",
+          "content_plan": {
+            "writing_focus": "第 2 节的写作重点"
+          }
+        },
+        {
+          "id": "sec-3",
+          "number": "1.3",
+          "title": "第 3 节",
+          "file": "正文/sec-3.html",
+          "chapter_path": "第一章 / 第 3 节",
+          "content_plan": {
+            "writing_focus": "第 3 节的写作重点"
+          }
+        }
+      ],
+      "files": {
+        "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">第 1 节前文</p>\n<!-- app:block -->\n<p id=\"s1_p2\">段落 2</p>\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图 1-1\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图 1-1</figcaption></figure>",
+        "正文/sec-2.html": "<!-- app:block -->\n<p id=\"s2_p1\">第 2 节前文</p>\n<!-- app:block -->\n<p id=\"s2_p2\">段落 2</p>\n<!-- app:block -->\n<figure id=\"fig-2\"><img alt=\"图 2-1\" data-app-asset-ref=\"图片/fig-2.png\"><figcaption>图 2-1</figcaption></figure>",
+        "正文/sec-3.html": "<!-- app:block -->\n<p id=\"s3_p1\">前</p>\n<!-- app:block -->\n<p id=\"fig-3_lead\">已补写</p>\n\n<!-- app:block -->\n<figure id=\"fig-3\"><img alt=\"图 3-1\" data-app-asset-ref=\"图片/fig-3.png\"><figcaption>图 3-1</figcaption></figure>"
+      },
+      "strategies": {},
+      "initial": {
+        "status": "supplementing",
+        "jobs": [
+          {
+            "section_id": "sec-1",
+            "file": "正文/sec-1.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-1",
+                "file": "正文/sec-1.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-1"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 20,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          },
+          {
+            "section_id": "sec-2",
+            "file": "正文/sec-2.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-2",
+                "file": "正文/sec-2.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-2"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 20,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          },
+          {
+            "section_id": "sec-3",
+            "file": "正文/sec-3.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-3",
+                "file": "正文/sec-3.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-3"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 20,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          }
+        ],
+        "completed_section_ids": [
+          "sec-3"
+        ],
+        "failures": {
+          "sec-1:fig-1": {
+            "reason": "模型服务暂时不可用",
+            "retry": true
+          },
+          "sec-2:fig-2": {
+            "reason": "补写 25 字，超过上限 20 字",
+            "retry": false
+          }
+        },
+        "failed_gaps": [],
+        "remaining_gaps": []
+      },
+      "expected": {
+        "calls": [
+          {
+            "logTitle": "格式补写-1.1-第 1 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节（第一章 / 第 1 节）\n本节写作重点：第 1 节的写作重点\n补写位置前文：\n第 1 节前文\n段落 2\n其后图片的图注：图 1-1\n补写字数：14～20 字。"
+              }
+            ],
+            "reply": "项目实施过程中各环节衔接紧密保障质量项目"
+          }
+        ],
+        "state": {
+          "status": "supplementing",
+          "jobs": [
+            {
+              "section_id": "sec-1",
+              "file": "正文/sec-1.html",
+              "original_words": 800,
+              "gaps": [
+                {
+                  "section_id": "sec-1",
+                  "file": "正文/sec-1.html",
+                  "block_index": 1,
+                  "figure_ids": [
+                    "fig-1"
+                  ],
+                  "target_text": "图",
+                  "page": 2,
+                  "column": 1,
+                  "gap_cm": 5.2,
+                  "suggested_words": 20,
+                  "preceding_text": "版式中的前文"
+                }
+              ]
+            },
+            {
+              "section_id": "sec-2",
+              "file": "正文/sec-2.html",
+              "original_words": 800,
+              "gaps": [
+                {
+                  "section_id": "sec-2",
+                  "file": "正文/sec-2.html",
+                  "block_index": 1,
+                  "figure_ids": [
+                    "fig-2"
+                  ],
+                  "target_text": "图",
+                  "page": 2,
+                  "column": 1,
+                  "gap_cm": 5.2,
+                  "suggested_words": 20,
+                  "preceding_text": "版式中的前文"
+                }
+              ]
+            },
+            {
+              "section_id": "sec-3",
+              "file": "正文/sec-3.html",
+              "original_words": 800,
+              "gaps": [
+                {
+                  "section_id": "sec-3",
+                  "file": "正文/sec-3.html",
+                  "block_index": 1,
+                  "figure_ids": [
+                    "fig-3"
+                  ],
+                  "target_text": "图",
+                  "page": 2,
+                  "column": 1,
+                  "gap_cm": 5.2,
+                  "suggested_words": 20,
+                  "preceding_text": "版式中的前文"
+                }
+              ]
+            }
+          ],
+          "completed_section_ids": [
+            "sec-1",
+            "sec-3"
+          ],
+          "failures": {
+            "sec-2:fig-2": {
+              "reason": "补写 25 字，超过上限 20 字",
+              "retry": false
+            }
+          },
+          "failed_gaps": [
+            {
+              "section_id": "sec-2",
+              "number": "1.2",
+              "title": "第 2 节",
+              "figure_id": "fig-2",
+              "reason": "补写 25 字，超过上限 20 字"
+            }
+          ],
+          "remaining_gaps": [],
+          "submission": {}
+        },
+        "result": {
+          "sections": 3,
+          "completed": 2,
+          "failed": [
+            {
+              "number": "1.2",
+              "title": "第 2 节",
+              "figure_id": "fig-2",
+              "reason": "补写 25 字，超过上限 20 字"
+            }
+          ]
+        },
+        "error": null,
+        "files": {
+          "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">第 1 节前文</p>\n<!-- app:block -->\n<p id=\"s1_p2\">段落 2</p>\n<!-- app:block -->\n<p id=\"fig-1_lead\">项目实施过程中各环节衔接紧密保障质量项目</p>\n\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图 1-1\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图 1-1</figcaption></figure>",
+          "正文/sec-2.html": "<!-- app:block -->\n<p id=\"s2_p1\">第 2 节前文</p>\n<!-- app:block -->\n<p id=\"s2_p2\">段落 2</p>\n<!-- app:block -->\n<figure id=\"fig-2\"><img alt=\"图 2-1\" data-app-asset-ref=\"图片/fig-2.png\"><figcaption>图 2-1</figcaption></figure>",
+          "正文/sec-3.html": "<!-- app:block -->\n<p id=\"s3_p1\">前</p>\n<!-- app:block -->\n<p id=\"fig-3_lead\">已补写</p>\n\n<!-- app:block -->\n<figure id=\"fig-3\"><img alt=\"图 3-1\" data-app-asset-ref=\"图片/fig-3.png\"><figcaption>图 3-1</figcaption></figure>"
+        },
+        "logs": [
+          "格式补写：补写 2 处，1 处未补写——1.2 第 2 节 图 fig-2 前（补写 25 字，超过上限 20 字）。复查未发现需要补写的明显页栏留白。"
+        ]
+      }
+    },
+    {
+      "name": "已提交时直接返回结果",
+      "targets": [
+        {
+          "id": "sec-1",
+          "number": "1.1",
+          "title": "第 1 节",
+          "file": "正文/sec-1.html",
+          "chapter_path": "第一章 / 第 1 节",
+          "content_plan": {
+            "writing_focus": "第 1 节的写作重点"
+          }
+        }
+      ],
+      "files": {
+        "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">第 1 节前文</p>\n<!-- app:block -->\n<p id=\"s1_p2\">段落 2</p>\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图 1-1\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图 1-1</figcaption></figure>"
+      },
+      "strategies": {},
+      "initial": {
+        "status": "supplementing",
+        "jobs": [
+          {
+            "section_id": "sec-1",
+            "file": "正文/sec-1.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-1",
+                "file": "正文/sec-1.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-1"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 20,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          }
+        ],
+        "completed_section_ids": [],
+        "failures": {},
+        "failed_gaps": [
+          {
+            "section_id": "sec-1",
+            "number": "1.1",
+            "title": "第 1 节",
+            "figure_id": "fig-1",
+            "reason": "补写未完成"
+          }
+        ],
+        "remaining_gaps": [],
+        "submission": {}
+      },
+      "expected": {
+        "calls": [],
+        "state": {
+          "status": "supplementing",
+          "jobs": [
+            {
+              "section_id": "sec-1",
+              "file": "正文/sec-1.html",
+              "original_words": 800,
+              "gaps": [
+                {
+                  "section_id": "sec-1",
+                  "file": "正文/sec-1.html",
+                  "block_index": 1,
+                  "figure_ids": [
+                    "fig-1"
+                  ],
+                  "target_text": "图",
+                  "page": 2,
+                  "column": 1,
+                  "gap_cm": 5.2,
+                  "suggested_words": 20,
+                  "preceding_text": "版式中的前文"
+                }
+              ]
+            }
+          ],
+          "completed_section_ids": [],
+          "failures": {},
+          "failed_gaps": [
+            {
+              "section_id": "sec-1",
+              "number": "1.1",
+              "title": "第 1 节",
+              "figure_id": "fig-1",
+              "reason": "补写未完成"
+            }
+          ],
+          "remaining_gaps": [],
+          "submission": {}
+        },
+        "result": {
+          "sections": 1,
+          "completed": 0,
+          "failed": [
+            {
+              "number": "1.1",
+              "title": "第 1 节",
+              "figure_id": "fig-1",
+              "reason": "补写未完成"
+            }
+          ]
+        },
+        "error": null,
+        "files": {
+          "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">第 1 节前文</p>\n<!-- app:block -->\n<p id=\"s1_p2\">段落 2</p>\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图 1-1\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图 1-1</figcaption></figure>"
+        },
+        "logs": [
+          "格式补写：补写 0 处，1 处未补写——1.1 第 1 节 图 fig-1 前（补写未完成）。复查未发现需要补写的明显页栏留白。"
+        ]
+      }
+    },
+    {
+      "name": "没有分隔注释、图片表格、CRLF 与长 id",
+      "targets": [
+        {
+          "id": "sec-1",
+          "number": "1.1",
+          "title": "第 1 节",
+          "file": "正文/sec-1.html",
+          "chapter_path": "第一章 / 第 1 节",
+          "content_plan": {
+            "writing_focus": "第 1 节的写作重点"
+          }
+        },
+        {
+          "id": "sec-2",
+          "number": "1.2",
+          "title": "第 2 节",
+          "file": "正文/sec-2.html",
+          "chapter_path": "第一章 / 第 2 节",
+          "content_plan": {
+            "writing_focus": "第 2 节的写作重点"
+          }
+        },
+        {
+          "id": "sec-3",
+          "number": "1.3",
+          "title": "第 3 节",
+          "file": "正文/sec-3.html",
+          "chapter_path": "第一章 / 第 3 节",
+          "content_plan": {
+            "writing_focus": "第 3 节的写作重点"
+          }
+        },
+        {
+          "id": "sec-4",
+          "number": "1.4",
+          "title": "第 4 节",
+          "file": "正文/sec-4.html",
+          "chapter_path": "第一章 / 第 4 节",
+          "content_plan": {
+            "writing_focus": "第 4 节的写作重点"
+          }
+        }
+      ],
+      "files": {
+        "正文/sec-1.html": "<p id=\"p1\">前文</p>\n<figure id=\"fig-1\"><img alt=\"图 1-1\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图 1-1</figcaption></figure>",
+        "正文/sec-2.html": "<!-- app:block -->\n<p id=\"s2_p1\">前文</p>\n<!-- app:block -->\n<table id=\"tbl-2\" data-app-preset=\"imageText\"><tbody><tr><td><figure id=\"fig-2\"><img alt=\"左图\" data-app-asset-ref=\"图片/fig-2.png\"><figcaption>左图</figcaption></figure></td><td>右侧说明</td></tr></tbody></table>",
+        "正文/sec-3.html": "<!-- app:block -->\r\n<p id=\"p1\">前文</p>\r\n<!-- app:block -->\r\n<figure id=\"fig-3\"><img alt=\"图 3-1\" data-app-asset-ref=\"图片/fig-3.png\"><figcaption>图 3-1</figcaption></figure>\r\n",
+        "正文/sec-4.html": "<!-- app:block -->\n<p id=\"s4_p1\">前文</p>\n<!-- app:block -->\n<figure id=\"fyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\"><img alt=\"图 4-1\" data-app-asset-ref=\"图片/fyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy.png\"><figcaption>图 4-1</figcaption></figure>"
+      },
+      "strategies": {},
+      "initial": {
+        "status": "supplementing",
+        "jobs": [
+          {
+            "section_id": "sec-1",
+            "file": "正文/sec-1.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-1",
+                "file": "正文/sec-1.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-1"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 20,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          },
+          {
+            "section_id": "sec-2",
+            "file": "正文/sec-2.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-2",
+                "file": "正文/sec-2.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-2"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 20,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          },
+          {
+            "section_id": "sec-3",
+            "file": "正文/sec-3.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-3",
+                "file": "正文/sec-3.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-3"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 20,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          },
+          {
+            "section_id": "sec-4",
+            "file": "正文/sec-4.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-4",
+                "file": "正文/sec-4.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 20,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          }
+        ],
+        "completed_section_ids": [],
+        "failures": {},
+        "failed_gaps": [],
+        "remaining_gaps": []
+      },
+      "expected": {
+        "calls": [
+          {
+            "logTitle": "格式补写-公共前缀预热",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              }
+            ],
+            "output_token_limit": 1,
+            "reply": ""
+          },
+          {
+            "logTitle": "格式补写-1.1-第 1 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.1 第 1 节（第一章 / 第 1 节）\n本节写作重点：第 1 节的写作重点\n补写位置前文：\n前文\n其后图片的图注：图 1-1\n补写字数：14～20 字。"
+              }
+            ],
+            "reply": "项目实施过程中各环节衔接紧密保障质量项目"
+          },
+          {
+            "logTitle": "格式补写-1.2-第 2 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.2 第 2 节（第一章 / 第 2 节）\n本节写作重点：第 2 节的写作重点\n补写位置前文：\n前文\n其后图片的图注：左图\n补写字数：14～20 字。"
+              }
+            ],
+            "reply": "项目实施过程中各环节衔接紧密保障质量项目"
+          },
+          {
+            "logTitle": "格式补写-1.3-第 3 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.3 第 3 节（第一章 / 第 3 节）\n本节写作重点：第 3 节的写作重点\n补写位置前文：\n前文\n其后图片的图注：图 3-1\n补写字数：14～20 字。"
+              }
+            ],
+            "reply": "项目实施过程中各环节衔接紧密保障质量项目"
+          },
+          {
+            "logTitle": "格式补写-1.4-第 4 节",
+            "attempt": 1,
+            "messages": [
+              {
+                "role": "system",
+                "content": "你负责为投标正文补写一段过渡文字，插在指定图片之前，用于填补排版留白。\n要求：写一段连贯的纯文本，承接前文并自然引出后面的图片；内容与本节标题和写作重点直接相关，有实际信息，不用重复套话填空；不新增无依据的事实、数值或承诺，全局事实未明确的信息按本项目事实缺失处理要求执行；不用标题、列表、Markdown、HTML 或 LaTeX。\n字数口径：每个汉字计 1 字，连续的英文字母或数字计 1 字，标点和空白不计。字数必须在要求范围内，宁少勿多。\n只输出这一段文字。"
+              },
+              {
+                "role": "user",
+                "content": "全局事实设定（完整内容）：\n# 全局事实\n\n工期 180 天。\n\n本项目事实缺失处理要求：\n全局事实未明确的信息不写具体数值。"
+              },
+              {
+                "role": "user",
+                "content": "本节：1.4 第 4 节（第一章 / 第 4 节）\n本节写作重点：第 4 节的写作重点\n补写位置前文：\n前文\n其后图片的图注：图 4-1\n补写字数：14～20 字。"
+              }
+            ],
+            "reply": "项目实施过程中各环节衔接紧密保障质量项目"
+          }
+        ],
+        "state": {
+          "status": "supplementing",
+          "jobs": [
+            {
+              "section_id": "sec-1",
+              "file": "正文/sec-1.html",
+              "original_words": 800,
+              "gaps": [
+                {
+                  "section_id": "sec-1",
+                  "file": "正文/sec-1.html",
+                  "block_index": 1,
+                  "figure_ids": [
+                    "fig-1"
+                  ],
+                  "target_text": "图",
+                  "page": 2,
+                  "column": 1,
+                  "gap_cm": 5.2,
+                  "suggested_words": 20,
+                  "preceding_text": "版式中的前文"
+                }
+              ]
+            },
+            {
+              "section_id": "sec-2",
+              "file": "正文/sec-2.html",
+              "original_words": 800,
+              "gaps": [
+                {
+                  "section_id": "sec-2",
+                  "file": "正文/sec-2.html",
+                  "block_index": 1,
+                  "figure_ids": [
+                    "fig-2"
+                  ],
+                  "target_text": "图",
+                  "page": 2,
+                  "column": 1,
+                  "gap_cm": 5.2,
+                  "suggested_words": 20,
+                  "preceding_text": "版式中的前文"
+                }
+              ]
+            },
+            {
+              "section_id": "sec-3",
+              "file": "正文/sec-3.html",
+              "original_words": 800,
+              "gaps": [
+                {
+                  "section_id": "sec-3",
+                  "file": "正文/sec-3.html",
+                  "block_index": 1,
+                  "figure_ids": [
+                    "fig-3"
+                  ],
+                  "target_text": "图",
+                  "page": 2,
+                  "column": 1,
+                  "gap_cm": 5.2,
+                  "suggested_words": 20,
+                  "preceding_text": "版式中的前文"
+                }
+              ]
+            },
+            {
+              "section_id": "sec-4",
+              "file": "正文/sec-4.html",
+              "original_words": 800,
+              "gaps": [
+                {
+                  "section_id": "sec-4",
+                  "file": "正文/sec-4.html",
+                  "block_index": 1,
+                  "figure_ids": [
+                    "fyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
+                  ],
+                  "target_text": "图",
+                  "page": 2,
+                  "column": 1,
+                  "gap_cm": 5.2,
+                  "suggested_words": 20,
+                  "preceding_text": "版式中的前文"
+                }
+              ]
+            }
+          ],
+          "completed_section_ids": [
+            "sec-1",
+            "sec-2",
+            "sec-3",
+            "sec-4"
+          ],
+          "failures": {},
+          "failed_gaps": [],
+          "remaining_gaps": [],
+          "submission": {}
+        },
+        "result": {
+          "sections": 4,
+          "completed": 4,
+          "failed": []
+        },
+        "error": null,
+        "files": {
+          "正文/sec-1.html": "<p id=\"p1\">前文</p>\n<!-- app:block -->\n<p id=\"fig-1_lead\">项目实施过程中各环节衔接紧密保障质量项目</p>\n\n<figure id=\"fig-1\"><img alt=\"图 1-1\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图 1-1</figcaption></figure>",
+          "正文/sec-2.html": "<!-- app:block -->\n<p id=\"s2_p1\">前文</p>\n<!-- app:block -->\n<p id=\"tbl-2_lead\">项目实施过程中各环节衔接紧密保障质量项目</p>\n\n<!-- app:block -->\n<table id=\"tbl-2\" data-app-preset=\"imageText\"><tbody><tr><td><figure id=\"fig-2\"><img alt=\"左图\" data-app-asset-ref=\"图片/fig-2.png\"><figcaption>左图</figcaption></figure></td><td>右侧说明</td></tr></tbody></table>",
+          "正文/sec-3.html": "<!-- app:block -->\r\n<p id=\"p1\">前文</p>\r\n<!-- app:block -->\n<p id=\"fig-3_lead\">项目实施过程中各环节衔接紧密保障质量项目</p>\n\n<!-- app:block -->\r\n<figure id=\"fig-3\"><img alt=\"图 3-1\" data-app-asset-ref=\"图片/fig-3.png\"><figcaption>图 3-1</figcaption></figure>\r\n",
+          "正文/sec-4.html": "<!-- app:block -->\n<p id=\"s4_p1\">前文</p>\n<!-- app:block -->\n<p id=\"fyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy_lead\">项目实施过程中各环节衔接紧密保障质量项目</p>\n\n<!-- app:block -->\n<figure id=\"fyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\"><img alt=\"图 4-1\" data-app-asset-ref=\"图片/fyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy.png\"><figcaption>图 4-1</figcaption></figure>"
+        },
+        "logs": [
+          "格式补写：补写 4 处。复查未发现需要补写的明显页栏留白。"
+        ]
+      }
+    },
+    {
+      "name": "不在补写阶段",
+      "targets": [
+        {
+          "id": "sec-1",
+          "number": "1.1",
+          "title": "第 1 节",
+          "file": "正文/sec-1.html",
+          "chapter_path": "第一章 / 第 1 节",
+          "content_plan": {
+            "writing_focus": "第 1 节的写作重点"
+          }
+        }
+      ],
+      "files": {
+        "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">第 1 节前文</p>\n<!-- app:block -->\n<p id=\"s1_p2\">段落 2</p>\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图 1-1\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图 1-1</figcaption></figure>"
+      },
+      "strategies": {},
+      "initial": {
+        "status": "rechecking",
+        "jobs": [],
+        "completed_section_ids": [],
+        "failures": {},
+        "failed_gaps": [],
+        "remaining_gaps": []
+      },
+      "expected": {
+        "calls": [],
+        "state": {
+          "status": "rechecking",
+          "jobs": [],
+          "completed_section_ids": [],
+          "failures": {},
+          "failed_gaps": [],
+          "remaining_gaps": []
+        },
+        "result": null,
+        "error": "当前不在格式补写阶段",
+        "files": {
+          "正文/sec-1.html": "<!-- app:block -->\n<p id=\"s1_p1\">第 1 节前文</p>\n<!-- app:block -->\n<p id=\"s1_p2\">段落 2</p>\n<!-- app:block -->\n<figure id=\"fig-1\"><img alt=\"图 1-1\" data-app-asset-ref=\"图片/fig-1.png\"><figcaption>图 1-1</figcaption></figure>"
+        },
+        "logs": []
+      }
+    }
+  ],
+  "checks": [
+    {
+      "name": "单栏：有留白时进入补写",
+      "layout": "s1",
+      "twoColumn": false,
+      "sources": [
+        {
+          "name": "app_layout_0",
+          "section_id": "s1",
+          "file": "第一章.html",
+          "block_index": 12,
+          "figure_ids": [
+            "fig-1"
+          ],
+          "text": "总体架构图",
+          "image": true
+        },
+        {
+          "name": "app_layout_1",
+          "section_id": "s1",
+          "file": "第一章.html",
+          "block_index": 20,
+          "figure_ids": [
+            "fig-2"
+          ],
+          "text": "部署图",
+          "image": true
+        }
+      ],
+      "sections": [
+        {
+          "section_id": "s0",
+          "file": "正文/s0.html",
+          "words": 10
+        },
+        {
+          "section_id": "s1",
+          "file": "正文/s1.html",
+          "words": 1200
+        }
+      ],
+      "initial": null,
+      "expected": {
+        "state": {
+          "status": "supplementing",
+          "jobs": [
+            {
+              "section_id": "s1",
+              "file": "正文/s1.html",
+              "original_words": 1200,
+              "gaps": [
+                {
+                  "section_id": "s1",
+                  "file": "第一章.html",
+                  "block_index": 12,
+                  "figure_ids": [
+                    "fig-1"
+                  ],
+                  "target_text": "总体架构图",
+                  "page": 2,
+                  "column": 1,
+                  "gap_cm": 14.06,
+                  "suggested_words": 586,
+                  "preceding_text": "正文11：本项目按招标文件的要求组织实施，各阶段的工作内容、交付物与验收标准均在下文中逐项说明，本项目按招标文件的要求组织实施，各阶段的工作内容、交付物与验收标准均在下文中逐项说明，本项目按招标文件的要求组织实施，各阶段的工作内容、交付物与验收标准均在下文中逐项说明，"
+                }
+              ]
+            }
+          ],
+          "completed_section_ids": [],
+          "failures": {},
+          "failed_gaps": [],
+          "remaining_gaps": []
+        },
+        "exports": 1
+      }
+    },
+    {
+      "name": "两栏：有留白时进入补写",
+      "layout": "s2",
+      "twoColumn": true,
+      "sources": [
+        {
+          "name": "app_layout_0",
+          "section_id": "s1",
+          "file": "第一章.html",
+          "block_index": 12,
+          "figure_ids": [
+            "fig-1"
+          ],
+          "text": "总体架构图",
+          "image": true
+        },
+        {
+          "name": "app_layout_1",
+          "section_id": "s1",
+          "file": "第一章.html",
+          "block_index": 20,
+          "figure_ids": [
+            "fig-2"
+          ],
+          "text": "部署图",
+          "image": true
+        }
+      ],
+      "sections": [
+        {
+          "section_id": "s1",
+          "file": "正文/s1.html",
+          "words": 1200
+        }
+      ],
+      "initial": null,
+      "expected": {
+        "state": {
+          "status": "supplementing",
+          "jobs": [
+            {
+              "section_id": "s1",
+              "file": "正文/s1.html",
+              "original_words": 1200,
+              "gaps": [
+                {
+                  "section_id": "s1",
+                  "file": "第一章.html",
+                  "block_index": 12,
+                  "figure_ids": [
+                    "fig-1"
+                  ],
+                  "target_text": "总体架构图",
+                  "page": 2,
+                  "column": 1,
+                  "gap_cm": 7.2,
+                  "suggested_words": 213,
+                  "preceding_text": "正文11：本项目按招标文件的要求组织实施，各阶段的工作内容、交付物与验收标准均在下文中逐项说明，本项目按招标文件的要求组织实施，各阶段的工作内容、交付物与验收标准均在下文中逐项说明，本项目按招标文件的要求组织实施，各阶段的工作内容、交付物与验收标准均在下文中逐项说明，"
+                }
+              ]
+            }
+          ],
+          "completed_section_ids": [],
+          "failures": {},
+          "failed_gaps": [],
+          "remaining_gaps": []
+        },
+        "exports": 1
+      }
+    },
+    {
+      "name": "目标中没有留白的小节时完成",
+      "layout": "s1",
+      "twoColumn": false,
+      "sources": [
+        {
+          "name": "app_layout_0",
+          "section_id": "s1",
+          "file": "第一章.html",
+          "block_index": 12,
+          "figure_ids": [
+            "fig-1"
+          ],
+          "text": "总体架构图",
+          "image": true
+        },
+        {
+          "name": "app_layout_1",
+          "section_id": "s1",
+          "file": "第一章.html",
+          "block_index": 20,
+          "figure_ids": [
+            "fig-2"
+          ],
+          "text": "部署图",
+          "image": true
+        }
+      ],
+      "sections": [
+        {
+          "section_id": "s2",
+          "file": "正文/s2.html",
+          "words": 5
+        }
+      ],
+      "initial": null,
+      "expected": {
+        "state": {
+          "status": "completed",
+          "jobs": [],
+          "completed_section_ids": [],
+          "failures": {},
+          "failed_gaps": [],
+          "remaining_gaps": []
+        },
+        "exports": 1
+      }
+    },
+    {
+      "name": "复查后完成并记下仍有的留白",
+      "layout": "s1",
+      "twoColumn": false,
+      "sources": [
+        {
+          "name": "app_layout_0",
+          "section_id": "s1",
+          "file": "第一章.html",
+          "block_index": 12,
+          "figure_ids": [
+            "fig-1"
+          ],
+          "text": "总体架构图",
+          "image": true
+        },
+        {
+          "name": "app_layout_1",
+          "section_id": "s1",
+          "file": "第一章.html",
+          "block_index": 20,
+          "figure_ids": [
+            "fig-2"
+          ],
+          "text": "部署图",
+          "image": true
+        }
+      ],
+      "sections": [
+        {
+          "section_id": "s1",
+          "file": "正文/s1.html",
+          "words": 1200
+        }
+      ],
+      "initial": {
+        "status": "rechecking",
+        "jobs": [
+          {
+            "section_id": "sec-1",
+            "file": "正文/sec-1.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-1",
+                "file": "正文/sec-1.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-1"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 20,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          }
+        ],
+        "completed_section_ids": [],
+        "failures": {},
+        "failed_gaps": [],
+        "remaining_gaps": [],
+        "submission": null
+      },
+      "expected": {
+        "state": {
+          "status": "completed",
+          "jobs": [
+            {
+              "section_id": "sec-1",
+              "file": "正文/sec-1.html",
+              "original_words": 800,
+              "gaps": [
+                {
+                  "section_id": "sec-1",
+                  "file": "正文/sec-1.html",
+                  "block_index": 1,
+                  "figure_ids": [
+                    "fig-1"
+                  ],
+                  "target_text": "图",
+                  "page": 2,
+                  "column": 1,
+                  "gap_cm": 5.2,
+                  "suggested_words": 20,
+                  "preceding_text": "版式中的前文"
+                }
+              ]
+            }
+          ],
+          "completed_section_ids": [],
+          "failures": {},
+          "failed_gaps": [],
+          "remaining_gaps": [
+            {
+              "section_id": "s1",
+              "file": "第一章.html",
+              "block_index": 12,
+              "figure_ids": [
+                "fig-1"
+              ],
+              "target_text": "总体架构图",
+              "page": 2,
+              "column": 1,
+              "gap_cm": 14.06,
+              "suggested_words": 586,
+              "preceding_text": "正文11：本项目按招标文件的要求组织实施，各阶段的工作内容、交付物与验收标准均在下文中逐项说明，本项目按招标文件的要求组织实施，各阶段的工作内容、交付物与验收标准均在下文中逐项说明，本项目按招标文件的要求组织实施，各阶段的工作内容、交付物与验收标准均在下文中逐项说明，"
+            }
+          ],
+          "submission": null
+        },
+        "exports": 1
+      }
+    },
+    {
+      "name": "已在补写时不再检测",
+      "layout": "s1",
+      "twoColumn": false,
+      "sources": [
+        {
+          "name": "app_layout_0",
+          "section_id": "s1",
+          "file": "第一章.html",
+          "block_index": 12,
+          "figure_ids": [
+            "fig-1"
+          ],
+          "text": "总体架构图",
+          "image": true
+        },
+        {
+          "name": "app_layout_1",
+          "section_id": "s1",
+          "file": "第一章.html",
+          "block_index": 20,
+          "figure_ids": [
+            "fig-2"
+          ],
+          "text": "部署图",
+          "image": true
+        }
+      ],
+      "sections": [
+        {
+          "section_id": "s1",
+          "file": "正文/s1.html",
+          "words": 1200
+        }
+      ],
+      "initial": {
+        "status": "supplementing",
+        "jobs": [
+          {
+            "section_id": "sec-1",
+            "file": "正文/sec-1.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-1",
+                "file": "正文/sec-1.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-1"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 20,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          }
+        ],
+        "completed_section_ids": [],
+        "failures": {},
+        "failed_gaps": [],
+        "remaining_gaps": []
+      },
+      "expected": {
+        "state": {
+          "status": "supplementing",
+          "jobs": [
+            {
+              "section_id": "sec-1",
+              "file": "正文/sec-1.html",
+              "original_words": 800,
+              "gaps": [
+                {
+                  "section_id": "sec-1",
+                  "file": "正文/sec-1.html",
+                  "block_index": 1,
+                  "figure_ids": [
+                    "fig-1"
+                  ],
+                  "target_text": "图",
+                  "page": 2,
+                  "column": 1,
+                  "gap_cm": 5.2,
+                  "suggested_words": 20,
+                  "preceding_text": "版式中的前文"
+                }
+              ]
+            }
+          ],
+          "completed_section_ids": [],
+          "failures": {},
+          "failed_gaps": [],
+          "remaining_gaps": []
+        },
+        "exports": 0
+      }
+    }
+  ],
+  "logs": [
+    {
+      "name": "没有留白",
+      "state": {
+        "status": "completed",
+        "jobs": [],
+        "completed_section_ids": [],
+        "failures": {},
+        "failed_gaps": [],
+        "remaining_gaps": []
+      },
+      "expected": "格式自检完成，未发现本次目标小节中需要补写的明显页栏留白。"
+    },
+    {
+      "name": "全部补写、复查没有留白",
+      "state": {
+        "status": "completed",
+        "jobs": [
+          {
+            "section_id": "sec-1",
+            "file": "正文/sec-1.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-1",
+                "file": "正文/sec-1.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-1"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 20,
+                "preceding_text": "版式中的前文"
+              },
+              {
+                "section_id": "sec-1",
+                "file": "正文/sec-1.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-2"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 30,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          },
+          {
+            "section_id": "sec-2",
+            "file": "正文/sec-2.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-2",
+                "file": "正文/sec-2.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-3"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 40,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          }
+        ],
+        "completed_section_ids": [],
+        "failures": {},
+        "failed_gaps": [],
+        "remaining_gaps": [],
+        "submission": null
+      },
+      "expected": "格式补写：补写 3 处。复查未发现需要补写的明显页栏留白。"
+    },
+    {
+      "name": "有未补写的位置与复查后仍有的留白",
+      "state": {
+        "status": "completed",
+        "jobs": [
+          {
+            "section_id": "sec-1",
+            "file": "正文/sec-1.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-1",
+                "file": "正文/sec-1.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-1"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 20,
+                "preceding_text": "版式中的前文"
+              },
+              {
+                "section_id": "sec-1",
+                "file": "正文/sec-1.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-2"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 30,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          },
+          {
+            "section_id": "sec-2",
+            "file": "正文/sec-2.html",
+            "original_words": 800,
+            "gaps": [
+              {
+                "section_id": "sec-2",
+                "file": "正文/sec-2.html",
+                "block_index": 1,
+                "figure_ids": [
+                  "fig-3"
+                ],
+                "target_text": "图",
+                "page": 2,
+                "column": 1,
+                "gap_cm": 5.2,
+                "suggested_words": 40,
+                "preceding_text": "版式中的前文"
+              }
+            ]
+          }
+        ],
+        "completed_section_ids": [],
+        "failures": {},
+        "failed_gaps": [
+          {
+            "section_id": "sec-1",
+            "number": "1.1",
+            "title": "第 1 节",
+            "figure_id": "fig-1",
+            "reason": "补写未完成"
+          },
+          {
+            "section_id": "sec-1",
+            "number": "1.1",
+            "title": "第 1 节",
+            "figure_id": "",
+            "reason": "未找到对应的图片块"
+          }
+        ],
+        "remaining_gaps": [
+          {
+            "section_id": "sec-1",
+            "file": "正文/sec-1.html",
+            "block_index": 1,
+            "figure_ids": [
+              "fig-1"
+            ],
+            "target_text": "图",
+            "page": 3,
+            "column": 2,
+            "gap_cm": 4.5,
+            "suggested_words": 20,
+            "preceding_text": "版式中的前文"
+          },
+          {
+            "section_id": "sec-2",
+            "file": "正文/sec-2.html",
+            "block_index": 1,
+            "figure_ids": [
+              "fig-3"
+            ],
+            "target_text": "图",
+            "page": 7,
+            "column": 0,
+            "gap_cm": 3.05,
+            "suggested_words": 40,
+            "preceding_text": "版式中的前文"
+          }
+        ],
+        "submission": null
+      },
+      "expected": "格式补写：补写 1 处，2 处未补写——1.1 第 1 节 图 fig-1 前（补写未完成）；1.1 第 1 节 图 未定位 前（未找到对应的图片块）。格式自检补写后仍有 2 处明显留白，本轮不再补写：第3页第2栏约4.5cm；第7页第0栏约3.05cm"
+    },
+    {
+      "name": "没有补写、复查后仍有留白",
+      "state": {
+        "status": "completed",
+        "jobs": [],
+        "completed_section_ids": [],
+        "failures": {},
+        "failed_gaps": [],
+        "remaining_gaps": [
+          {
+            "section_id": "sec-1",
+            "file": "正文/sec-1.html",
+            "block_index": 1,
+            "figure_ids": [
+              "fig-1"
+            ],
+            "target_text": "图",
+            "page": 2,
+            "column": 1,
+            "gap_cm": 5.2,
+            "suggested_words": 20,
+            "preceding_text": "版式中的前文"
+          }
+        ]
+      },
+      "expected": "格式自检补写后仍有 1 处明显留白，本轮不再补写：第2页第1栏约5.2cm"
+    }
+  ]
+}
