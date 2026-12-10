@@ -18,7 +18,9 @@
 // - recheck-sections（8.10f2）：名称、标签、说明与参数和桌面版 contentGenerationConsistencyTools.cjs 及 worker 一侧（contentConsistency.ts）
 //   相同（参数另限定长度与项数），长时调用的处理与 adjust-word-count 相同；
 // - search-sections、repair-sections、complete-consistency-round（8.10f3）：同上（search-sections 改为 sequential，参数另封闭并限定长度与
-//   项数），长时调用的处理与 recheck-sections 相同。
+//   项数），长时调用的处理与 recheck-sections 相同；
+// - supplement-layout-sections（8.10h3）：名称、标签与说明和桌面版 contentGenerationLayoutTools.cjs 及 worker 一侧（contentLayoutCheck.ts）
+//   相同，长时调用的处理与 remove-section-tables 相同。
 // 真实的 Pi 经真实路由调用桩的流程见 tests/agent/piBusinessTools.test.ts。
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
@@ -53,6 +55,8 @@ import {
   SEARCH_SECTIONS_TOOL_LABEL,
 } from '../../src/technicalPlan/contentConsistency.ts';
 import { completeConsistencyRoundTool, repairSectionsTool, searchSectionsTool } from '../../src/technicalPlan/contentConsistencyTools.ts';
+import { SUPPLEMENT_LAYOUT_SECTIONS_TOOL_DESCRIPTION, SUPPLEMENT_LAYOUT_SECTIONS_TOOL_LABEL } from '../../src/technicalPlan/contentLayoutCheck.ts';
+import { supplementLayoutSectionsTool } from '../../src/technicalPlan/contentLayoutSupplementTool.ts';
 import { CONTENT_IMAGES_LIST_FILE as SERVER_IMAGES_LIST_FILE, SECTION_IMAGE_TOOL_LABELS, sectionImageToolDescriptions } from '../../src/technicalPlan/contentSectionImages.ts';
 import { CONTENT_SUBMISSION_ISSUES_FILE as SERVER_ISSUES_FILE } from '../../src/technicalPlan/contentSubmission.ts';
 import { CONTENT_SECTIONS_TASK_FILE as SERVER_TASK_FILE } from '../../src/technicalPlan/contentSectionWriting.ts';
@@ -113,6 +117,9 @@ function loadDesktop(path: string): any {
 const desktopConsistency = loadDesktop('../../../client/electron/services/contentGenerationConsistencyTools.cjs') as {
   createContentGenerationConsistencyTools(options: Record<string, unknown>, context: Record<string, unknown>): { name: string; label: string; description: string; executionMode: string; parameters: unknown }[];
 };
+const desktopLayout = loadDesktop('../../../client/electron/services/contentGenerationLayoutTools.cjs') as {
+  createContentGenerationLayoutTools(options: Record<string, unknown>, context: Record<string, unknown>): { name: string; label: string; description: string; executionMode: string; parameters: unknown }[];
+};
 const desktopAgent = loadDesktop('../../../client/electron/services/contentGenerationAgent.cjs') as {
   createContentGenerationTools(options: Record<string, unknown>, context: Record<string, unknown>): { name: string; label: string; description: string; executionMode: string }[];
 };
@@ -133,14 +140,14 @@ function workspace(files: Record<string, string>): string {
 describe('桩的定义', () => {
   it('参数 schema 与 worker 登记的相同；面向模型的名字：request-termination 为 report-failure', () => {
     const stubs = createBusinessToolStubs({ Type, names: [...BUSINESS_TOOLS], call: noop, end: () => {} });
-    const server = { 'ask-user': askUserTool, 'report-failure': reportFailureTool, 'request-termination': requestTerminationTool, 'generate-sections': generateSectionsTool, 'check-word-count': checkWordCountTool, 'fix-submission-issues': submissionFixTool, 'list-section-images': listSectionImagesTool, 'apply-section-images': applySectionImagesTool, 'generate-section-images': generateSectionImagesTool, 'render-html-image': renderHtmlImageTool, 'render-mermaid-image': renderMermaidImageTool, 'adjust-word-count': adjustWordCountTool, 'remove-section-tables': removeSectionTablesTool, 'recheck-sections': recheckSectionsTool, 'search-sections': searchSectionsTool, 'repair-sections': repairSectionsTool, 'complete-consistency-round': completeConsistencyRoundTool } as const;
+    const server = { 'ask-user': askUserTool, 'report-failure': reportFailureTool, 'request-termination': requestTerminationTool, 'generate-sections': generateSectionsTool, 'check-word-count': checkWordCountTool, 'fix-submission-issues': submissionFixTool, 'list-section-images': listSectionImagesTool, 'apply-section-images': applySectionImagesTool, 'generate-section-images': generateSectionImagesTool, 'render-html-image': renderHtmlImageTool, 'render-mermaid-image': renderMermaidImageTool, 'adjust-word-count': adjustWordCountTool, 'remove-section-tables': removeSectionTablesTool, 'recheck-sections': recheckSectionsTool, 'search-sections': searchSectionsTool, 'repair-sections': repairSectionsTool, 'complete-consistency-round': completeConsistencyRoundTool, 'supplement-layout-sections': supplementLayoutSectionsTool } as const;
     BUSINESS_TOOLS.forEach((name, index) => {
       expect(constraints(stubs[index]!.parameters)).toEqual(constraints(server[name].argumentsSchema));
       expect(stubs[index]!.name).toBe(modelToolName(name));
       // 生产登记中有同名的工具。
       expect(agentToolRegistry.get(name)).toBeDefined();
     });
-    expect(stubs.map((stub) => stub.name)).toEqual(['ask-user', 'report-failure', 'report-failure', 'generate-sections', 'check-word-count', 'fix-submission-issues', 'list-section-images', 'apply-section-images', 'generate-section-images', 'render-html-image', 'render-mermaid-image', 'adjust-word-count', 'remove-section-tables', 'recheck-sections', 'search-sections', 'repair-sections', 'complete-consistency-round']);
+    expect(stubs.map((stub) => stub.name)).toEqual(['ask-user', 'report-failure', 'report-failure', 'generate-sections', 'check-word-count', 'fix-submission-issues', 'list-section-images', 'apply-section-images', 'generate-section-images', 'render-html-image', 'render-mermaid-image', 'adjust-word-count', 'remove-section-tables', 'recheck-sections', 'search-sections', 'repair-sections', 'complete-consistency-round', 'supplement-layout-sections']);
     expect(stubs[2]!.label).toBe('请求终止任务');
     // 问题按纯文本显示（#84）：提示中不要求 Markdown。
     expect(stubs[0]!.promptGuidelines!.join('\n')).toContain('不要使用 Markdown');
@@ -200,6 +207,20 @@ describe('桩的定义', () => {
       executionMode: desktop.executionMode,
     });
     expect({ label: stub!.label, description: stub!.description }).toEqual({ label: REMOVE_SECTION_TABLES_TOOL_LABEL, description: REMOVE_SECTION_TABLES_TOOL_DESCRIPTION });
+  });
+
+  it('supplement-layout-sections：名称、标签与说明与桌面版及 worker 一侧相同', () => {
+    const dir = workspace({});
+    const [stub] = createBusinessToolStubs({ Type, names: ['supplement-layout-sections'], call: noop, end: () => {}, workspaceDir: dir });
+    const desktop = desktopLayout.createContentGenerationLayoutTools({ layout: { get: () => null } }, { Type, workspaceDir: dir }).find((tool) => tool.name === 'supplement-layout-sections')!;
+    expect({ name: stub!.name, label: stub!.label, description: stub!.description, executionMode: stub!.executionMode }).toEqual({
+      name: desktop.name,
+      label: desktop.label,
+      description: desktop.description,
+      executionMode: desktop.executionMode,
+    });
+    expect({ label: stub!.label, description: stub!.description }).toEqual({ label: SUPPLEMENT_LAYOUT_SECTIONS_TOOL_LABEL, description: SUPPLEMENT_LAYOUT_SECTIONS_TOOL_DESCRIPTION });
+    expect(constraints(stub!.parameters)).toEqual(constraints(desktop.parameters));
   });
 
   it('recheck-sections：名称、标签、说明与参数与桌面版及 worker 一侧相同（服务端另限定每项长度与项数）', () => {
@@ -554,6 +575,18 @@ describe('桩的行为', () => {
     const result = await run.list[0]!.execute('c', args, undefined, (update) => updates.push(update));
     expect(run.calls).toEqual([0, 1].map(() => ({ name, args })));
     expect(updates).toHaveLength(1);
+    expect(result).toEqual({ content: [{ type: 'text', text: JSON.stringify(done) }], details: done });
+    expect(run.ended).toEqual([]);
+  });
+
+  it('supplement-layout-sections：pending 时以相同参数再次调用并给出进度提示；结果按紧凑的 JSON 交给模型', async () => {
+    const pending = { completed: false, pending: true, message: 'm' };
+    const done = { sections: 2, completed: 1, failed: [{ number: '1.2', title: '第 2 节', figure_id: 'fig-2', reason: '未找到对应的图片块' }] };
+    const run = stubs([pending, pending, done], ['supplement-layout-sections']);
+    const updates: unknown[] = [];
+    const result = await run.list[0]!.execute('c', {}, undefined, (update) => updates.push(update));
+    expect(run.calls).toEqual([0, 1, 2].map(() => ({ name: 'supplement-layout-sections', args: {} })));
+    expect(updates).toHaveLength(2);
     expect(result).toEqual({ content: [{ type: 'text', text: JSON.stringify(done) }], details: done });
     expect(run.ended).toEqual([]);
   });
