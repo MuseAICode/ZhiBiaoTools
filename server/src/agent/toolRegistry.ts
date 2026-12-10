@@ -14,6 +14,7 @@ import { adjustWordCountTool } from '../technicalPlan/contentWordAdjustTool.ts';
 import { removeSectionTablesTool } from '../technicalPlan/contentTableCleanupTool.ts';
 import { recheckSectionsTool } from '../technicalPlan/contentConsistencyLedger.ts';
 import { completeConsistencyRoundTool, repairSectionsTool, searchSectionsTool } from '../technicalPlan/contentConsistencyTools.ts';
+import { supplementLayoutSectionsTool } from '../technicalPlan/contentLayoutSupplementTool.ts';
 
 export const AGENT_TOOLS: readonly AgentToolDefinition<any, any>[] = Object.freeze([
   // 8.4b：Agent 报告无法继续，执行者据此结束任务（AGENT_REPORTED_FAILURE）。
@@ -46,6 +47,8 @@ export const AGENT_TOOLS: readonly AgentToolDefinition<any, any>[] = Object.free
   searchSectionsTool,
   repairSectionsTool,
   completeConsistencyRoundTool,
+  // 8.10h3：格式自检中的逐处补写（长时工具，由执行者执行）；随 8.10h4 加入格式补写阶段的提示词。
+  supplementLayoutSectionsTool,
 ]);
 
 export const agentToolRegistry = createAgentToolRegistry(AGENT_TOOLS);
