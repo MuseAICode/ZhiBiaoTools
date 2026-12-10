@@ -1264,7 +1264,7 @@ Agent 在写作阶段写完全部正文与配图后调用 `check-word-count` 统
 
 模块 `server/src/technicalPlan/contentWordConversionStage.ts`，取代桌面版 `contentGenerationTask.cjs` 中 Agent 完成之后的部分与 `contentGenerationOutput.cjs` 的 `convertContentSections`。
 
-- **进入**：去表格结束之后（格式自检打开时任务先以 `TECHNICAL_PLAN_CONTENT_STAGE_UNAVAILABLE` 停在格式自检之前，8.10h 接入后改为格式自检之后），不打开 agent 沙箱。
+- **进入**：去表格结束之后（生成配置打开格式自检时在格式自检结束之后，8.10h4，见 7.74 节；8.10h4 之前任务以 `TECHNICAL_PLAN_CONTENT_STAGE_UNAVAILABLE` 停在格式自检之前，该代码已移除），不打开 agent 沙箱。
 - **逐节**（本轮目标，按目录顺序）：读入库正文 → `convertibleHtml`（7.69 节）→ 读取本项目可见的配图 → 新建 export-section 沙箱单独转换（7.9 节的 `renderContentSectionDocx`，每节一个沙箱）。只转换、不保存 docx：转换是可转换性检查，失败即任务失败。成功后写日志、带输入签名写入小节成功状态与转换记录（`saveContentWordConversion`，签名不符时不写并以 `TECHNICAL_PLAN_INPUT_CHANGED` 失败）、进度，再保存检查点。
 - **状态**：检查点中任务状态的 `wordConversion = {converted, saved?}`；检查点的 `agent` 原样保留（继续会话按它查找）。续跑与重试跳过 `converted` 中的小节；`saved` 后本阶段结束，任务成功。
 - **运行进度**：`html_output.word_sections` 保留本轮目标之外的记录并追加已转换的小节（只有 `section_id`），阶段依次为 `word-converting`、`word-completed`。
@@ -1306,6 +1306,17 @@ Agent 在写作阶段写完全部正文与配图后调用 `check-word-count` 统
 - 材料取服务端生成的写作材料；工作区中只读写各节 HTML；补写结果写入前已检查为不含尖括号的纯文本，并经转义写成段落；日志不记模型输出与正文。
 
 接入任务（提示词、检查点与复查）随 8.10h4。
+
+### 7.74 实现（路线图 8.10h4）：格式自检阶段接入任务
+
+模块 `server/src/technicalPlan/contentLayoutStage.ts`，取代桌面版 `contentGenerationAgent.cjs` 中格式自检的部分（`finishLayout`、`layout-checking` 阶段的提示词、工具限制、提交校验与 `continueTask`，以及暂停后先继续程序工作的恢复）与 `contentGenerationTask.cjs` 的 `checkLayout`。
+
+- **进入**：去表格结束之后，在同一会话中；只在生成配置打开格式自检时进入（生成配置计入输入签名，任务进行中不变），否则去表格之后直接转换 Word（7.70 节）。进入时图片保护（已进入时不变）、建立格式自检的状态（7.71 节）并随检查点保存。
+- **检测与复查**（程序步骤，不请求模型）：`checking` 时导出自检 Word、测量、找留白（7.72 节），按本轮结果的小节归入 jobs，没有留白时直接完成；`rechecking` 时复查后完成。自检的输入为全部 AI 叶子的工作区当前正文（经 `run.readFiles`；超过读取上限时自检失败 `EXPORT_LAYOUT_SECTION_INVALID`）与配图工具写下的路径 → 产物 id 的对应关系；目录快照与模板在本次执行中第一次检测时读取（先核对输入签名，没有模板时 `TECHNICAL_PLAN_TEMPLATE_REQUIRED`），复查沿用（桌面版 `layoutSnapshot ||= prepare()`，同样只在一次执行内复用）。暂停或失联后续跑时，`checking` / `rechecking` 先继续程序工作，不为此再发提示词。
+- **补写**：有留白时阶段 `layout-checking`（序号 5），提示词与桌面版 `buildLayoutPrompt` 逐字相同（续跑时要求已发出则只发“继续之前的任务”），只开 `supplement-layout-sections`（7.73 节，由执行者执行）与 `request-termination`，状态随每条提示词之后的检查点保存。提交校验在写作阶段的基础上，去表格已完成时加入残留数据表格（复查后保留表格的小节豁免），与桌面版相同。提交通过而工具没有提交时重发阶段提示词；工具已提交时状态改为 `rechecking`（随检查点保存）后复查。
+- **完成**：写桌面版的完成日志（补写成功 / 未补写的位置与原因、复查后仍有的留白）；有补写任务时以重新读出的内容整体重新入库（与字数校正、去表格相同，经 8.10a 的白名单，带输入签名），没有留白时正文未变、不入库；检查点中任务状态的 `layout = {tool, saved}`，之后进入小节 Word 转换。
+- **重试**：格式自检已进入、还没有结束时失败的任务可重试（与桌面版 `continuingLayout` 相同，开始日志只有“继续正文任务”一行），接着失败任务的会话与格式自检的状态。去表格已结束而格式自检还没有进入时失败（进入前的准备）不可重试，需重新开始。
+- 补写结果是经检查不含尖括号的纯文本、转义后写成段落，入库时再经白名单；日志只写节数、处数、字数与固定原因，不写正文与模型输出。
 
 ## 8. 部署架构
 

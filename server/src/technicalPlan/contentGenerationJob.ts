@@ -1,22 +1,24 @@
-// 技术方案正文生成任务（路线图第 8 步 8.10b1 起；docs/SERVER_DESIGN.md 第 7.40、7.50、7.63、7.64、7.68 节），取代桌面版 taskService.cjs 的
+// 技术方案正文生成任务（路线图第 8 步 8.10b1 起；docs/SERVER_DESIGN.md 第 7.40、7.50、7.63、7.64、7.68、7.74 节），取代桌面版 taskService.cjs 的
 // content-generation 与 contentGenerationTask.cjs 的 runContentGenerationTask。现有基础编排（材料、提示词与校验见 contentPlanning.ts）、正文写作
 // （8.10c3c1，contentWritingStage.ts）、字数校正（8.10e5a，contentWordAdjustStage.ts）、一致性审计（8.10f4，contentConsistencyStage.ts）、去表格
-// （8.10e5b，contentTableCleanupStage.ts）与小节 Word 转换（8.10g3，contentWordConversionStage.ts）六个阶段：
+// （8.10e5b，contentTableCleanupStage.ts）、格式自检（8.10h4，contentLayoutStage.ts）与小节 Word 转换（8.10g3，contentWordConversionStage.ts）
+// 七个阶段：
 // - 开始时的检查与桌面版相同（目录生效字数快照、目录、全局事实、AI 小节；原方案须已解析完成，与 8.7c1 相同）；
 // - 本次目标：全文重新生成时全部 AI 小节，否则为没有成功生成或没有字数记录的小节（目录变更后有新增的待生成小节时只取它们）；
 //   可复用的已保存编排（版本相同、表格需求相同）直接沿用，其余交给 Agent 在 agent 沙箱中编排；
 // - 编排提交后，程序按桌面版的规则分配字数、选出表格与配图小节，带输入签名经 saveContentPlanningResult 整体写入编排与运行进度；
 // - 编排保存后在同一会话中进入正文写作（编排交接），正文提交校验通过后逐节入库；接着在同一会话中进入字数校正（按“字数修复”，不需要时
 //   跳过），校正后的正文整体重新入库；再进入一致性审计（必做，与上下文压缩并行提取台账），审计后的正文整体重新入库；再进入去表格（表格
-//   需求为“不要”时，否则跳过），去表格后的正文整体重新入库——顺序与桌面版相同；之后关闭沙箱，读入库正文逐节转换 Word（只检查能否
-//   转换、不保存 docx），全部转换后任务成功。生成配置打开了格式自检时，格式自检（8.10h）接入之前在转换之前以
-//   TECHNICAL_PLAN_CONTENT_STAGE_UNAVAILABLE 失败（同 8.7e1）；原方案还原（8.11）不在其中；
+//   需求为“不要”时，否则跳过），去表格后的正文整体重新入库；再进入格式自检（生成配置打开时，否则跳过：导出自检 Word 检测留白，有留白时
+//   交给正文会话补写、复查，补写后的正文整体重新入库）——顺序与桌面版相同；之后关闭沙箱，读入库正文逐节转换 Word（只检查能否
+//   转换、不保存 docx），全部转换后任务成功。原方案还原（8.11）不在其中；
 // - 没有待生成的小节时（首次执行）记一行日志后任务成功（与桌面版相同）；
 // - 会话：开始时运行进度显示正文阶段已开始（generation_started）、且上一次正文生成的会话可以续用时接着它（桌面版局部新增沿用原会话）；
 //   全文重新生成时先丢弃正文的会话（桌面版 deletePersistentTask）。正文阶段被清空的各入口都把运行进度置空，相当于桌面版删除正文会话；
 // - 可续跑：每条提示词之后保存检查点（工作区快照与 checkpoint：签名、本次编排目标、本轮目标，写作阶段另有 writing），暂停或 worker
 //   失联后续接会话，只发“继续之前的任务”；续跑时输入已变化即失败。编排已保存后续跑直接进入写作阶段，正文已保存后续跑进入字数校正，
-//   字数校正结束后续跑进入一致性审计，审计结束后续跑进入去表格，去表格结束后续跑不再打开沙箱、继续转换 Word（跳过已转换的小节）；
+//   字数校正结束后续跑进入一致性审计，审计结束后续跑进入去表格，去表格结束后续跑进入格式自检（打开时；检测与复查先继续程序工作），
+//   格式自检结束（或没有打开）后续跑不再打开沙箱、继续转换 Word（跳过已转换的小节）；
 //   转换期间的检查点由任务经 context.saveCheckpoint 保存，Agent 的现场原样带上（之后的正文生成与重试据此续用会话）；
 // - 失败后重试（8.10b2，桌面版 retryFailedSections）：新任务接着失败任务的正文会话（retainStages：阶段、已发出的阶段与受保护文件的
 //   登记保留），按失败时的阶段续接；regenerate 沿用失败任务的，不再丢弃会话。能否重试见 store.ts 的 contentGenerationRetrySourceIn，
@@ -28,9 +30,10 @@
 //     只发“继续之前的任务”；日志“已有正文 N 节保留……”按工作区中非空白的目标小节计数；
 //   - 字数校正中失败（8.10e5a，桌面版同样走 continuingBody：运行进度的阶段仍为 generating）：正文已入库、字数校正还没有结束，日志与写作中
 //     失败相同，不再写作，沿用字数校正的状态续接；
-//   - 一致性审计中失败（8.10f4，桌面版 continuingConsistency）与去表格中失败（8.10e5b，桌面版 continuingTableCleanup），都属
-//     continuingStageRun：已进入该阶段、还没有结束，开始日志只有“继续正文任务”一行（不数已有正文），沿用该阶段的状态续接（审计中先补齐
-//     台账）；字数校正已结束、还没有进入审计时与写作中失败相同；
+//   - 一致性审计中失败（8.10f4，桌面版 continuingConsistency）、去表格中失败（8.10e5b，桌面版 continuingTableCleanup）与格式自检中失败
+//     （8.10h4，桌面版 continuingLayout），都属 continuingStageRun：已进入该阶段、还没有结束，开始日志只有“继续正文任务”一行（不数已有
+//     正文），沿用该阶段的状态续接（审计中先补齐台账，格式自检的检测与复查先继续程序工作）；字数校正已结束、还没有进入审计时与写作中
+//     失败相同；
 //   - Word 转换中失败（8.10g3，桌面版 continuingConversion）：不打开沙箱，接着转换（跳过已转换的小节）；开始日志与基础编排中失败相同
 //     （“开始重试 N 个失败或未完成正文小节”，N 为还没有成功的小节，与桌面版相同）；
 // - 日志只写阶段与条数，不写编排内容（AI 生成的写作重点等）。
@@ -71,6 +74,7 @@ import { CONTINUE_PROMPT, countWrittenSections, parseContentWritingState, runCon
 import { parseContentWordAdjustStageState, runContentWordAdjustStage, type ContentWordAdjustStageState } from './contentWordAdjustStage.ts';
 import { parseContentConsistencyStageState, runContentConsistencyStage, type ContentConsistencyStageState } from './contentConsistencyStage.ts';
 import { parseContentTableCleanupStageState, runContentTableCleanupStage, type ContentTableCleanupStageState } from './contentTableCleanupStage.ts';
+import { parseContentLayoutStageState, runContentLayoutStage, type ContentLayoutStageState } from './contentLayoutStage.ts';
 import { parseContentWordConversionState, runContentWordConversionStage, type ContentWordConversionState } from './contentWordConversionStage.ts';
 import { findJob } from '../jobs/store.ts';
 import { resolveJobConcurrencyLimit } from '../jobs/chat.ts';
@@ -133,8 +137,8 @@ const CONTENT_PLANNING_TOOLS: readonly AgentPromptTool[] = ['read', 'write', 'ed
 // generate-section-images（8.10d3b）、render-html-image、render-mermaid-image（8.10d3a）随 8.10d5 加入写作阶段的提示词，之前任何阶段都不启用；
 // adjust-word-count（8.10e2）只在字数校正阶段的提示词中启用（8.10e5a）；remove-section-tables（8.10e4）只在去表格阶段的提示词中启用（8.10e5b）；
 // recheck-sections（8.10f2）与 search-sections、repair-sections、complete-consistency-round（8.10f3）只在一致性审计阶段的提示词中
-// 启用（8.10f4，contentConsistencyStage.ts；fix-submission-issues 在该阶段同样启用）；supplement-layout-sections（8.10h3）随 8.10h4
-// 加入格式补写阶段的提示词，之前任何阶段都不启用。
+// 启用（8.10f4，contentConsistencyStage.ts；fix-submission-issues 在该阶段同样启用）；supplement-layout-sections（8.10h3）只在格式自检的
+// 补写提示词中启用（8.10h4，contentLayoutStage.ts）。
 const CONTENT_GENERATION_BUSINESS_TOOLS = [
   'ask-user',
   'request-termination',
@@ -159,10 +163,8 @@ const CONTENT_PLANNING_INPUT_GROUP = 'content-planning-inputs';
 /** 预置的结果文件（交给 Agent 写入，写入后解除登记）。 */
 const CONTENT_PLANNING_OUTPUT_GROUP = 'content-planning-output';
 const CONTENT_INPUT_CHANGED_MESSAGE = '招标文件、解析结果、原方案、目录、生成配置或全局事实已变化，本次结果已丢弃，请重新开始';
-export const CONTENT_STAGE_UNAVAILABLE_CODE = 'TECHNICAL_PLAN_CONTENT_STAGE_UNAVAILABLE';
 export const CONTENT_RETRY_UNAVAILABLE_CODE = 'TECHNICAL_PLAN_CONTENT_RETRY_UNAVAILABLE';
 export const CONTENT_RETRY_UNAVAILABLE_MESSAGE = '没有可以重试的正文生成任务（原正文会话不存在或输入已变化），请重新生成正文';
-const CONTENT_STAGE_UNAVAILABLE_MESSAGE = '正文已保存；格式自检尚未开放，暂时无法继续生成正文';
 const CONTENT_CHECKPOINT_INVALID_MESSAGE = '正文生成的检查点不可用，请重新开始';
 
 function contentInputChanged(): JobError {
@@ -197,6 +199,8 @@ interface ContentTaskState {
   readonly consistency?: ContentConsistencyStageState;
   /** 去表格阶段的状态（8.10e5b，contentTableCleanupStage.ts）。 */
   readonly tableCleanup?: ContentTableCleanupStageState;
+  /** 格式自检阶段的状态（8.10h4，contentLayoutStage.ts；生成配置没有打开格式自检时没有）。 */
+  readonly layout?: ContentLayoutStageState;
   /** 小节 Word 转换的状态（8.10g3，contentWordConversionStage.ts）。 */
   readonly wordConversion?: ContentWordConversionState;
 }
@@ -213,12 +217,15 @@ function readContentTaskState(raw: unknown): ContentTaskState | null {
   const wordAdjust = parseContentWordAdjustStageState(raw.wordAdjust);
   const consistency = parseContentConsistencyStageState(raw.consistency);
   const tableCleanup = parseContentTableCleanupStageState(raw.tableCleanup);
+  const layout = parseContentLayoutStageState(raw.layout);
   const wordConversion = parseContentWordConversionState(raw.wordConversion);
-  // 字数校正在正文入库之后，一致性审计在字数校正结束之后，去表格在审计结束之后，Word 转换在去表格结束之后（与桌面版的阶段顺序相同）。
+  // 字数校正在正文入库之后，一致性审计在字数校正结束之后，去表格在审计结束之后，格式自检在去表格结束之后，Word 转换在去表格（与打开时的
+  // 格式自检）结束之后（与桌面版的阶段顺序相同；是否打开了格式自检由 convertWord 核对）。
   if (wordAdjust && !writing?.saved) throw new JobError('TECHNICAL_PLAN_FAILED', '正文生成的检查点不可用，请重新开始');
   if (consistency && !wordAdjust?.saved) throw new JobError('TECHNICAL_PLAN_FAILED', '正文生成的检查点不可用，请重新开始');
   if (tableCleanup && !consistency?.saved) throw new JobError('TECHNICAL_PLAN_FAILED', '正文生成的检查点不可用，请重新开始');
-  if (wordConversion && (!tableCleanup?.saved || !targetIds?.length)) throw new JobError('TECHNICAL_PLAN_FAILED', '正文生成的检查点不可用，请重新开始');
+  if (layout && !tableCleanup?.saved) throw new JobError('TECHNICAL_PLAN_FAILED', '正文生成的检查点不可用，请重新开始');
+  if (wordConversion && (!tableCleanup?.saved || (layout && !layout.saved) || !targetIds?.length)) throw new JobError('TECHNICAL_PLAN_FAILED', '正文生成的检查点不可用，请重新开始');
   return {
     signature: raw.signature,
     ...(ids !== undefined ? { planningTargetIds: ids } : {}),
@@ -228,14 +235,15 @@ function readContentTaskState(raw: unknown): ContentTaskState | null {
     ...(wordAdjust ? { wordAdjust } : {}),
     ...(consistency ? { consistency } : {}),
     ...(tableCleanup ? { tableCleanup } : {}),
+    ...(layout ? { layout } : {}),
     ...(wordConversion ? { wordConversion } : {}),
   };
 }
 
 /**
  * 失败后重试时开始日志的第二行：基础编排中失败为重试的小节数（桌面版 retryFailedSections && !continuingStageRun），正文写作中失败为
- * 已有正文与本次补齐的节数（8.10c3c2，桌面版 retryFailedSections && continuingGeneration）；一致性审计或去表格中失败没有第二行
- * （8.10f4 / 8.10e5b，桌面版 continuingStageRun）。
+ * 已有正文与本次补齐的节数（8.10c3c2，桌面版 retryFailedSections && continuingGeneration）；一致性审计、去表格或格式自检中失败没有
+ * 第二行（8.10f4 / 8.10e5b / 8.10h4，桌面版 continuingStageRun）。
  */
 type StartRetry =
   | { readonly stage: 'planning'; readonly sections: number }
@@ -322,9 +330,11 @@ export function createContentGenerationJob(): JobTypeDefinition<ContentGeneratio
         inherited = readContentTaskState(source.task);
         // 可以续接：基础编排中失败（有编排目标），正文写作中失败（编排已保存、有本轮目标、正文还没有入库），字数校正中失败（正文已入库、
         // 字数校正还没有结束，8.10e5a），一致性审计中失败（字数校正已结束、审计还没有结束，8.10f4），去表格中失败（审计已结束、去表格
-        // 还没有结束，8.10e5b），或 Word 转换中失败（去表格已结束、转换已开始还没有结束，8.10g3）。
+        // 还没有结束，8.10e5b），格式自检中失败（去表格已结束、格式自检已进入还没有结束，8.10h4），或 Word 转换中失败（去表格与打开时的
+        // 格式自检已结束、转换已开始还没有结束，8.10g3）。
         const convertingRetry = inherited?.wordConversion !== undefined && !inherited.wordConversion.saved;
-        if (!inherited?.planningTargetIds || (inherited.planned && (!inherited.targetIds?.length || (inherited.tableCleanup?.saved && !convertingRetry)))) {
+        const layoutRetry = inherited?.layout !== undefined && !inherited.layout.saved;
+        if (!inherited?.planningTargetIds || (inherited.planned && (!inherited.targetIds?.length || (inherited.tableCleanup?.saved && !convertingRetry && !layoutRetry)))) {
           throw new JobError(CONTENT_RETRY_UNAVAILABLE_CODE, CONTENT_RETRY_UNAVAILABLE_MESSAGE);
         }
         retryFrom = source.state;
@@ -338,13 +348,18 @@ export function createContentGenerationJob(): JobTypeDefinition<ContentGeneratio
       const retrying = params.retryOf !== undefined;
       // 正文写作、字数校正、一致性审计或去表格中失败后的重试（首次执行）：开始日志在打开沙箱、数过已有正文之后写。
       const retryingWriting = inherited?.planned === true;
-      // 一致性审计或去表格中失败（已进入审计；去表格在审计结束之后）：与桌面版 continuingStageRun 相同，只继续当前阶段，日志不数已有正文。
+      // 一致性审计、去表格或格式自检中失败（已进入审计；之后的阶段在审计结束之后）：与桌面版 continuingStageRun 相同，只继续当前阶段，
+      // 日志不数已有正文。
       const retryingStageRun = inherited?.consistency !== undefined;
 
       const outline = state.outlineData!.outline;
       const leaves = collectAiLeaves(outline);
       const runtime = params.regenerate ? null : state.contentGenerationRuntime;
       const tableRequirement = normalizeTableRequirement(state.contentGenerationOptions.tableRequirement);
+      // 格式自检（8.10h4）：生成配置打开时在去表格之后执行（生成配置计入输入签名，任务进行中不变）。
+      const layoutCheck = state.contentGenerationOptions.layoutCheck === true;
+      // 打开格式自检时，Word 转换在格式自检结束之后。
+      if (layoutCheck && saved?.wordConversion && !saved.layout?.saved) throw new JobError('TECHNICAL_PLAN_FAILED', CONTENT_CHECKPOINT_INVALID_MESSAGE);
       const wordControl = normalizeContentWordControl(state.outlineWordControlSnapshot);
       // 全文重新生成不复用已保存的编排（桌面版开始时清空）。
       const storedPlans = params.regenerate ? {} : pruneContentGenerationPlans(state.contentGenerationPlans, leaves);
@@ -369,12 +384,11 @@ export function createContentGenerationJob(): JobTypeDefinition<ContentGeneratio
 
       /**
        * 小节 Word 转换（8.10g3）：base 为最近一次的 checkpoint（Agent 的现场与任务状态），转换期间的检查点原样带上它、只更新任务状态中的
-       * wordConversion。生成配置打开了格式自检时，格式自检（8.10h）接入之前停在它之前。
+       * wordConversion。生成配置打开了格式自检时，格式自检须已结束（8.10h4）。
        */
       const convertWord = async (base: Record<string, unknown>, task: ContentTaskState | null): Promise<void> => {
-        if (state.contentGenerationOptions.layoutCheck) throw new JobError(CONTENT_STAGE_UNAVAILABLE_CODE, CONTENT_STAGE_UNAVAILABLE_MESSAGE);
         const rawTask = base.task;
-        if (!isPlainRecord(rawTask) || !task?.tableCleanup?.saved || !task.targetIds?.length) throw new JobError('TECHNICAL_PLAN_FAILED', CONTENT_CHECKPOINT_INVALID_MESSAGE);
+        if (!isPlainRecord(rawTask) || !task?.tableCleanup?.saved || (layoutCheck && !task.layout?.saved) || !task.targetIds?.length) throw new JobError('TECHNICAL_PLAN_FAILED', CONTENT_CHECKPOINT_INVALID_MESSAGE);
         await runContentWordConversionStage({
           context: context as JobContext<unknown>,
           projectId,
@@ -385,8 +399,8 @@ export function createContentGenerationJob(): JobTypeDefinition<ContentGeneratio
           checkpoint: (wordConversion, progress) => context.saveCheckpoint({ ...base, task: { ...rawTask, wordConversion } }, progress),
         });
       };
-      // 去表格已结束（转换中暂停或失联后续跑，或转换中失败后的重试）：不再打开沙箱，接着转换（跳过已转换的小节）。
-      if (saved?.tableCleanup?.saved) {
+      // 去表格与打开时的格式自检已结束（转换中暂停或失联后续跑，或转换中失败后的重试）：不再打开沙箱，接着转换（跳过已转换的小节）。
+      if (saved?.tableCleanup?.saved && (!layoutCheck || saved.layout?.saved)) {
         if (own) {
           await convertWord(context.checkpoint!, own);
         } else {
@@ -544,7 +558,7 @@ export function createContentGenerationJob(): JobTypeDefinition<ContentGeneratio
           // 写作阶段用编排保存之后的状态（输入在此期间变化时以签名不符失败）。
           const writingState = plannedInThisRun || !saved?.planned ? await loadWritingState(context, projectId, signature) : state;
           const taskState = { signature, planningTargetIds: planningIds, planned: true, targetIds: writingTargetIds };
-          // 正文已入库后续跑（字数校正、一致性审计或去表格中暂停或失败）：不再写作。
+          // 正文已入库后续跑（字数校正、一致性审计、去表格或格式自检中暂停或失败）：不再写作。
           const written = saved?.writing?.saved
             ? saved.writing
             : await runContentWritingStage({
@@ -586,7 +600,7 @@ export function createContentGenerationJob(): JobTypeDefinition<ContentGeneratio
             wordControl,
           });
           // 去表格（8.10e5b）：审计结束之后（与桌面版 finishConsistency 相同）。
-          await runContentTableCleanupStage({
+          const cleaned = await runContentTableCleanupStage({
             context: context as JobContext<unknown>,
             run,
             projectId,
@@ -598,10 +612,26 @@ export function createContentGenerationJob(): JobTypeDefinition<ContentGeneratio
             tableCleanup: saved?.tableCleanup ?? null,
             wordControl,
           });
+          // 格式自检（8.10h4）：去表格结束之后，生成配置打开时（与桌面版 finishLayout 相同：没有检测入口时直接完成）。
+          if (layoutCheck) {
+            await runContentLayoutStage({
+              context: context as JobContext<unknown>,
+              run,
+              projectId,
+              signature,
+              state: writingState,
+              leaves,
+              taskState: { ...taskState, writing: cleaned.writing, wordAdjust: adjusted.wordAdjust, consistency: audited.consistency, tableCleanup: cleaned.tableCleanup },
+              writing: cleaned.writing,
+              tableCleanup: cleaned.tableCleanup,
+              layout: saved?.layout ?? null,
+              wordControl,
+            });
+          }
         },
         continueFrom ? { continueFrom, ...(retryFrom ? { retainStages: true } : {}) } : undefined,
       );
-      // 小节 Word 转换（8.10g3）：沙箱已关闭；检查点带上去表格结束时保存的 Agent 现场与任务状态（从任务记录读出）。
+      // 小节 Word 转换（8.10g3）：沙箱已关闭；检查点带上去表格（或格式自检）结束时保存的 Agent 现场与任务状态（从任务记录读出）。
       const latest = (await readForJob(() => findJob(db, tenant, context.jobId)))?.checkpoint ?? null;
       if (!latest) throw new JobError('TECHNICAL_PLAN_FAILED', CONTENT_CHECKPOINT_INVALID_MESSAGE);
       await convertWord(latest, readContentTaskState(latest.task));

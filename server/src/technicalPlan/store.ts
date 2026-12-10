@@ -184,8 +184,8 @@ export interface ContentGenerationRetrySource {
  * 续用，需重新开始）。可以续接的阶段：基础编排（checkpoint 中有签名与编排目标、编排还没有保存，桌面版 continuingPlanning）、正文写作
  * （编排已保存、有本轮目标、正文还没有入库，桌面版 continuingBody）、字数校正（8.10e5a：正文已入库、字数校正还没有结束，桌面版同样
  * 走 continuingBody）、一致性审计（8.10f4：审计还没有结束，桌面版 continuingConsistency）、去表格（8.10e5b：去表格还没有结束，桌面版
- * continuingTableCleanup）与小节 Word 转换（8.10g3：去表格已结束、转换已开始还没有结束，桌面版 continuingConversion）；格式自检随 8.10h
- * 接入。不满足时返回 null。
+ * continuingTableCleanup）、格式自检（8.10h4：去表格已结束、格式自检已进入还没有结束，桌面版 continuingLayout）与小节 Word 转换
+ * （8.10g3：去表格与打开时的格式自检已结束、转换已开始还没有结束，桌面版 continuingConversion）。不满足时返回 null。
  * excludeJobId：重试任务执行时再核对，最近一次不算它自己。
  */
 export async function contentGenerationRetrySourceIn(trx: Trx, projectId: string, excludeJobId?: string): Promise<ContentGenerationRetrySource | null> {
@@ -200,17 +200,19 @@ export async function contentGenerationRetrySourceIn(trx: Trx, projectId: string
   const isIds = (value: unknown): value is string[] => Array.isArray(value) && value.every((id) => typeof id === 'string');
   if (task.planned === true) {
     // 写作阶段失败（8.10c3c2）：编排已保存、有本轮目标，正文还没有入库；字数校正中失败（8.10e5a）、一致性审计中失败（8.10f4）或去表格中
-    // 失败（8.10e5b）：去表格还没有结束（字数校正结束后接着审计，审计结束后接着去表格）；Word 转换中失败（8.10g3）：去表格已结束、
-    // 转换已开始还没有结束。
+    // 失败（8.10e5b）：去表格还没有结束（字数校正结束后接着审计，审计结束后接着去表格）；格式自检中失败（8.10h4）：去表格已结束、
+    // 格式自检已进入还没有结束；Word 转换中失败（8.10g3）：去表格与打开时的格式自检已结束、转换已开始还没有结束。
     const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
-    const { writing, wordAdjust, consistency, tableCleanup, wordConversion } = task;
+    const { writing, wordAdjust, consistency, tableCleanup, layout, wordConversion } = task;
     if (!isIds(task.planningTargetIds) || !isIds(task.targetIds) || task.targetIds.length === 0) return null;
     if (writing !== undefined && writing !== null && !isRecord(writing)) return null;
     if (wordAdjust !== undefined && wordAdjust !== null && !isRecord(wordAdjust)) return null;
     if (consistency !== undefined && consistency !== null && !isRecord(consistency)) return null;
     if (tableCleanup !== undefined && tableCleanup !== null && !isRecord(tableCleanup)) return null;
+    if (layout !== undefined && layout !== null && !isRecord(layout)) return null;
     const converting = isRecord(wordConversion) && wordConversion.saved === undefined;
-    if (isRecord(tableCleanup) && tableCleanup.saved !== undefined && !converting) return null;
+    const checkingLayout = isRecord(layout) && layout.saved === undefined;
+    if (isRecord(tableCleanup) && tableCleanup.saved !== undefined && !converting && !checkingLayout) return null;
     if (wordConversion !== undefined && wordConversion !== null && !converting) return null;
   } else if (!isIds(task.planningTargetIds) || task.planningTargetIds.length === 0) {
     return null;
