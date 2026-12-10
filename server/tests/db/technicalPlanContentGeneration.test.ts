@@ -8,7 +8,7 @@
 // - 接口：POST .../content-generation 的前置检查（文案与桌面版相同）、202、正文生成的 Agent 任务上限、请求体字段、互斥；清空时取消；
 // - 失败后重试（8.10b2）：contentGenerationRetryable 与 POST .../content-generation/retry（接着失败任务的会话、保留阶段与草稿；不能重试的
 //   各种情形 409；其他组织 404）；写作阶段失败后的重试（8.10c3c2：不再编排，保留已写出的正文，入库后不再可以重试）；Word 转换中失败后的
-//   重试（8.10g3：不打开沙箱，跳过已转换的小节）；
+//   重试（8.10g3：不打开沙箱，跳过已转换的小节）；格式自检中失败后的重试（8.10h4：补写后复查、整体重新入库，再转换 Word）；
 // - 输入签名含选用的正文模板（8.10c3c2：改选模板、修改模板的内容时改变）。
 // 与桌面版逐项对照见 tests/technicalPlan/contentGenerationJob.test.ts。
 import { createHash, randomUUID } from 'node:crypto';
@@ -73,6 +73,17 @@ vi.mock('../../src/export/section.ts', async (importOriginal) => ({
     }
     conversion.rendered.push(structuredClone(input));
     return { docx: Buffer.from('docx'), blockCount: 1, imageWarnings: [] };
+  },
+}));
+
+// 格式自检（8.10h4）：自检 Word 的导出与测量换成按脚本给出留白（依次取，用完后为没有留白；真实沙箱见 tests/sandbox/docker/
+// renderLayout.test.ts 等），其余（检查点、入库、重试的判断）用真实数据库。
+const layoutCheck = vi.hoisted(() => ({ gaps: [] as unknown[][], inspections: 0 }));
+vi.mock('../../src/technicalPlan/contentLayoutInspection.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/technicalPlan/contentLayoutInspection.ts')>()),
+  inspectContentLayout: async () => {
+    layoutCheck.inspections += 1;
+    return layoutCheck.gaps.shift() ?? [];
   },
 }));
 
@@ -337,6 +348,10 @@ function scriptedAgent(output: string, save: (checkpoint: Record<string, unknown
       // 一致性审计（8.10f4）：没有矛盾，直接提交结论（失败的用例在提交前停下）。
       if (stage.stage === 'auditing' && options.fail !== 'auditing') {
         await stage.longTools!['complete-consistency-round']!({ requestId: 'req-audit', args: { summary: '未发现矛盾', remaining_issues: [] }, signal: new AbortController().signal });
+      }
+      // 格式补写（8.10h4）：调用 supplement-layout-sections（失败的用例在调用前停下）。
+      if (stage.stage === 'layout-checking' && options.fail !== 'layout-checking') {
+        await stage.longTools!['supplement-layout-sections']!({ requestId: 'req-layout', args: {}, signal: new AbortController().signal });
       }
       if (stage.checkpointAfterPrompt) await save({ agent: agentState, task: stage.checkpointAfterPrompt() });
       if (options.fail === true || options.fail === stage.stage) throw new JobError('AGENT_SUBMISSION_FAILED', '提交校验未通过');
@@ -1292,6 +1307,50 @@ describe('失败后重试（8.10b2）', () => {
     const state = await loadTechnicalPlan(appDb, owner.context, projectId);
     expect(LEAVES.map((id) => state.contentGenerationSections[id]?.status)).toEqual(['success', 'success', 'success']);
     expect(state.contentGenerationRuntime).toMatchObject({ phase: 'word-completed', html_output: { word_sections: LEAVES.map((id) => ({ section_id: id })) } });
+    expect(state.contentGenerationRetryable).toBe(false);
+  });
+
+  it('格式自检中失败后可以重试（8.10h4）：打开格式自检时去表格之后检测留白，补写中失败；重试不再写作与之前的阶段，接着失败任务的会话与格式自检的状态，补写、复查后整体重新入库，再转换 Word，任务成功', async () => {
+    const owner = await newOrg();
+    const projectId = await fixture(owner);
+    await saveContentGenerationOptions(appDb, owner.context, projectId, { layoutCheck: true });
+    const snapshot = await insertSnapshot(owner, projectId);
+    // 第 1 节有一处留白（图片块已不在正文中：补写时本处失败并记下原因）；复查时没有留白。
+    const gap = { section_id: LEAVES[0], file: `正文/${LEAVES[0]}.html`, block_index: 1, figure_ids: ['s_f009'], page: 2, column: 1, gap_cm: 6.5, suggested_words: 20, preceding_text: '前文' };
+    layoutCheck.gaps = [[gap]];
+    layoutCheck.inspections = 0;
+    conversion.rendered = [];
+    const failedId = (await call(owner, 'POST', planUrl(projectId, '/content-generation'))).json().job.id as string;
+    const failed = await execute(owner, projectId, failedId, planningOutput(LEAVES), { fail: 'layout-checking', snapshot });
+    expect(failed.status).toBe('failed');
+    expect(layoutCheck.inspections).toBe(1);
+    expect(failed.record.prompts.at(-1)).toContain('程序已按当前模板导出 Word 并检测页栏留白：共 1 个小节、1 处需要在图片前补写文字。');
+    expect(conversion.rendered).toEqual([]);
+    const failedTask = (await jobRow(failedId)).checkpoint.task;
+    expect(failedTask).toMatchObject({ tableCleanup: { tool: null, saved: true }, layout: { tool: { layout: { status: 'supplementing', jobs: [{ section_id: LEAVES[0] }] } } } });
+    expect((failedTask as { layout: { saved?: unknown } }).layout.saved).toBeUndefined();
+    expect((await loadTechnicalPlan(appDb, owner.context, projectId)).contentGenerationRetryable).toBe(true);
+
+    const retried = await call(owner, 'POST', planUrl(projectId, '/content-generation/retry'));
+    expect(retried.statusCode, retried.body).toBe(202);
+    const retryId = retried.json().job.id as string;
+    const { status, error, record, logs } = await execute(owner, projectId, retryId, planningOutput(LEAVES), { snapshot, workspace: failed.record.workspace });
+    expect(error).toBeNull();
+    expect(status).toBe('succeeded');
+    const source = (await jobRow(failedId)).checkpoint as { agent: Record<string, unknown> };
+    expect(record.openOptions).toEqual([{ continueFrom: source.agent, retainStages: true }]);
+    // 不再写作与之前的阶段：只有格式补写一条提示词；开始日志与桌面版 continuingLayout 相同。
+    expect(record.prompts).toHaveLength(1);
+    expect(record.prompts[0]).toContain('调用 supplement-layout-sections');
+    expect(logs[0]).toBe(`继续正文任务，共 ${LEAVES.length} 个小节。`);
+    expect(layoutCheck.inspections).toBe(2);
+    expect(logs.find((line) => line.startsWith('格式补写'))).toMatch(/^格式补写：补写 0 处，1 处未补写——\S* ?总体设计 图 s_f009 前（未找到对应的图片块）。复查未发现需要补写的明显页栏留白。$/);
+    expect(logs.find((line) => line.startsWith('格式自检后的正文已保存'))).toMatch(new RegExp(`^格式自检后的正文已保存，${LEAVES.length} 个小节，共 \\d+ 字。$`));
+    expect(conversion.rendered).toHaveLength(LEAVES.length);
+    const retryTask = (await jobRow(retryId)).checkpoint.task;
+    expect(retryTask).toMatchObject({ layout: { tool: { layout: { status: 'completed' } }, saved: true }, wordConversion: { converted: LEAVES, saved: true } });
+    const state = await loadTechnicalPlan(appDb, owner.context, projectId);
+    expect(LEAVES.map((id) => state.contentGenerationSections[id]?.status)).toEqual(['success', 'success', 'success']);
     expect(state.contentGenerationRetryable).toBe(false);
   });
 

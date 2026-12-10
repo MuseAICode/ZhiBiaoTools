@@ -55,6 +55,12 @@ const fake = vi.hoisted(() => ({
   conversionSignature: null as string | null,
   rendered: [] as { html: string; exportFormat: unknown; assets: unknown }[],
   render: null as null | ((input: { html: string }) => Promise<{ imageWarnings: string[] }>),
+  /**
+   * 格式自检（8.10h4）：自检 Word 的导出与测量（inspectContentLayout）换成按脚本给出留白（依次取，用完后为没有留白）；inspections 记下
+   * 每次的输入（各 AI 叶子的正文、快照、模板与本轮目标）。
+   */
+  layoutGaps: [] as (unknown[] | Error)[],
+  layoutInspections: [] as { sections: Map<string, string | null>; snapshot: unknown; exportFormat: unknown; targetIds: string[]; images: Record<string, string | undefined> }[],
 }));
 
 vi.mock('../../src/technicalPlan/store.ts', async (importOriginal) => {
@@ -110,6 +116,21 @@ vi.mock('../../src/technicalPlan/contentWordConversionStage.ts', async (importOr
       fake.conversionCalls.push({ targetIds: [...input.targetIds], conversion: structuredClone(input.conversion) });
       if (fake.conversion === 'stop') throw new JobError('TEST_CONVERSION_REACHED', 'conversion reached');
       return original.runContentWordConversionStage(input);
+    },
+  };
+});
+
+vi.mock('../../src/technicalPlan/contentLayoutInspection.ts', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../../src/technicalPlan/contentLayoutInspection.ts')>();
+  return {
+    ...original,
+    inspectContentLayout: async (_context: unknown, input: Parameters<typeof original.inspectContentLayout>[1]) => {
+      const refs = [...input.layoutCheck.sections.values()].flatMap((html) => [...(html ?? '').matchAll(/data-app-asset-ref="([^"]+)"/g)].map((match) => match[1]!));
+      const images = Object.fromEntries([...refs, 'http://x/a.png'].map((ref) => [ref, input.layoutCheck.imageArtifactId(ref)]));
+      fake.layoutInspections.push({ sections: new Map(input.layoutCheck.sections), snapshot: input.snapshot, exportFormat: input.exportFormat, targetIds: [...input.targetIds], images });
+      const next = fake.layoutGaps.shift() ?? [];
+      if (next instanceof Error) throw next;
+      return structuredClone(next);
     },
   };
 });
@@ -501,6 +522,8 @@ function fakeAgent(
     afterTableCleanup?: Record<string, string>;
     /** 一致性审计阶段每条提示词中调用的工具（依次取，用完后为直接提交结论；8.10f4）。 */
     consistencyCalls?: ConsistencyCall[][];
+    /** 格式补写阶段每条提示词是否调用 supplement-layout-sections（依次取，用完后为调用；8.10h4）。 */
+    layoutCalls?: boolean[];
     /** 交接压缩的结果（依次取，用完后为 compacted；failed 时登记留在 compactionPending 中）。 */
     compactions?: ('compacted' | 'noop' | 'failed')[];
     /** 保存了该进度的检查点之后停下（只看某一阶段的用例，例如写作入库后为 85）。 */
@@ -528,6 +551,7 @@ function fakeAgent(
   const compactions = [...(options.compactions ?? [])];
   const wordAdjustCalls = [...(options.wordAdjustCalls ?? [])];
   const tableCleanupCalls = [...(options.tableCleanupCalls ?? [])];
+  const layoutCalls = [...(options.layoutCalls ?? [])];
   const resumed = options.resumed ?? false;
   const originals = new Map(Object.entries(options.originals ?? {}).map(([path, content]) => [path, Buffer.from(content, 'utf8')]));
   const run = {
@@ -593,6 +617,9 @@ function fakeAgent(
       if (stage.stage === 'table-cleaning' && (tableCleanupCalls.shift() ?? true)) {
         record.toolResults.push(await stage.longTools!['remove-section-tables']!({ requestId: `req-${record.stages.length}`, args: {}, signal: new AbortController().signal }));
         for (const [path, content] of Object.entries(options.afterTableCleanup ?? {})) workspace.set(path, content);
+      }
+      if (stage.stage === 'layout-checking' && (layoutCalls.shift() ?? true)) {
+        record.toolResults.push(await stage.longTools!['supplement-layout-sections']!({ requestId: `req-${record.stages.length}`, args: {}, signal: new AbortController().signal }));
       }
       if (stage.stage === 'auditing') {
         for (const call of consistencyCalls.shift() ?? [SUBMIT_CONSISTENCY]) {
@@ -687,7 +714,6 @@ async function runServer(
   }
 }
 
-const STAGE_UNAVAILABLE = { code: 'TECHNICAL_PLAN_CONTENT_STAGE_UNAVAILABLE' };
 /** 进入小节 Word 转换（fake.conversion 为 'stop' 时，8.10g3）。 */
 const CONVERSION_REACHED = { code: 'TEST_CONVERSION_REACHED' };
 
@@ -779,6 +805,8 @@ beforeEach(() => {
   fake.conversionSignature = null;
   fake.rendered = [];
   fake.render = null;
+  fake.layoutGaps = [];
+  fake.layoutInspections = [];
 });
 
 describe('正文生成：基础编排（与桌面版 runContentGenerationTask 对照）', () => {
@@ -2618,13 +2646,7 @@ describe('小节 Word 转换（8.10g3）', () => {
     expect(missing.error).toMatchObject({ code: 'TECHNICAL_PLAN_CONTENT_INVALID', message: `小节 ${label(0)} 转 Word 失败：正文不存在` });
   });
 
-  it('打开了格式自检时停在格式自检之前（8.10h 接入之前）；没有模板、导出服务不可用、签名不符、已转换的小节不在本轮目标中时失败', async () => {
-    fake.state = baseState({ contentGenerationRuntime: structuredClone(runtime), contentGenerationOptions: { ...OPTIONS, layoutCheck: true } });
-    const layout = await runServer(fakeAgent({ resumed: true }).agent, { checkpoint: { agent: {}, task: cleaned() }, objectStore: STORE });
-    expect(layout.error).toMatchObject({ code: 'TECHNICAL_PLAN_CONTENT_STAGE_UNAVAILABLE', message: '正文已保存；格式自检尚未开放，暂时无法继续生成正文' });
-    expect(fake.conversionCalls).toEqual([]);
-    fake.state = baseState({ contentGenerationRuntime: structuredClone(runtime) });
-
+  it('没有模板、导出服务不可用、签名不符、已转换的小节不在本轮目标中时失败', async () => {
     fake.exportFormat = null;
     const template = await runServer(fakeAgent({ resumed: true }).agent, { checkpoint: { agent: {}, task: cleaned() }, objectStore: STORE });
     expect(template.error).toMatchObject({ code: 'TECHNICAL_PLAN_TEMPLATE_REQUIRED' });
@@ -2671,7 +2693,7 @@ describe('小节 Word 转换（8.10g3）', () => {
       expect(server.savedCheckpoints[0]).toEqual({ agent: SOURCE, task: cleaned({ wordConversion: { converted: [LEAF(1), LEAF(2)] } }) });
     });
 
-    it('去表格已结束、还没有开始转换（例如格式自检停下）或转换已结束：不能重试', async () => {
+    it('去表格已结束、还没有开始转换（格式自检没有打开）或转换已结束：不能重试', async () => {
       for (const task of [cleaned(), cleaned({ wordConversion: { converted: AI_LEAVES, saved: true } })]) {
         fake.retry = { jobId: FAILED, regenerate: false, state: structuredClone(SOURCE), task };
         const server = await runServer(fakeAgent().agent, { retryOf: FAILED, objectStore: STORE });
@@ -2695,5 +2717,403 @@ describe('小节 Word 转换（8.10g3）', () => {
         { targetIds: [LEAF(1)], convertedIds: [], phase: 'word-completed', now },
       ),
     ).toEqual({ html_output: { word_sections: [{ section_id: OTHER, file: 'a.docx' }] }, pending_item_ids: [LEAF(1)], phase: 'word-completed', updated_at: now.toISOString() });
+  });
+});
+
+const layoutCheckModule = await import('../../src/technicalPlan/contentLayoutCheck.ts');
+const layoutStage = await import('../../src/technicalPlan/contentLayoutStage.ts');
+
+describe('格式自检阶段（8.10h4）', () => {
+  const { contentSectionFile } = writingModule;
+  // 桌面版的阶段工具与提示词（顶层任务的 report-failure 即 request-termination）。
+  const desktopLayoutTools = loadDesktop('../../../client/electron/services/contentGenerationLayoutTools.cjs') as {
+    LAYOUT_TOOLS: string[];
+    buildLayoutPrompt(state: unknown): string;
+  };
+  const IMAGE_ARTIFACT = '00000000-0000-4000-8000-00000000a001';
+  const IMAGE_PATH = `图片/${'1'.repeat(8)}-1111-4111-8111-${'1'.repeat(12)}.png`;
+  const FIGURE = `<!-- app:block -->\n<figure id="s_f001" data-app-generation="aiImage" data-app-size="wide" data-app-fit="contain"><template data-app-role="prompt">提示</template><img alt="图" data-app-asset-ref="${IMAGE_PATH}"><figcaption>图 1 施工组织</figcaption></figure>`;
+  const plan = { writing_focus: '重点', target_words: 1000, image_suitability_score: 1, knowledge: { item_ids: [] }, table: { needed: false, purpose: '' } };
+  const plans = Object.fromEntries(AI_LEAVES.map((id) => [id, { plan_version: 6, plan, table_requirement: 'light' }]));
+  const runtime = { generation_started: true, phase: 'generating', completed_stages: ['planning'], section_words: {}, pending_item_ids: [] };
+  const paragraph = (n: number) => `<!-- app:block -->\n<p id="s_p001">第 ${n} 节说明施工组织安排与责任分工。</p>`;
+  // 第 1 节在段落之后有一张图（留白在它之前），其余只有段落。
+  const sectionHtml = (n: number) => (n === 1 ? `${paragraph(n)}\n${FIGURE}` : paragraph(n));
+  const manifest = JSON.stringify({ sections: AI_LEAVES.map((id) => ({ section_id: id, file: contentSectionFile(id), words: 10 })) });
+  const files = { ...Object.fromEntries(AI_LEAVES.map((id, index) => [contentSectionFile(id), sectionHtml(index + 1)])), '正文生成结果.json': manifest, [IMAGE_PATH]: 'png' };
+  const writing = {
+    targetIds: AI_LEAVES,
+    planningHandoff: true,
+    localRegeneration: false,
+    generate: { attempts: {}, warmups: 0 },
+    protection: { active: false },
+    images: { assets: { [IMAGE_PATH]: IMAGE_ARTIFACT } },
+    imageGeneration: { attempts: {} },
+    jobIds: ['job-1'],
+    saved: true,
+  };
+  const task = (overrides: Record<string, unknown> = {}) => ({
+    signature: 'sig-1',
+    planningTargetIds: [],
+    planned: true,
+    targetIds: AI_LEAVES,
+    writing,
+    wordAdjust: { tool: null, saved: true },
+    consistency: AUDITED,
+    tableCleanup: { tool: null, saved: true },
+    ...overrides,
+  });
+  const GAP = {
+    section_id: LEAF(1),
+    file: contentSectionFile(LEAF(1)),
+    block_index: 1,
+    figure_ids: ['s_f001'],
+    target_text: '图 1 施工组织',
+    page: 2,
+    column: 1,
+    gap_cm: 6.5,
+    suggested_words: 20,
+    preceding_text: '第 1 节说明施工组织安排与责任分工。',
+  };
+  const REMAINING = { ...GAP, page: 3, gap_cm: 4.2 };
+  const SUPPLEMENT_TEXT = '下图展示了施工组织与责任分工的安排';
+  /** 补写的回复（预热之外按 reply 回复）；calls 记下步骤键。 */
+  const supplementAi = (reply: (stepKey: string) => string = () => SUPPLEMENT_TEXT) => {
+    const calls: string[] = [];
+    const ai = {
+      async chat(request: { stepKey: string }) {
+        calls.push(request.stepKey);
+        const content = request.stepKey.startsWith('content-layout-supplement-prefix:') ? '' : reply(request.stepKey);
+        return { requestId: 'r', content, reasoningContent: '', toolCalls: [], finishReason: 'stop', aborted: false, reused: false, usage: {}, billing: { status: 'billed', amount: 0n } };
+      },
+    };
+    return { ai, calls };
+  };
+  const stagesOf = (record: FakeRun) => record.stages.filter((stage) => stage.stage === 'layout-checking');
+  const lead = `<!-- app:block -->\n<p id="s_f001_lead">${SUPPLEMENT_TEXT}</p>\n\n`;
+  const layoutOf = (entry: { task: Record<string, unknown> | null }) => (entry.task as any).layout;
+
+  beforeEach(() => {
+    fake.state = baseState({ contentGenerationPlans: plans, contentGenerationRuntime: runtime, contentGenerationOptions: { ...OPTIONS, layoutCheck: true } });
+    fake.exportFormat = { page: { orientation: 'portrait' } };
+  });
+
+  it('进入：图片保护并保存状态；检测（全部 AI 叶子的工作区正文、所选模板、本轮目标）发现留白后交给正文会话补写，阶段的提示词与工具与桌面版相同；提交后复查（同一份快照与模板）、写完成日志、整体重新入库，再转换 Word', async () => {
+    fake.layoutGaps = [[GAP], []];
+    const { ai, calls } = supplementAi();
+    const { agent, record } = fakeAgent({ resumed: true, files });
+    const server = await runServer(agent, { checkpoint: { agent: {}, task: task() }, ai });
+    expect(server.error).toMatchObject(CONVERSION_REACHED);
+    expect(record.stages.map((stage) => stage.stage)).toEqual(['layout-checking']);
+    // 进入：图片保护（已进入时不变）与格式自检的初始状态随检查点保存。
+    const entered = record.checkpoints.explicit[0]!;
+    expect(entered.progress).toBe(92);
+    expect((entered.task as any).writing.protection).toEqual({ active: true });
+    expect((entered.task as any).tableCleanup).toEqual({ tool: null, saved: true });
+    expect(layoutOf(entered)).toEqual({ tool: { layout: layoutCheckModule.createLayoutCheckState(), attempts: {}, warmups: 0 } });
+    // 检测：全部 AI 叶子的工作区正文，配图按配图工具的对应关系换成产物 id，所选模板与本轮目标；之后进入补写（随检查点保存）。
+    const first = fake.layoutInspections[0]!;
+    expect([...first.sections.keys()]).toEqual(AI_LEAVES);
+    expect(first.sections.get(LEAF(1))).toBe(sectionHtml(1));
+    expect(first.images[IMAGE_PATH]).toBe(IMAGE_ARTIFACT);
+    expect(first.images['http://x/a.png']).toBeUndefined();
+    expect(first.exportFormat).toEqual({ page: { orientation: 'portrait' } });
+    expect(first.snapshot).toEqual({ projectName: null, exportTemplateScope: undefined, outline: OUTLINE });
+    expect(first.targetIds).toEqual(AI_LEAVES);
+    const inspected = layoutOf(record.checkpoints.explicit[1]!).tool.layout;
+    expect(inspected).toMatchObject({ status: 'supplementing', jobs: [{ section_id: LEAF(1), file: contentSectionFile(LEAF(1)), gaps: [GAP] }] });
+    // 阶段：与桌面版 layout-checking 相同。
+    const stage = stagesOf(record)[0]!;
+    expect(stage.stageIndex).toBe(5);
+    expect(stage.prompt).toBe(desktopLayoutTools.buildLayoutPrompt(inspected));
+    expect(stage.prompt).toBe(layoutCheckModule.buildLayoutPrompt(inspected));
+    expect(stage.tools).toEqual(desktopLayoutTools.LAYOUT_TOOLS.map((tool) => (tool === 'report-failure' ? 'request-termination' : tool)));
+    expect(stage.tools).toEqual(layoutStage.CONTENT_LAYOUT_TOOLS);
+    expect(stage.jsonSchemas).toBeUndefined();
+    expect(Object.keys(stage.longTools!)).toEqual(['supplement-layout-sections']);
+    expect(stage.outputFile).toBe('正文生成结果.json');
+    expect(stage.maxExecutionRetries).toBe(1);
+    expect(await stage.retryPrompt!({ reason: 'x', attempt: 1, maxRetries: 1 })).toBe('继续之前的任务');
+    // 工具执行：一处一次请求（不预热），补写段落插在图片块之前；提示词之后的检查点带上工具的状态（已提交）。
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatch(new RegExp(`^content-layout-supplement:${LEAF(1)}:[0-9a-f]{16}:1:1$`));
+    expect(record.toolResults).toEqual([{ sections: 1, completed: 1, failed: [] }]);
+    expect(record.workspace.get(contentSectionFile(LEAF(1)))).toBe(`${paragraph(1)}\n${lead}${FIGURE}`);
+    expect((record.checkpoints.after as any).layout.tool.layout).toMatchObject({ status: 'supplementing', submission: {}, completed_section_ids: [LEAF(1)] });
+    // 提交后待复查（随检查点保存），复查用同一份快照与模板、读补写后的正文。
+    const submitted = layoutOf(record.checkpoints.explicit.find((item) => layoutOf(item)?.tool.layout.status === 'rechecking')!);
+    expect(submitted.tool.layout.submission).toBeNull();
+    expect(fake.layoutInspections).toHaveLength(2);
+    expect(fake.layoutInspections[1]!.snapshot).toBe(first.snapshot);
+    expect(fake.layoutInspections[1]!.exportFormat).toBe(first.exportFormat);
+    expect(fake.layoutInspections[1]!.sections.get(LEAF(1))).toBe(`${paragraph(1)}\n${lead}${FIGURE}`);
+    // 完成：完成日志与桌面版 onLayoutProgress 相同，补写后的正文整体重新入库（配图换成产物 id）。
+    expect(server.logs).toContain('格式补写：补写 1 处。复查未发现需要补写的明显页栏留白。');
+    expect(fake.writingSaved).toHaveLength(1);
+    const saved = fake.writingSaved[0]!;
+    expect(saved.signature).toBe('sig-1');
+    expect(saved.input.bodies.map((body: { nodeId: string }) => body.nodeId)).toEqual(AI_LEAVES);
+    expect(saved.input.bodies[0].html).toContain(`<p id="s_f001_lead">${SUPPLEMENT_TEXT}</p>`);
+    expect(saved.input.bodies[0].html).toContain(`data-app-asset-ref="${IMAGE_ARTIFACT}"`);
+    expect(saved.input.images).toEqual({ artifactIds: [IMAGE_ARTIFACT], jobIds: ['job-1'] });
+    expect(server.logs.at(-1)).toMatch(/^格式自检后的正文已保存，6 个小节，共 \d+ 字。$/);
+    expect(record.checkpoints.explicit.at(-1)).toMatchObject({
+      task: { tableCleanup: { tool: null, saved: true }, layout: { tool: { layout: { status: 'completed', remaining_gaps: [] } }, saved: true } },
+      progress: 92,
+    });
+    // 之后进入小节 Word 转换。
+    expect(fake.conversionCalls).toEqual([{ targetIds: AI_LEAVES, conversion: null }]);
+  });
+
+  it('没有留白：直接完成（与桌面版相同的日志），不发提示词、不请求模型、不重新入库', async () => {
+    const { ai, calls } = supplementAi();
+    const { agent, record } = fakeAgent({ resumed: true, files });
+    const server = await runServer(agent, { checkpoint: { agent: {}, task: task() }, ai });
+    expect(server.error).toMatchObject(CONVERSION_REACHED);
+    expect(record.stages).toEqual([]);
+    expect(calls).toEqual([]);
+    expect(fake.layoutInspections).toHaveLength(1);
+    expect(server.logs).toEqual(['格式自检完成，未发现本次目标小节中需要补写的明显页栏留白。']);
+    expect(fake.writingSaved).toEqual([]);
+    expect(layoutOf(record.checkpoints.explicit.at(-1)!)).toEqual({
+      tool: { layout: { ...layoutCheckModule.createLayoutCheckState(), status: 'completed' }, attempts: {}, warmups: 0 },
+      saved: true,
+    });
+  });
+
+  it('生成配置没有打开格式自检：去表格之后直接转换 Word（与桌面版不传检测入口相同），检查点中没有格式自检的状态', async () => {
+    fake.state = baseState({ contentGenerationPlans: plans, contentGenerationRuntime: runtime });
+    const { agent, record } = fakeAgent({ resumed: true, files });
+    const server = await runServer(agent, { checkpoint: { agent: {}, task: task({ tableCleanup: undefined }) } });
+    expect(server.error).toMatchObject(CONVERSION_REACHED);
+    expect(fake.layoutInspections).toEqual([]);
+    expect(record.checkpoints.explicit.every((item) => !('layout' in (item.task ?? {})))).toBe(true);
+    expect(fake.conversionCalls).toHaveLength(1);
+  });
+
+  it('Agent 没有调用工具就结束：重发阶段提示词（与桌面版 continueTask 相同），调用后复查完成；复查后仍有留白时写进完成日志', async () => {
+    fake.layoutGaps = [[GAP], [REMAINING]];
+    const { agent, record } = fakeAgent({ resumed: true, files, layoutCalls: [false, true] });
+    const server = await runServer(agent, { checkpoint: { agent: {}, task: task() }, ai: supplementAi().ai });
+    expect(server.error).toMatchObject(CONVERSION_REACHED);
+    const stages = stagesOf(record);
+    expect(stages).toHaveLength(2);
+    expect(stages[1]!.prompt).toBe(stages[0]!.prompt);
+    expect(server.logs).toContain('格式补写：补写 1 处。格式自检补写后仍有 1 处明显留白，本轮不再补写：第3页第1栏约4.2cm');
+    expect(layoutOf(record.checkpoints.explicit.at(-1)!).tool.layout.remaining_gaps).toEqual([REMAINING]);
+    expect(fake.writingSaved).toHaveLength(1);
+  });
+
+  it('补写失败的位置记入完成日志（与桌面版相同）；正文未变时仍按补写任务重新入库', async () => {
+    fake.layoutGaps = [[GAP], []];
+    const { agent, record } = fakeAgent({ resumed: true, files });
+    const server = await runServer(agent, { checkpoint: { agent: {}, task: task() }, ai: supplementAi(() => '<p>不可用</p>').ai });
+    expect(server.error).toMatchObject(CONVERSION_REACHED);
+    expect(record.toolResults).toEqual([{ sections: 1, completed: 0, failed: [{ number: '1.1', title: '建设目标', figure_id: 's_f001', reason: '只输出一段纯文本，不使用 HTML 标签' }] }]);
+    expect(server.logs).toContain('格式补写：补写 0 处，1 处未补写——1.1 建设目标 图 s_f001 前（只输出一段纯文本，不使用 HTML 标签）。复查未发现需要补写的明显页栏留白。');
+    expect(record.workspace.get(contentSectionFile(LEAF(1)))).toBe(sectionHtml(1));
+    expect(fake.writingSaved).toHaveLength(1);
+  });
+
+  it('补写结果的注入样本：带 HTML 标签（含事件属性）的回复两次都不可用时本处失败、不写回；实体与引号按纯文本转义写回，不产生新元素', async () => {
+    fake.layoutGaps = [[GAP], []];
+    const tagged = fakeAgent({ resumed: true, files });
+    const injected = supplementAi(() => '<img src=x onerror=alert(1)>下图展示了施工组织与责任分工的安排');
+    const rejected = await runServer(tagged.agent, { checkpoint: { agent: {}, task: task() }, ai: injected.ai });
+    expect(rejected.error).toMatchObject(CONVERSION_REACHED);
+    expect(injected.calls).toHaveLength(2);
+    expect(tagged.record.toolResults).toEqual([{ sections: 1, completed: 0, failed: [expect.objectContaining({ reason: '只输出一段纯文本，不使用 HTML 标签' })] }]);
+    expect(tagged.record.workspace.get(contentSectionFile(LEAF(1)))).toBe(sectionHtml(1));
+    // 日志只写固定的原因，不写模型输出。
+    expect(rejected.logs.join('\n')).not.toContain('onerror');
+
+    fake.layoutGaps = [[GAP], []];
+    fake.writingSaved = [];
+    const escaped = fakeAgent({ resumed: true, files });
+    const text = '下图&lt;b&gt;展示了施工组织与责任分工的"安排"';
+    const server = await runServer(escaped.agent, { checkpoint: { agent: {}, task: task() }, ai: supplementAi(() => text).ai });
+    expect(server.error).toMatchObject(CONVERSION_REACHED);
+    const html = escaped.record.workspace.get(contentSectionFile(LEAF(1)))!;
+    expect(html).toBe(`${paragraph(1)}\n<!-- app:block -->\n<p id="s_f001_lead">下图&amp;lt;b&amp;gt;展示了施工组织与责任分工的"安排"</p>\n\n${FIGURE}`);
+    expect(fake.writingSaved[0]!.input.bodies[0].html).not.toContain('<b>');
+  });
+
+  it('提交校验：去表格已完成时检查残留数据表格（复查后保留表格的小节豁免），与桌面版 validateContentStageSubmission 相同；去表格没有进入时不检查', async () => {
+    const table = '<!-- app:block -->\n<table id="s_t001" data-app-preset="headerRow"><caption>工期</caption><thead><tr><th scope="col">项目</th><th scope="col">天数</th></tr></thead><tbody><tr><td>工期</td><td>30</td></tr></tbody></table>';
+    const withTables = { ...files, [contentSectionFile(LEAF(2))]: `${paragraph(2)}\n\n${table}`, [contentSectionFile(LEAF(3))]: `${paragraph(3)}\n\n${table}` };
+    const cleanup = { ...tableModule.completeTableCleanup({ ...tableModule.createTableCleanupState(), submission: {} }), remaining_section_ids: [LEAF(3)] };
+    fake.layoutGaps = [[GAP], []];
+    const cleaned = await runServer(fakeAgent({ resumed: true, files: withTables }).agent, {
+      checkpoint: { agent: {}, task: task({ tableCleanup: { tool: { cleanup, attempts: {} }, saved: true } }) },
+      ai: supplementAi().ai,
+    });
+    expect(cleaned.error).toMatchObject(CONVERSION_REACHED);
+    // 只有第 2 节报残留表格（第 3 节在复查后保留表格的小节中）。
+    const { agent, record } = fakeAgent({ resumed: true, files: withTables });
+    fake.layoutGaps = [[GAP], []];
+    await runServer(agent, { checkpoint: { agent: {}, task: task({ tableCleanup: { tool: { cleanup, attempts: {} }, saved: true } }) }, ai: supplementAi().ai });
+    expect(record.reports.at(-1)!.issues).toEqual([{ severity: 'quality', message: tableModule.CONTENT_TABLE_ISSUE_MESSAGE }]);
+    const skipped = fakeAgent({ resumed: true, files: withTables });
+    fake.layoutGaps = [[GAP], []];
+    await runServer(skipped.agent, { checkpoint: { agent: {}, task: task() }, ai: supplementAi().ai });
+    expect(skipped.record.reports.at(-1)!.issues).toEqual([]);
+  });
+
+  it('续跑：检测或复查中暂停后先继续程序工作（不发提示词）；补写要求已发出时只发“继续之前的任务”，已提交时不再请求模型', async () => {
+    // 检测前暂停（状态为 checking）：重新检测，没有留白时直接完成。
+    const checking = await runServer(fakeAgent({ resumed: true, files }).agent, {
+      checkpoint: { agent: {}, task: task({ writing: { ...writing, protection: { active: true } }, layout: { tool: { layout: layoutCheckModule.createLayoutCheckState(), attempts: {}, warmups: 0 } } }) },
+    });
+    expect(checking.error).toMatchObject(CONVERSION_REACHED);
+    expect(fake.layoutInspections).toHaveLength(1);
+
+    // 提交后、复查前暂停（rechecking）：只复查，不发提示词、不再请求模型；补写已写进正文，重新入库。
+    fake.layoutInspections = [];
+    const supplemented = { ...files, [contentSectionFile(LEAF(1))]: `${paragraph(1)}\n${lead}${FIGURE}` };
+    const rechecking = {
+      ...layoutCheckModule.createLayoutCheckState(),
+      status: 'rechecking',
+      jobs: [{ section_id: LEAF(1), file: contentSectionFile(LEAF(1)), original_words: 10, gaps: [GAP] }],
+      completed_section_ids: [LEAF(1)],
+      submission: null,
+    };
+    const recheckRun = fakeAgent({ resumed: true, files: supplemented, promptedStage: 'layout-checking' });
+    const { ai, calls } = supplementAi();
+    const recheck = await runServer(recheckRun.agent, {
+      checkpoint: { agent: {}, task: task({ writing: { ...writing, protection: { active: true } }, layout: { tool: { layout: rechecking, attempts: {}, warmups: 0 } } }) },
+      ai,
+    });
+    expect(recheck.error).toMatchObject(CONVERSION_REACHED);
+    expect(recheckRun.record.stages).toEqual([]);
+    expect(calls).toEqual([]);
+    expect(fake.layoutInspections).toHaveLength(1);
+    expect(recheck.logs[0]).toBe('格式补写：补写 1 处。复查未发现需要补写的明显页栏留白。');
+    expect(fake.writingSaved).toHaveLength(1);
+
+    // 补写中暂停（要求已发出、工具已提交）：只发“继续之前的任务”，工具直接返回保存的结果。
+    fake.writingSaved = [];
+    fake.layoutInspections = [];
+    const submitted = { ...rechecking, status: 'supplementing', submission: {}, failed_gaps: [] };
+    const resumedRun = fakeAgent({ resumed: true, files: supplemented, promptedStage: 'layout-checking' });
+    const again = supplementAi();
+    const resumed = await runServer(resumedRun.agent, {
+      checkpoint: { agent: {}, task: task({ writing: { ...writing, protection: { active: true } }, layout: { tool: { layout: submitted, attempts: { x: 1 }, warmups: 0 } } }) },
+      ai: again.ai,
+    });
+    expect(resumed.error).toMatchObject(CONVERSION_REACHED);
+    expect(stagesOf(resumedRun.record).map((stage) => stage.prompt)).toEqual(['继续之前的任务']);
+    expect(again.calls).toEqual([]);
+    expect(resumedRun.record.toolResults).toEqual([{ sections: 1, completed: 1, failed: [] }]);
+    expect(fake.layoutInspections).toHaveLength(1);
+    expect(fake.writingSaved).toHaveLength(1);
+
+    // 已结束：续跑直接转换 Word，不打开沙箱。
+    fake.conversionCalls = [];
+    const done = fakeAgent({ resumed: true });
+    const finished = { tool: { layout: { ...rechecking, status: 'completed', remaining_gaps: [] }, attempts: {}, warmups: 0 }, saved: true };
+    const after = await runServer(done.agent, { checkpoint: { agent: {}, task: task({ layout: finished }) } });
+    expect(after.error).toMatchObject(CONVERSION_REACHED);
+    expect(done.record.opened).toEqual([]);
+    expect(fake.conversionCalls).toHaveLength(1);
+  });
+
+  it('自检失败即任务失败（代码与原因来自导出与测量）；正文文件过大时按自检失败处理；没有模板、签名不符时失败', async () => {
+    fake.layoutGaps = [new JobError('RENDER_LAYOUT_FAILED', '版式测量失败')];
+    const failed = await runServer(fakeAgent({ resumed: true, files }).agent, { checkpoint: { agent: {}, task: task() } });
+    expect(failed.error).toMatchObject({ code: 'RENDER_LAYOUT_FAILED', message: '版式测量失败' });
+
+    // 自检读取全部 AI 叶子：任一节过大时自检失败（从已进入的检查点开始，进入时的读取不在其中）。
+    const { agent } = fakeAgent({ resumed: true, files });
+    const run = await agent.open();
+    const readFiles = run.readFiles.bind(run);
+    (run as any).readFiles = async (paths: readonly string[], options?: { maxFileBytes?: number }) => {
+      const result = new Map(await readFiles(paths, options));
+      const big = contentSectionFile(LEAF(6));
+      if (result.has(big) && paths.length > 1) result.set(big, { size: 10 * 1024 * 1024, data: null });
+      return result;
+    };
+    const entered = { tool: { layout: layoutCheckModule.createLayoutCheckState(), attempts: {}, warmups: 0 } };
+    const tooLarge = await runServer(agent, { checkpoint: { agent: {}, task: task({ writing: { ...writing, protection: { active: true } }, layout: entered }) } });
+    expect(tooLarge.error).toMatchObject({ code: 'EXPORT_LAYOUT_SECTION_INVALID', message: `格式自检失败：${contentSectionFile(LEAF(6))} 过大，无法读取` });
+
+    fake.exportFormat = null;
+    const template = await runServer(fakeAgent({ resumed: true, files }).agent, { checkpoint: { agent: {}, task: task() } });
+    expect(template.error).toMatchObject({ code: 'TECHNICAL_PLAN_TEMPLATE_REQUIRED' });
+    fake.exportFormat = { page: {} };
+
+    // 进入之后输入变化：读取快照前核对签名。
+    const changing = fakeAgent({ resumed: true, files });
+    const changingRun = await changing.agent.open();
+    const checkpoint = changingRun.checkpoint.bind(changingRun);
+    (changingRun as any).checkpoint = async (...args: Parameters<typeof checkpoint>) => {
+      await checkpoint(...args);
+      fake.signature = 'sig-2';
+    };
+    const changed = await runServer(changing.agent, { checkpoint: { agent: {}, task: task() } });
+    fake.signature = 'sig-1';
+    expect(changed.error).toMatchObject({ code: 'TECHNICAL_PLAN_INPUT_CHANGED' });
+    expect(fake.layoutInspections).toHaveLength(1);
+  });
+
+  it('检查点：格式自检的状态在去表格结束之前、转换已开始而格式自检没有结束、打开格式自检而没有格式自检的状态时都不可用', async () => {
+    const entered = { tool: { layout: layoutCheckModule.createLayoutCheckState(), attempts: {}, warmups: 0 } };
+    for (const bad of [
+      task({ tableCleanup: undefined, layout: entered }),
+      task({ layout: entered, wordConversion: { converted: [] } }),
+      task({ wordConversion: { converted: [] } }),
+      task({ layout: { tool: entered.tool, saved: true } }),
+      task({ layout: { tool: null } }),
+      task({ layout: { tool: entered.tool, extra: 1 } }),
+    ]) {
+      const server = await runServer(fakeAgent({ resumed: true, files }).agent, { checkpoint: { agent: {}, task: bad } });
+      expect(server.error).toMatchObject({ code: 'TECHNICAL_PLAN_FAILED', message: '正文生成的检查点不可用，请重新开始' });
+    }
+    expect(layoutStage.parseContentLayoutStageState(undefined)).toBeNull();
+    expect(fake.conversionCalls).toEqual([]);
+  });
+
+  describe('格式自检中失败后重试（与桌面版 continuingLayout 相同）', () => {
+    const FAILED = '00000000-0000-4000-8000-0000000000f1';
+    const SOURCE = { version: 1, session: 's.jsonl', stage: 'layout-checking', stageIndex: 5, promptedStage: 'layout-checking', snapshot: 'snap-1' };
+
+    it('接着失败任务的会话（保留阶段）：不再写作与之前的阶段，沿用格式自检的状态，只发“继续之前的任务”；开始日志与桌面版相同（不数已有正文）；完成后入库并转换', async () => {
+      const supplementing = {
+        ...layoutCheckModule.createLayoutCheckState(),
+        status: 'supplementing',
+        jobs: [{ section_id: LEAF(1), file: contentSectionFile(LEAF(1)), original_words: 10, gaps: [GAP] }],
+      };
+      const failedTask = task({ writing: { ...writing, protection: { active: true } }, layout: { tool: { layout: supplementing, attempts: {}, warmups: 0 } } });
+      fake.retry = { jobId: FAILED, regenerate: false, state: structuredClone(SOURCE), task: failedTask };
+      fake.layoutGaps = [[]];
+      const desktopRun = await runDesktop(
+        // 桌面版按运行进度的阶段判断（进入格式自检时为 layout-checking）。
+        { ...fake.state, contentGenerationRuntime: { ...runtime, phase: 'layout-checking' }, desktopContentGenerationTask: { status: 'error', stats: { content: {} } } },
+        null,
+        { retryFailedSections: true },
+        { phase: 'layout-checking', prompted_stage: 'layout-checking', layout_check: supplementing },
+      );
+      const { agent, record } = fakeAgent({ stage: 'layout-checking', promptedStage: 'layout-checking', files });
+      const server = await runServer(agent, { retryOf: FAILED, ai: supplementAi().ai });
+      expect(server.error).toMatchObject(CONVERSION_REACHED);
+      expect(record.opened).toEqual([{ continueFrom: SOURCE, retainStages: true }]);
+      expect(record.stages.map((stage) => stage.stage)).toEqual(['layout-checking']);
+      expect(record.stages[0]!.prompt).toBe('继续之前的任务');
+      const startLogs = server.logs.slice(0, server.logs.indexOf('全文一致性审计为必做阶段，正文扩写完成后将使用 Agent 检查并修复事实冲突。') + 1);
+      expect(startLogs[0]).toBe('继续正文任务，共 6 个小节。');
+      expect(startLogs[1]).toMatch(/^文本模型并发上限：/);
+      expect(desktopRun.logs.slice(0, startLogs.length)).toEqual(startLogs);
+      expect(fake.writingSaved).toHaveLength(1);
+      expect(fake.conversionCalls).toHaveLength(1);
+    });
+
+    it('去表格已结束、格式自检没有进入，或格式自检已结束而转换没有开始：不能重试', async () => {
+      const finished = { tool: { layout: { ...layoutCheckModule.createLayoutCheckState(), status: 'completed' }, attempts: {}, warmups: 0 }, saved: true };
+      for (const failedTask of [task(), task({ layout: finished })]) {
+        fake.retry = { jobId: FAILED, regenerate: false, state: structuredClone(SOURCE), task: failedTask };
+        const server = await runServer(fakeAgent().agent, { retryOf: FAILED });
+        expect(server.error).toMatchObject({ code: 'TECHNICAL_PLAN_CONTENT_RETRY_UNAVAILABLE' });
+      }
+      expect(fake.layoutInspections).toEqual([]);
+    });
   });
 });
