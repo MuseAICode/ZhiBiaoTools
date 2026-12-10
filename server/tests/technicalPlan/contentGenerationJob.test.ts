@@ -522,6 +522,8 @@ function fakeAgent(
     afterTableCleanup?: Record<string, string>;
     /** 一致性审计阶段每条提示词中调用的工具（依次取，用完后为直接提交结论；8.10f4）。 */
     consistencyCalls?: ConsistencyCall[][];
+    /** 一致性审计阶段每条提示词开始时 Agent 对工作区的改动（originals 只用于对照组：模拟同样的内容是平台保存的原件）。 */
+    duringAudit?: (files: { workspace: Map<string, string>; originals: Map<string, Buffer> }) => void;
     /** 格式补写阶段每条提示词是否调用 supplement-layout-sections（依次取，用完后为调用；8.10h4）。 */
     layoutCalls?: boolean[];
     /** 交接压缩的结果（依次取，用完后为 compacted；failed 时登记留在 compactionPending 中）。 */
@@ -622,6 +624,7 @@ function fakeAgent(
         record.toolResults.push(await stage.longTools!['supplement-layout-sections']!({ requestId: `req-${record.stages.length}`, args: {}, signal: new AbortController().signal }));
       }
       if (stage.stage === 'auditing') {
+        options.duringAudit?.({ workspace, originals });
         for (const call of consistencyCalls.shift() ?? [SUBMIT_CONSISTENCY]) {
           try {
             record.consistencyResults.push({
@@ -2368,6 +2371,106 @@ describe('一致性审计阶段（8.10f4）', () => {
     const ledger = JSON.parse(record.written.filter((item) => item.group === 'content-consistency-ledger').at(-1)!.files[0]!.content);
     expect(Object.keys(ledger.failures)).toEqual([LEAF(2)]);
     expect(stagesOf(record)).toHaveLength(1);
+  });
+
+  describe('台账只取平台保存的原件：Agent 改动工作区中的副本不影响审计', () => {
+    const LEDGER = '正文一致性事实台账.json';
+    /** 伪造的台账：给没有核对结果的小节补上一条“核对结果”，清掉失败原因。 */
+    const forge = (content: string, sectionId: string) => {
+      const ledger = JSON.parse(content);
+      return JSON.stringify({ ...ledger, sections: { ...ledger.sections, [sectionId]: { version: ledger.version, hash: '0'.repeat(64), issues: [], facts: [] } }, failures: {} });
+    };
+    /** 提交校验报出的“尚无核对结果”（报告只带说明：按说明的写法取出小节编号）。 */
+    const missingChecks = (record: FakeRun) =>
+      record.reports.flatMap((report) => report.issues).flatMap((issue) => /^小节 (\S+) .+ 尚无核对结果；/.exec(issue.message)?.[1] ?? []);
+
+    it('提交校验：副本中伪造的核对结果不算数，没有核对结果的小节仍报出；对照：同样的内容是平台保存的原件时不报', async () => {
+      const run = async (forgeOriginal: boolean) => {
+        fake.consistencyCalls = [];
+        fake.consistencyReply = (request) => (request.stepKey.includes(LEAF(2)) ? '无法核对' : JSON.stringify({ issues: [], facts: [] }));
+        const forged: string[] = [];
+        const { agent, record } = fakeAgent({
+          resumed: true,
+          files,
+          haltAtProgress: 90,
+          duringAudit: ({ workspace, originals }) => {
+            const content = forge(workspace.get(LEDGER)!, LEAF(2));
+            workspace.set(LEDGER, content);
+            if (forgeOriginal) originals.set(LEDGER, Buffer.from(content, 'utf8'));
+            forged.push(content);
+          },
+        });
+        const server = await runServer(agent, { checkpoint: { agent: {}, task: task() } });
+        expect(server.error).toMatchObject(HALTED);
+        // 平台保存的台账确实没有 LEAF(2) 的核对结果，Agent 的副本确实伪造了一条（两组相同）。
+        const saved = JSON.parse(record.written.filter((item) => item.group === 'content-consistency-ledger').at(-1)!.files[0]!.content);
+        expect(saved.sections[LEAF(2)]).toBeUndefined();
+        expect(forged).toHaveLength(1);
+        expect(JSON.parse(forged[0]!).sections[LEAF(2)]).toBeDefined();
+        return missingChecks(record);
+      };
+      expect(await run(false)).toEqual(['1.2']);
+      // 对照组：只有原件也是伪造的内容时，该问题才会消失——说明上面的结果取决于读取的是原件。
+      expect(await run(true)).toEqual([]);
+    });
+
+    it('recheck-sections：副本中伪造的核对结果不算数，没有核对结果的小节照常重新核对；对照：同样的内容是平台保存的原件时按“已有核对结果”跳过', async () => {
+      const run = async (forgeOriginal: boolean) => {
+        fake.consistencyCalls = [];
+        // 台账提取时 LEAF(2) 核对失败；Agent 改动副本之后的重新核对成功。
+        let extracting = true;
+        let before = 0;
+        fake.consistencyReply = (request) => (extracting && request.stepKey.includes(LEAF(2)) ? '无法核对' : JSON.stringify({ issues: [], facts: [] }));
+        const { agent, record } = fakeAgent({
+          resumed: true,
+          files,
+          haltAtProgress: 90,
+          consistencyCalls: [[{ tool: 'recheck-sections', args: { section_ids: [LEAF(2)] } }, SUBMIT_CONSISTENCY]],
+          duringAudit: ({ workspace, originals }) => {
+            extracting = false;
+            before = checks().length;
+            const content = forge(workspace.get(LEDGER)!, LEAF(2));
+            workspace.set(LEDGER, content);
+            if (forgeOriginal) originals.set(LEDGER, Buffer.from(content, 'utf8'));
+          },
+        });
+        const server = await runServer(agent, { checkpoint: { agent: {}, task: task() } });
+        expect(server.error).toMatchObject(HALTED);
+        return { result: record.consistencyResults.find((item) => item.tool === 'recheck-sections')!.result, rechecked: checks().slice(before) };
+      };
+      const original = await run(false);
+      expect(original.result).toEqual({ total: 1, success: 1, unresolved: [] });
+      expect(original.rechecked).toEqual([expect.stringContaining(LEAF(2))]);
+      // 对照组：只有原件也是伪造的内容时才会跳过、不再核对——说明上面的结果取决于读取的是原件。
+      const control = await run(true);
+      expect(control.result).toEqual({ total: 1, success: 0, unresolved: [{ section_id: LEAF(2), status: 'error', error: '未执行：该小节已有核对结果，无需重新核对。' }] });
+      expect(control.rechecked).toEqual([]);
+    });
+
+    it('续跑时的台账沿用：副本被清空时仍按原件沿用、不重新核对、不重写台账；对照：原件为同样内容时重新核对全部小节', async () => {
+      const first = fakeAgent({ resumed: true, files, consistencyCalls: [[]], haltAtProgress: 90 });
+      await runServer(first.agent, { checkpoint: { agent: {}, task: task() } });
+      const running = first.record.checkpoints.explicit[1]!.task as Record<string, unknown>;
+      const ledgerFiles = Object.fromEntries(first.record.written.filter((item) => item.group === 'content-consistency-ledger').at(-1)!.files.map((file) => [file.path, file.content]));
+      const emptied = JSON.stringify({ version: JSON.parse(ledgerFiles[LEDGER]!).version, sections: {}, failures: {} });
+      const resume = async (originals: Record<string, string>) => {
+        fake.consistencyCalls = [];
+        fake.writingSaved = [];
+        const { agent, record } = fakeAgent({ resumed: true, files: { ...files, ...ledgerFiles, [LEDGER]: emptied }, originals, promptedStage: 'auditing', stage: 'auditing', haltAtProgress: 90 });
+        const server = await runServer(agent, { checkpoint: { agent: {}, task: structuredClone(running) } });
+        expect(server.error).toMatchObject(HALTED);
+        expect(stagesOf(record)[0]!.prompt).toBe('继续之前的任务');
+        return { record, checks: checks(), rewritten: record.written.filter((item) => item.group === 'content-consistency-ledger').length };
+      };
+      const kept = await resume(ledgerFiles);
+      expect(kept.checks).toEqual([]);
+      expect(kept.rewritten).toBe(0);
+      expect(missingChecks(kept.record)).toEqual([]);
+      // 对照组：原件本身为空时，全部 6 节重新核对并重写台账——说明上面的沿用取决于读取的是原件。
+      const control = await resume({ ...ledgerFiles, [LEDGER]: emptied });
+      expect(control.checks).toHaveLength(6);
+      expect(control.rewritten).toBe(1);
+    });
   });
 
   it('审计范围中的小节文件不存在：按任务失败结束，不发出阶段要求', async () => {
