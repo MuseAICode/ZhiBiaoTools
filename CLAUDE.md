@@ -69,7 +69,6 @@ e) **许可证合规**：本项目为闭源商业授权。新增第三方依赖�
   - **可接受的理由**：两项公告都只在调用 `DOMPurify.sanitize` 时启用 `SAFE_FOR_TEMPLATES` 才会触发。mermaid 调用时只传 `FORBID_TAGS` 或 `config.dompurifyConfig`，不启用该选项；render-mermaid 沙箱的页面不设置 `dompurifyConfig` 并把它列入 `SECURE_KEYS`（图表内的指令不能修改），沙箱在 gVisor 中断网运行、只输出 PNG。
   - **自动防线**：`server/tests/ci/bundledDompurify.test.ts`（render-mermaid 沙箱）与 `client/tests/ci/bundledDompurify.test.ts`（客户端）从实际加载的 `mermaid.min.js` 读取内置 DOMPurify 版本（`scripts/bundled-dompurify.mjs`），断言与上面登记的版本一致；版本变化时测试失败，强制更新本条（≥3.5.0 时移除本条）。
   - **计划**：内置 DOMPurify ≥3.5.0 的 mermaid 版本发布满两周后，单独开 PR 把 client 与 render-mermaid 沙箱的 `mermaid` 升级到该版本（两处版本保持一致；跨主版本时验证渲染测试），移除本条与 `dompurify` 的 `overrides`。每周检查一次是否有符合条件的版本（2026-12-06 核对：最新 12.4.1 内置 3.4.17，尚无）。
-- **tar 多项高危（GHSA-mhqm-9wj8-w7r4、GHSA-7c32-79xj-j3jp 等 node-tar 符号链接逃逸、PAX 头解析与资源耗尽类公告，high）**：仅 `client/package-lock.json`，`tar@7.5.22` 由开发依赖 `electron-builder`（`app-builder-lib`、`@electron/rebuild` → `node-gyp`）引入，只在打包与重建原生模块时使用，不进入应用运行时与安装包；client 的 CI 审计门为 critical 级，不拦截，无需豁免。全部公告在 `tar` 8.0.2 修复（7.x 无修复版），8.0.2 于 2026-11-28 发布，未满两周。**计划**：2026-12-12（8.0.2 发布满两周）在 client 的 `package.json` 中用 `overrides` 把 `tar` 精确固定到 `8.0.2`（或届时发布已满两周、且修复全部公告的更新版本），重新生成 lockfile，单独开 PR，按自动合并规则处理。这是跨主版本覆盖（`app-builder-lib` 与 `node-gyp` 声明 `^7`），须在 PR 中验证 `npm ci`（含 `postinstall` 的 `electron-builder install-app-deps`）与打包流程正常；不兼容时停下并向用户说明。
 
 ## 已接受风险（CI 审计豁免）
 
