@@ -1,6 +1,6 @@
 // CI 审计门（server/scripts/ci-audit-high.mjs）的验证：带到期日的公告豁免只放行白名单中、未到期的 high/critical，
 // 其他 high/critical 仍使 CI 失败，到期后恢复拦截。下面的 picomatch 链是曾经豁免过的公告（已撤回）的真实形状，仅作测试样例；
-// 脚本自带的 AUDIT_ALLOWLIST 当前为空。
+// 脚本自带的 AUDIT_ALLOWLIST 当前为空（曾经的 cross-spawn 三项豁免已于 2026-12-12 升级 7.1.1 后移除，下面以本地白名单验证同样的逻辑）。
 import { describe, expect, it } from 'vitest';
 import { AUDIT_ALLOWLIST, AUDIT_SCOPES, evaluateAudit, parseArgs, type AuditReport, type AllowEntry } from '../../scripts/ci-audit-high.mjs';
 
@@ -82,7 +82,7 @@ describe('ci-audit-high：带到期日的公告豁免', () => {
   });
 });
 
-// GHSA-ghv9-86vm-4v8m（cross-spawn，critical）：client（只拦截 critical）与 agent 沙箱（拦截 high）两处的临时豁免。
+// GHSA-ghv9-86vm-4v8m（cross-spawn 命令注入，critical，只影响 Windows）：曾在 client 与 agent 沙箱临时豁免，2026-12-12 升级 7.1.1 修复。
 const CROSS_SPAWN = 'GHSA-ghv9-86vm-4v8m';
 /** 还原 client 的 npm audit 形状：cross-spawn 带 critical 根公告，pi-coding-agent 以字符串引用它；另有 moderate。 */
 function crossSpawnAudit(): AuditReport {
@@ -95,10 +95,10 @@ function crossSpawnAudit(): AuditReport {
   };
 }
 
-// GHSA-m6qr-m48x-3xhh（cross-spawn 参数注入，high，只影响 Windows）：只在 agent 沙箱（拦截 high）临时豁免，与 GHSA-ghv9-86vm-4v8m 同日到期。
+// GHSA-m6qr-m48x-3xhh（参数注入，high）与 GHSA-w3gc-668g-rf8f（命令注入，high）：都只影响 Windows，7.1.1 一并修复。
 const CROSS_SPAWN_ARGS = 'GHSA-m6qr-m48x-3xhh';
 const CROSS_SPAWN_CMD = 'GHSA-w3gc-668g-rf8f';
-/** 还原 agent 沙箱当前的 npm audit 形状：cross-spawn 同时带三个根公告（一个 critical、两个 high）。 */
+/** 还原 agent 沙箱升级前的 npm audit 形状：cross-spawn 7.0.6 同时带三个根公告（一个 critical、两个 high）。 */
 function crossSpawnBothAudit(): AuditReport {
   const audit = crossSpawnAudit();
   audit.vulnerabilities!['cross-spawn']!.via!.push(
@@ -109,73 +109,74 @@ function crossSpawnBothAudit(): AuditReport {
 }
 const ALL_CROSS_SPAWN = () => [CROSS_SPAWN, CROSS_SPAWN_ARGS, CROSS_SPAWN_CMD].sort();
 
-describe('ci-audit-high：GHSA-m6qr-m48x-3xhh 与 GHSA-w3gc-668g-rf8f', () => {
-  const NOW = new Date('2026-12-04T00:00:00Z');
+/** 曾经的三项 cross-spawn 豁免（#142、#156）的形状，作为本地白名单验证按位置与到期的逻辑；脚本自带的白名单已不含它们。 */
+const CROSS_SPAWN_LOCAL: AllowEntry[] = [
+  { id: CROSS_SPAWN, until: '2026-12-13', scopes: ['client', 'server/sandbox/agent'], reason: 'test' },
+  { id: CROSS_SPAWN_ARGS, until: '2026-12-13', scopes: ['server/sandbox/agent'], reason: 'test' },
+  { id: CROSS_SPAWN_CMD, until: '2026-12-13', scopes: ['server/sandbox/agent'], reason: 'test' },
+];
+
+describe('ci-audit-high：cross-spawn 已于 2026-12-12 用 overrides 升级到 7.1.1 修复', () => {
+  const NOW = new Date('2026-12-12T23:30:00Z');
+
+  it('白名单中不再有三个 cross-spawn 编号，也不再有任何位置的豁免', () => {
+    for (const id of ALL_CROSS_SPAWN()) {
+      expect(AUDIT_ALLOWLIST.some((item) => item.id === id), id).toBe(false);
+    }
+    expect(AUDIT_ALLOWLIST).toEqual([]);
+  });
+
+  it('回归：若 agent 沙箱的 cross-spawn 退回 7.0.x，--level=high 的审计失败，三个编号都拦截', () => {
+    const result = evaluateAudit(crossSpawnBothAudit(), NOW, AUDIT_ALLOWLIST, { scope: 'server/sandbox/agent', level: 'high' });
+    expect(result.ok).toBe(false);
+    expect(result.blocking.map((a) => a.id).sort()).toEqual(ALL_CROSS_SPAWN());
+    expect(result.highPackages).toEqual(['@earendil-works/pi-coding-agent', 'cross-spawn']);
+  });
+
+  it('回归：若 client 的 cross-spawn 退回 7.0.x，--level=critical 的审计因 GHSA-ghv9-86vm-4v8m 失败', () => {
+    const result = evaluateAudit(crossSpawnBothAudit(), NOW, AUDIT_ALLOWLIST, { scope: 'client', level: 'critical' });
+    expect(result.ok).toBe(false);
+    expect(result.blocking.map((a) => a.id)).toEqual([CROSS_SPAWN]);
+  });
+});
+
+describe('ci-audit-high：审计位置与拦截级别（以曾经的 cross-spawn 豁免为本地白名单）', () => {
+  const NOW = new Date('2026-12-01T00:00:00Z');
   const EXPIRY = new Date('2026-12-13T00:00:00Z');
 
-  it('两项都只在 agent 沙箱生效，三个 cross-spawn 编号统一到期日 2026-12-13', () => {
-    for (const id of [CROSS_SPAWN_ARGS, CROSS_SPAWN_CMD]) {
-      expect(AUDIT_ALLOWLIST.find((item) => item.id === id), id).toMatchObject({ until: '2026-12-13', scopes: ['server/sandbox/agent'] });
-    }
-    expect(AUDIT_ALLOWLIST.find((item) => item.id === CROSS_SPAWN)!.until).toBe('2026-12-13');
+  it('脚本自带白名单的每一项都给出了已登记的位置', () => {
+    expect(AUDIT_ALLOWLIST.every((item) => item.scopes.length > 0 && item.scopes.every((scope) => AUDIT_SCOPES.includes(scope)))).toBe(true);
   });
 
-  it('agent 沙箱：到期前三个编号都放行（12-12 当天仍放行），2026-12-13 当天起三个都恢复拦截', () => {
-    for (const now of [NOW, new Date('2026-12-12T23:59:59Z')]) {
-      const before = evaluateAudit(crossSpawnBothAudit(), now, AUDIT_ALLOWLIST, { scope: 'server/sandbox/agent', level: 'high' });
-      expect(before.ok).toBe(true);
-      expect(before.active.map((a) => a.id).sort()).toEqual(ALL_CROSS_SPAWN());
+  it('client（--level=critical）与 agent 沙箱（--level=high）：到期前放行（前一刻仍放行），到期当天起恢复拦截', () => {
+    for (const options of [{ scope: 'client', level: 'critical' as const }, { scope: 'server/sandbox/agent', level: 'high' as const }]) {
+      for (const now of [NOW, new Date('2026-12-12T23:59:59Z')]) {
+        const before = evaluateAudit(crossSpawnBothAudit(), now, CROSS_SPAWN_LOCAL, options);
+        expect(before.ok, options.scope).toBe(true);
+        expect(before.active.map((a) => a.id).sort()).toEqual(options.scope === 'client' ? [CROSS_SPAWN] : ALL_CROSS_SPAWN());
+      }
+      const after = evaluateAudit(crossSpawnBothAudit(), EXPIRY, CROSS_SPAWN_LOCAL, options);
+      expect(after.ok, options.scope).toBe(false);
+      expect(after.blocking.map((a) => a.id).sort()).toEqual(options.scope === 'client' ? [CROSS_SPAWN] : ALL_CROSS_SPAWN());
+      expect(after.expired.map((e) => e.id).sort()).toEqual(options.scope === 'client' ? [CROSS_SPAWN] : ALL_CROSS_SPAWN());
     }
-    const after = evaluateAudit(crossSpawnBothAudit(), EXPIRY, AUDIT_ALLOWLIST, { scope: 'server/sandbox/agent', level: 'high' });
-    expect(after.ok).toBe(false);
-    expect(after.blocking.map((a) => a.id).sort()).toEqual(ALL_CROSS_SPAWN());
   });
 
-  it('agent 沙箱中其他新的 high/critical 仍使 CI 失败', () => {
+  it('本位置其他新的 high/critical 仍使 CI 失败', () => {
     const audit = crossSpawnBothAudit();
     audit.vulnerabilities!['ajv'] = { severity: 'high', via: [{ url: 'https://github.com/advisories/GHSA-zzzz-yyyy-xxxx', severity: 'high', title: 'new' }] };
-    const result = evaluateAudit(audit, NOW, AUDIT_ALLOWLIST, { scope: 'server/sandbox/agent', level: 'high' });
+    const result = evaluateAudit(audit, NOW, CROSS_SPAWN_LOCAL, { scope: 'server/sandbox/agent', level: 'high' });
     expect(result.ok).toBe(false);
     expect(result.blocking.map((a) => a.id)).toEqual(['GHSA-zzzz-yyyy-xxxx']);
   });
 
-  it('不进入其他位置：client 的 high 级审计与 server 根依赖仍拦截这两个编号；client 的 critical 门不受它影响', () => {
-    expect(evaluateAudit(crossSpawnBothAudit(), NOW, AUDIT_ALLOWLIST, { scope: 'client', level: 'high' }).blocking.map((a) => a.id).sort()).toEqual([CROSS_SPAWN_ARGS, CROSS_SPAWN_CMD].sort());
-    expect(evaluateAudit(crossSpawnBothAudit(), NOW, AUDIT_ALLOWLIST, { scope: 'server' }).blocking.map((a) => a.id).sort()).toEqual(ALL_CROSS_SPAWN());
-    expect(evaluateAudit(crossSpawnBothAudit(), NOW, AUDIT_ALLOWLIST, { scope: 'client', level: 'critical' }).ok).toBe(true);
-  });
-});
-
-describe('ci-audit-high：审计位置与拦截级别', () => {
-  const NOW = new Date('2026-12-01T00:00:00Z');
-  const EXPIRY = new Date('2026-12-13T00:00:00Z');
-
-  it('白名单中的 cross-spawn 一项只在 client 与 agent 沙箱生效，到期日 2026-12-13', () => {
-    const entry = AUDIT_ALLOWLIST.find((item) => item.id === CROSS_SPAWN)!;
-    expect(entry).toMatchObject({ until: '2026-12-13', scopes: ['client', 'server/sandbox/agent'] });
-    expect(AUDIT_ALLOWLIST.every((item) => item.scopes.length > 0 && item.scopes.every((scope) => AUDIT_SCOPES.includes(scope)))).toBe(true);
-  });
-
-  it('client（--level=critical）与 agent 沙箱（--level=high）：到期前放行，到期当天起恢复拦截', () => {
-    for (const options of [{ scope: 'client', level: 'critical' as const }, { scope: 'server/sandbox/agent', level: 'high' as const }]) {
-      const before = evaluateAudit(crossSpawnAudit(), NOW, AUDIT_ALLOWLIST, options);
-      expect(before.ok, options.scope).toBe(true);
-      expect(before.active.map((a) => a.id)).toEqual([CROSS_SPAWN]);
-      expect(before.highPackages).toEqual(['@earendil-works/pi-coding-agent', 'cross-spawn']);
-      const after = evaluateAudit(crossSpawnAudit(), EXPIRY, AUDIT_ALLOWLIST, options);
-      expect(after.ok, options.scope).toBe(false);
-      expect(after.blocking.map((a) => a.id)).toEqual([CROSS_SPAWN]);
-      // agent 沙箱另有同日到期的 GHSA-m6qr-m48x-3xhh（本次未出现，只列为已到期）。
-      expect(after.expired.map((e) => e.id)).toEqual(options.scope === 'client' ? [CROSS_SPAWN] : [CROSS_SPAWN, CROSS_SPAWN_ARGS, CROSS_SPAWN_CMD]);
-    }
-  });
-
-  it('不在列出的位置（server 根依赖与其他位置）不放行同一编号；picomatch 的豁免也不进入 client', () => {
-    expect(evaluateAudit(crossSpawnAudit(), NOW, AUDIT_ALLOWLIST, { scope: 'server' }).blocking.map((a) => a.id)).toEqual([CROSS_SPAWN]);
+  it('不在列出的位置不放行同一编号；picomatch 的豁免也不进入 client；没有列出位置的项不放行任何位置', () => {
+    expect(evaluateAudit(crossSpawnBothAudit(), NOW, CROSS_SPAWN_LOCAL, { scope: 'client', level: 'high' }).blocking.map((a) => a.id).sort()).toEqual([CROSS_SPAWN_ARGS, CROSS_SPAWN_CMD].sort());
+    expect(evaluateAudit(crossSpawnBothAudit(), NOW, CROSS_SPAWN_LOCAL, { scope: 'server' }).blocking.map((a) => a.id).sort()).toEqual(ALL_CROSS_SPAWN());
+    expect(evaluateAudit(crossSpawnAudit(), NOW, CROSS_SPAWN_LOCAL, { scope: 'server/sandbox/render-mermaid' }).ok).toBe(false);
     const pico = evaluateAudit(picomatchChainAudit(), new Date('2026-11-18T00:00:00Z'), ALLOW, { scope: 'client', level: 'high' });
     expect(pico.ok).toBe(false);
     expect(pico.expired).toEqual([]);
-    // 没有列出位置的项不放行任何位置。
     const unscoped = [{ id: CROSS_SPAWN, until: '2027-01-01' }] as unknown as AllowEntry[];
     expect(evaluateAudit(crossSpawnAudit(), NOW, unscoped, { scope: 'client', level: 'critical' }).ok).toBe(false);
   });
@@ -247,7 +248,7 @@ describe('ci-audit-high：render-mermaid 沙箱（GHSA-hrxw-jjj6-2g2j 已于 202
     expect(evaluateAudit(dompurifyAudit(), new Date('2026-12-05T00:00:00Z'), LOCAL, { scope: 'server' }).ok).toBe(false);
   });
 
-  it('cross-spawn 的豁免不进入 render-mermaid 沙箱', () => {
+  it('cross-spawn 的公告在 render-mermaid 沙箱也拦截', () => {
     expect(evaluateAudit(crossSpawnAudit(), new Date('2026-12-06T00:00:00Z'), AUDIT_ALLOWLIST, { scope: MERMAID }).ok).toBe(false);
   });
 });
