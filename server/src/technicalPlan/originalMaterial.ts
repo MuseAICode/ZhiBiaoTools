@@ -13,7 +13,7 @@
 // 1. 原图的工作区副本名与桌面版同样是“原图/<原图引用的 sha256><扩展名>”。桌面版的扩展名取自本机文件路径；服务端的原图引用是
 //    /api/artifacts/<产物 id>/content（originalPlanRestoration.ts 文件头差异第 1 项），扩展名取自图片产物的名称（解析任务入库时的
 //    image-0001.png 等，与桌面版本机文件名相同），所以副本名中的哈希与桌面版不同、扩展名相同。原图复制进工作区、登记保护、交给配图
-//    工具与入库属 8.11b2。
+//    工具与入库见 originalImageCopies.ts（8.11b2）。
 // 2. 底稿的字数（restored_content.words、original_material.restored_words）：统计函数相同；底稿的 HTML 表格中有原图时，桌面版的本机
 //    地址会留下“<img src="”的片段计入字数（每处多 2 个字），服务端没有（同 originalPlanRestoration.ts 文件头差异第 3 项）。
 // 3. 全文已有字数：运行进度中某节保存的字数不是数字时按底稿重新统计（桌面版用 ?? 直接相加；服务端的运行进度只写入数字）。
@@ -34,8 +34,15 @@ import { countReadableWords } from './readableWords.ts';
 
 /** 写作材料中底稿文件的目录（与桌面版相同）。 */
 export const RESTORED_CONTENT_DIR = '已还原内容';
-/** 原图在工作区中的副本目录（与桌面版相同，复制属 8.11b2）。 */
+/** 原图在工作区中的副本目录（与桌面版相同，复制见 originalImageCopies.ts）。 */
 export const ORIGINAL_IMAGE_DIR = '原图';
+/** 原图的工作区副本路径（originalImageAssetRef 给出的形式；扩展名为解析任务入库的五种图片格式）。 */
+const ORIGINAL_IMAGE_ASSET_PATH = /^原图\/[0-9a-f]{64}\.(?:png|jpg|gif|webp|bmp)$/;
+
+/** 是否为原图的工作区副本路径（originalImageAssetRef 的形式）。 */
+export function isOriginalImageAssetPath(path: string): boolean {
+  return ORIGINAL_IMAGE_ASSET_PATH.test(path);
+}
 
 const sha256 = (value: string): string => createHash('sha256').update(value, 'utf8').digest('hex');
 
@@ -129,6 +136,14 @@ export function originalImageAssetRef(sourceRef: string, fileName: string): stri
  */
 export function restoredImageRefs(content: string, fileNameOf: (sourceRef: string) => string): RestoredImageRef[] {
   return [...new Set(originalImageReferences(content))].map((source_ref) => ({ source_ref, asset_ref: originalImageAssetRef(source_ref, fileNameOf(source_ref)) }));
+}
+
+/**
+ * 底稿中原图引用对应的工作区副本路径，保留出现顺序与次数（核对正文中的原图用，与桌面版 validateSectionOriginalImages 取
+ * originalImageReferences(底稿) 相同，只是换成工作区路径）。
+ */
+export function expectedOriginalImageAssetRefs(content: string, fileNameOf: (sourceRef: string) => string): string[] {
+  return originalImageReferences(content).map((sourceRef) => originalImageAssetRef(sourceRef, fileNameOf(sourceRef)));
 }
 
 /** 一节有效底稿（写作材料的输入）。 */

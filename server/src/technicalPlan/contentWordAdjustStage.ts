@@ -21,6 +21,7 @@ import { AppError } from '../errors.ts';
 import { resolveJobModel } from '../jobs/chat.ts';
 import { JobError, JobInterruptedError, JobStorageQuotaError, type JobContext } from '../jobs/definitions.ts';
 import { bindContentImageArtifacts } from './contentImageArtifacts.ts';
+import { assertOriginalImages } from './originalImageCopies.ts';
 import { createContentImageProtection } from './contentImageProtection.ts';
 import type { ContentWordControl, LeafContext } from './contentPlanning.ts';
 import { createContentImageAssets, type ContentImageAssets } from './contentSectionImageRender.ts';
@@ -128,7 +129,7 @@ export async function runContentWordAdjustStage(input: ContentWordAdjustStageInp
   const { context, run, projectId, signature, state, leaves } = input;
   if (input.wordAdjust?.saved) return { writing: input.writing, wordAdjust: input.wordAdjust };
   const { db, tenant } = context;
-  const { files, materials, submissionTargets } = await prepareContentWritingMaterials({
+  const { files, materials, submissionTargets, expectedOriginalImages } = await prepareContentWritingMaterials({
     context,
     projectId,
     state,
@@ -203,7 +204,7 @@ export async function runContentWordAdjustStage(input: ContentWordAdjustStageInp
       longTools: { [ADJUST_WORD_COUNT_TOOL]: executor.execute },
       checkpointAfterPrompt: current,
       validate: async () => {
-        const inspected = await inspectWriting(run, submissionTargets, protection, assets);
+        const inspected = await inspectWriting(run, submissionTargets, protection, assets, expectedOriginalImages);
         checked.last = inspected;
         return contentSubmissionReport({ sections: inspected.sections, issues: inspected.issues });
       },
@@ -226,7 +227,7 @@ export async function runContentWordAdjustStage(input: ContentWordAdjustStageInp
   await context.log(wordAdjustCompletedLog(finished.adjust!));
 
   // 入库：提交校验读到的同一份内容整体替换（与写作阶段相同）。
-  await resaveContentWriting({ context, projectId, signature, state, writing, targets: submissionTargets, files: checked.last.files, sections, assets, label: '字数校正' });
+  await resaveContentWriting({ context, projectId, signature, state, writing, targets: submissionTargets, expectedOriginalImages, files: checked.last.files, sections, assets, label: '字数校正' });
   const result: ContentWordAdjustStageState = { tool: finished, saved: true };
   const after: ContentWritingState = { ...writing, protection: protection.state() };
   await run.checkpoint({ ...input.taskState, writing: after, wordAdjust: result }, 88);
@@ -248,14 +249,15 @@ export async function resaveContentWriting(input: {
   readonly files: ReadonlyMap<string, ContentSubmissionFile>;
   readonly sections: readonly ContentSectionSummary[];
   readonly assets: Pick<ContentImageAssets, 'artifactId'>;
+  /** 各目标小节期望的原图（prepareContentWritingMaterials），入库前再核对一次（8.11b2）。 */
+  readonly expectedOriginalImages: ReadonlyMap<string, readonly string[]>;
   readonly label: string;
 }): Promise<void> {
   const { context, projectId, signature, state, writing, targets, files, sections, assets } = input;
   const { db, tenant } = context;
-  const bodies = targets.map((target) => ({
-    nodeId: target.id,
-    html: bindContentImageArtifacts(files.get(target.file)!.data!.toString('utf8'), (path) => assets.artifactId(path)),
-  }));
+  const accepted = targets.map((target) => ({ nodeId: target.id, html: files.get(target.file)!.data!.toString('utf8') }));
+  assertOriginalImages(accepted, input.expectedOriginalImages);
+  const bodies = accepted.map((body) => ({ nodeId: body.nodeId, html: bindContentImageArtifacts(body.html, (path) => assets.artifactId(path)) }));
   let written: Awaited<ReturnType<typeof saveContentWritingResult>>;
   try {
     written = await saveContentWritingResult(

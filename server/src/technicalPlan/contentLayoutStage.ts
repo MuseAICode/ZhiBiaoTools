@@ -153,7 +153,7 @@ export async function runContentLayoutStage(input: ContentLayoutStageInput): Pro
   const { context, run, projectId, signature, state, leaves } = input;
   if (input.layout?.saved) return { writing: input.writing, layout: input.layout };
   const { db, tenant } = context;
-  const { files, materials, submissionTargets } = await prepareContentWritingMaterials({
+  const { files, materials, submissionTargets, expectedOriginalImages } = await prepareContentWritingMaterials({
     context,
     projectId,
     state,
@@ -200,7 +200,7 @@ export async function runContentLayoutStage(input: ContentLayoutStageInput): Pro
     const before = current.layout!;
     if (before.status !== 'checking' && before.status !== 'rechecking') return current;
     // 本轮结果的小节（检测时按它把留白归到各节；复查不用）。
-    const sections = before.status === 'checking' ? resultSections((await inspectWriting(run, submissionTargets, protection, assets)).sections) : [];
+    const sections = before.status === 'checking' ? resultSections((await inspectWriting(run, submissionTargets, protection, assets, expectedOriginalImages)).sections) : [];
     const layout = await runContentLayoutCheck({ state: before, sections, inspect });
     if (context.signal.aborted) throw new JobInterruptedError();
     const next = { ...current, layout };
@@ -209,15 +209,15 @@ export async function runContentLayoutStage(input: ContentLayoutStageInput): Pro
   };
 
   tool = await check(tool);
-  if (tool.layout!.status === 'supplementing') tool = await supplement({ ...input, writing }, tool, { submissionTargets, materials, protection, assets, taskWith, check });
+  if (tool.layout!.status === 'supplementing') tool = await supplement({ ...input, writing }, tool, { submissionTargets, expectedOriginalImages, materials, protection, assets, taskWith, check });
 
   const layout: LayoutCheckState = tool.layout!;
   await context.log(layoutCheckCompletedLog(layout));
   // 有补写任务时正文可能已改动：重新读出、整体重新入库（与字数校正、去表格相同）；没有留白时正文未变。
   if (layout.jobs.length) {
-    const final = await inspectWriting(run, submissionTargets, protection, assets);
+    const final = await inspectWriting(run, submissionTargets, protection, assets, expectedOriginalImages);
     if (final.issues.some((issue) => issue.severity === 'blocking')) throw new JobError('TECHNICAL_PLAN_CONTENT_INVALID', '正文结果不可用');
-    await resaveContentWriting({ context, projectId, signature, state, writing, targets: submissionTargets, files: final.files, sections: final.sections, assets, label: '格式自检' });
+    await resaveContentWriting({ context, projectId, signature, state, writing, targets: submissionTargets, expectedOriginalImages, files: final.files, sections: final.sections, assets, label: '格式自检' });
   }
   const result: ContentLayoutStageState = { tool, saved: true };
   const after: ContentWritingState = { ...writing, protection: protection.state() };
@@ -234,6 +234,7 @@ async function supplement(
   tool: SupplementLayoutSectionsState,
   helpers: {
     readonly submissionTargets: readonly ContentSubmissionTarget[];
+    readonly expectedOriginalImages: ReadonlyMap<string, readonly string[]>;
     readonly materials: Awaited<ReturnType<typeof prepareContentWritingMaterials>>['materials'];
     readonly protection: ReturnType<typeof createContentImageProtection>;
     readonly assets: ContentImageAssets;
@@ -242,7 +243,7 @@ async function supplement(
   },
 ): Promise<SupplementLayoutSectionsState> {
   const { context, run } = input;
-  const { submissionTargets, protection, assets } = helpers;
+  const { submissionTargets, expectedOriginalImages, protection, assets } = helpers;
   let model;
   try {
     model = await resolveJobModel(context.db, context.tenant);
@@ -271,7 +272,7 @@ async function supplement(
       longTools: { [SUPPLEMENT_LAYOUT_SECTIONS_TOOL]: executor.execute },
       checkpointAfterPrompt: () => helpers.taskWith({ tool: executor.state() }),
       validate: async () => {
-        const inspected = await inspectWriting(run, submissionTargets, protection, assets);
+        const inspected = await inspectWriting(run, submissionTargets, protection, assets, expectedOriginalImages);
         const tables = tablesDone
           ? collectTableSubmissionIssues(
               submissionTargets.map((target, index) => {

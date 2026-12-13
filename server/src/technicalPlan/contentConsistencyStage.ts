@@ -191,7 +191,7 @@ export async function runContentConsistencyStage(input: ContentConsistencyStageI
   const { context, run, projectId, signature, state, leaves } = input;
   if (input.consistency?.saved) return { writing: input.writing, consistency: input.consistency };
   const { db, tenant } = context;
-  const { files, materials, submissionTargets } = await prepareContentWritingMaterials({
+  const { files, materials, submissionTargets, expectedOriginalImages } = await prepareContentWritingMaterials({
     context,
     projectId,
     state,
@@ -289,7 +289,7 @@ export async function runContentConsistencyStage(input: ContentConsistencyStageI
       },
       checkpointAfterPrompt: current,
       validate: async () => {
-        const inspected = await inspectWriting(run, submissionTargets, protection, assets);
+        const inspected = await inspectWriting(run, submissionTargets, protection, assets, expectedOriginalImages);
         // 与桌面版相同：结论已提交时检查修复与核对是否都已完成（审计范围按当前工作区确认，台账取登记的原件）。
         const scope = audit!.submission ? await readConsistencyScope(run, consistencyMaterials) : null;
         const issues = [...inspected.issues, ...(scope ? collectConsistencySubmissionIssues(audit!, scope.sections, storedLedger(run)) : [])];
@@ -315,7 +315,7 @@ export async function runContentConsistencyStage(input: ContentConsistencyStageI
   await context.log(consistencyCompletedLog(audit));
 
   // 入库：提交校验读到的同一份内容整体替换（与字数校正、去表格相同）。
-  await resaveContentWriting({ context, projectId, signature, state, writing, targets: submissionTargets, files: checked.last.files, sections: accepted.sections, assets, label: '一致性审计' });
+  await resaveContentWriting({ context, projectId, signature, state, writing, targets: submissionTargets, expectedOriginalImages, files: checked.last.files, sections: accepted.sections, assets, label: '一致性审计' });
   const result: ContentConsistencyStageState = { audit, ledger: checker.counters(), saved: true };
   const after: ContentWritingState = { ...writing, protection: protection.state() };
   await run.checkpoint({ ...input.taskState, writing: after, consistency: result }, PROGRESS_AUDITED);

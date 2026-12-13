@@ -126,7 +126,7 @@ export async function runContentTableCleanupStage(input: ContentTableCleanupStag
   const { context, run, projectId, signature, state, leaves } = input;
   if (input.tableCleanup?.saved) return { writing: input.writing, tableCleanup: input.tableCleanup };
   const { db, tenant } = context;
-  const { files, materials, submissionTargets } = await prepareContentWritingMaterials({
+  const { files, materials, submissionTargets, expectedOriginalImages } = await prepareContentWritingMaterials({
     context,
     projectId,
     state,
@@ -196,7 +196,7 @@ export async function runContentTableCleanupStage(input: ContentTableCleanupStag
       longTools: { [REMOVE_SECTION_TABLES_TOOL]: executor.execute },
       checkpointAfterPrompt: current,
       validate: async () => {
-        const inspected = await inspectWriting(run, submissionTargets, protection, assets);
+        const inspected = await inspectWriting(run, submissionTargets, protection, assets, expectedOriginalImages);
         const cleanup = cleanupOf();
         // 与桌面版相同：工具已提交（或已完成）后才检查残留数据表格；复查后保留表格的小节豁免。
         const tables = cleanup.submission || cleanup.status === 'completed'
@@ -232,7 +232,7 @@ export async function runContentTableCleanupStage(input: ContentTableCleanupStag
   await context.log(tableCleanupCompletedLog(finished.cleanup!));
 
   // 入库：提交校验读到的同一份内容整体替换（与字数校正相同）。
-  await resaveContentWriting({ context, projectId, signature, state, writing, targets: submissionTargets, files: checked.last.files, sections, assets, label: '去表格' });
+  await resaveContentWriting({ context, projectId, signature, state, writing, targets: submissionTargets, expectedOriginalImages, files: checked.last.files, sections, assets, label: '去表格' });
   const result: ContentTableCleanupStageState = { tool: finished, saved: true };
   const after: ContentWritingState = { ...writing, protection: protection.state() };
   await run.checkpoint({ ...input.taskState, writing: after, tableCleanup: result }, 92);
