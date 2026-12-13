@@ -30,6 +30,9 @@
 // - 从已保存的正文恢复对应关系（8.10d5c，#141 用户决定 2，contentImageArtifacts.ts 的 restoreContentImageAssets）：首次进入写作阶段时，
 //   工作区各 AI 小节引用的图片中内容与本项目已入库的配图完全相同的记入对应关系，未改动小节的配图直接复用、不重新生成、不重复收费。
 //
+// - 原方案底稿（8.11b1，originalMaterial.ts）：项目有原方案时读出原方案算来源哈希，本轮目标中有效底稿（目录节点的 content）与原图的
+//   对应关系放进写作材料，提示词与写作要求带上 hasOriginalPlan；全文已有字数在首次进入写作阶段时算出、存进写作状态，续跑与之后各阶段
+//   重新生成材料时沿用（材料与工作区中的副本相同）。原方案读不到时任务失败（与桌面版开始时的检查相同）。
 // 日志只写阶段、节数与字数，不写正文、任务文件与模型输出。
 import type { AgentPromptTool } from '../agent/entry.ts';
 import type { AgentRun } from '../agent/execution.ts';
@@ -99,7 +102,17 @@ import {
   type ContentWritingFile,
 } from './contentWriting.ts';
 import { SectionBodyRejectedError } from './sectionBodies.ts';
-import { listSavedSectionImages, readContentWritingSources, saveContentGenerationRuntime, saveContentWritingResult, type TechnicalPlanState } from './store.ts';
+import { existingContentWords, originalMaterialState, originalPlanSourceHash, restoredImageRefs, type RestoredSectionContent } from './originalMaterial.ts';
+import { originalImageReferences } from './originalPlanRestoration.ts';
+import {
+  listSavedSectionImages,
+  readContentWritingSources,
+  readGlobalFactsSources,
+  readOriginalImageNames,
+  saveContentGenerationRuntime,
+  saveContentWritingResult,
+  type TechnicalPlanState,
+} from './store.ts';
 
 export const CONTINUE_PROMPT = '继续之前的任务';
 /** 写作阶段的材料的受保护文件分组。 */
@@ -169,6 +182,8 @@ export interface ContentWritingState {
   readonly jobIds: readonly string[];
   /** 正文已入库（之后进入字数校正，8.10e5a）。 */
   readonly saved?: true;
+  /** 项目有原方案时，首次进入写作阶段时全文已有正文的字数（8.11b1，写作要求中的 existingTotalWords；没有原方案或旧检查点时没有）。 */
+  readonly existingTotalWords?: number;
 }
 
 /** 参与本轮写作的任务至多这么多个（每次失败后重试加一个）。 */
@@ -186,8 +201,9 @@ function invalidCheckpoint(): JobError {
 export function parseContentWritingState(raw: unknown): ContentWritingState | null {
   if (raw === undefined || raw === null) return null;
   if (!isPlainRecord(raw)) throw invalidCheckpoint();
-  const { targetIds, planningHandoff, localRegeneration, generate, protection, images, imageGeneration, jobIds, saved } = raw;
+  const { targetIds, planningHandoff, localRegeneration, generate, protection, images, imageGeneration, jobIds, saved, existingTotalWords } = raw;
   if (
+    (existingTotalWords !== undefined && (!Number.isSafeInteger(existingTotalWords) || (existingTotalWords as number) < 0)) ||
     !Array.isArray(targetIds) || !targetIds.every((id) => typeof id === 'string') ||
     typeof planningHandoff !== 'boolean' || typeof localRegeneration !== 'boolean' ||
     (jobIds !== undefined && (!Array.isArray(jobIds) || jobIds.length > CONTENT_WRITING_JOBS_MAX || !jobIds.every(isJobId))) ||
@@ -206,6 +222,7 @@ export function parseContentWritingState(raw: unknown): ContentWritingState | nu
       imageGeneration: parseGenerateSectionImagesState(imageGeneration),
       jobIds: [...new Set((jobIds as string[] | undefined) ?? [])],
       ...(saved === true ? { saved: true as const } : {}),
+      ...(existingTotalWords !== undefined ? { existingTotalWords: existingTotalWords as number } : {}),
     };
   } catch (error) {
     if (error instanceof TypeError) throw invalidCheckpoint();
@@ -263,11 +280,15 @@ export async function prepareContentWritingMaterials(input: {
   readonly leaves: readonly LeafContext[];
   readonly targetIds: readonly string[];
   readonly wordControl: ContentWordControl;
+  /** 写作状态中记下的全文已有字数（首次进入写作阶段时没有，按当前状态计算）。 */
+  readonly existingTotalWords?: number | undefined;
 }): Promise<{
   readonly targets: readonly LeafContext[];
   readonly files: readonly ContentWritingFile[];
   readonly materials: ReturnType<typeof contentSectionWritingMaterials>;
   readonly submissionTargets: readonly ContentSubmissionTarget[];
+  /** 项目有原方案时材料中的全文已有字数（存进写作状态），没有原方案时为 undefined。 */
+  readonly existingTotalWords: number | undefined;
 }> {
   const { context, projectId, state, leaves } = input;
   const leafById = new Map(leaves.map((leaf) => [leaf.item.id, leaf]));
@@ -277,6 +298,7 @@ export async function prepareContentWritingMaterials(input: {
     return leaf;
   });
   const sources = await readForJob(() => readContentWritingSources(context.db, context.tenant, projectId, context.objectStore));
+  const original = await prepareOriginalMaterials({ context, projectId, state, leaves, targets, existingTotalWords: input.existingTotalWords });
   const files = buildContentWritingFiles({
     outline: state.outlineData!.outline,
     targets,
@@ -289,12 +311,58 @@ export async function prepareContentWritingMaterials(input: {
     wordControl: input.wordControl,
     generationOptions: state.contentGenerationOptions,
     requirement: '',
+    original,
     template: sources.template,
     documentIds: state.referenceKnowledgeDocumentIds,
     knowledgeDocuments: sources.knowledgeDocuments,
   });
   const materials = contentSectionWritingMaterials(files);
-  return { targets, files, materials, submissionTargets: materials.decisions.targets };
+  return { targets, files, materials, submissionTargets: materials.decisions.targets, existingTotalWords: original?.existingTotalWords };
+}
+
+/**
+ * 写作材料中的原方案底稿（8.11b1，桌面版 prepareGeneration 中的 restoredContents 与 existingTotalWords）：没有原方案时为 null。原方案读不到
+ * 时失败（与桌面版开始时的“请先上传原方案，再生成正文”相同）；有效底稿中的原图不是本项目原方案的图片产物时失败（与桌面版“原方案图片
+ * 资源缺失”相同）。
+ */
+async function prepareOriginalMaterials(input: {
+  readonly context: JobContext<unknown>;
+  readonly projectId: string;
+  readonly state: TechnicalPlanState;
+  readonly leaves: readonly LeafContext[];
+  readonly targets: readonly LeafContext[];
+  readonly existingTotalWords: number | undefined;
+}): Promise<{ restoredContents: Record<string, RestoredSectionContent>; existingTotalWords: number } | null> {
+  const { context, projectId, state } = input;
+  const originalPlan = state.originalPlanFile;
+  if (!originalPlan) return null;
+  const { originalPlanMarkdown } = await readForJob(() => readGlobalFactsSources(context.db, context.tenant, projectId, context.objectStore, { tenders: false }));
+  if (!originalPlanMarkdown.trim()) throw new JobError('TECHNICAL_PLAN_ORIGINAL_PLAN_REQUIRED', '请先上传原方案，再生成正文');
+  const sourceHash = originalPlanSourceHash(originalPlanMarkdown);
+  const plans = state.contentGenerationPlans as unknown as Record<string, StoredContentPlan>;
+  const leafById = new Map(input.leaves.map((leaf) => [leaf.item.id, leaf]));
+  const contentOf = (nodeId: string): string => state.contentGenerationSections[nodeId]?.content || leafById.get(nodeId)?.item.content || '';
+  const restored = input.targets.flatMap(({ item }) => {
+    const material = originalMaterialState({ sourceHash, plan: plans[item.id]?.plan, content: contentOf(item.id) });
+    return material.validRestored ? [[item.id, material.content] as const] : [];
+  });
+  const references = [...new Set(restored.flatMap(([, content]) => originalImageReferences(content)))];
+  const artifactIdOf = (reference: string): string => reference.split('/')[3]!.toLowerCase();
+  const names = references.length
+    ? await readForJob(() => readOriginalImageNames(context.db, context.tenant, projectId, originalPlan.id, references.map(artifactIdOf)))
+    : new Map<string, string>();
+  const fileNameOf = (reference: string): string => {
+    const name = names.get(artifactIdOf(reference));
+    if (name === undefined) throw new JobError('TECHNICAL_PLAN_ORIGINAL_IMAGE_MISSING', `原方案图片资源缺失，请重新导入原 Word：${reference}`);
+    return name;
+  };
+  const sectionWords = state.contentGenerationRuntime?.section_words;
+  return {
+    restoredContents: Object.fromEntries(restored.map(([id, content]) => [id, { content, images: restoredImageRefs(content, fileNameOf) }])),
+    existingTotalWords:
+      input.existingTotalWords ??
+      existingContentWords(input.leaves, typeof sectionWords === 'object' && sectionWords !== null && !Array.isArray(sectionWords) ? (sectionWords as Record<string, unknown>) : {}, contentOf),
+  };
 }
 
 /** 写作材料放入工作区并登记为受保护文件（整组替换）。 */
@@ -312,7 +380,15 @@ export async function runContentWritingStage(input: ContentWritingStageInput): P
   const { context, run, projectId, signature, state, leaves } = input;
   const { db, tenant } = context;
   const targetIds = input.writing?.targetIds ?? input.targetIds;
-  const { targets, files, materials, submissionTargets } = await prepareContentWritingMaterials({ context, projectId, state, leaves, targetIds, wordControl: input.wordControl });
+  const { targets, files, materials, submissionTargets, existingTotalWords } = await prepareContentWritingMaterials({
+    context,
+    projectId,
+    state,
+    leaves,
+    targetIds,
+    wordControl: input.wordControl,
+    existingTotalWords: input.writing?.existingTotalWords,
+  });
   const options = state.contentGenerationOptions;
   const writeInputs = () => writeContentWritingInputs(run, files, context.signal);
 
@@ -340,6 +416,7 @@ export async function runContentWritingStage(input: ContentWritingStageInput): P
       images: restoredAssets.state(),
       imageGeneration: { attempts: {} },
       jobIds: [context.jobId],
+      ...(existingTotalWords !== undefined ? { existingTotalWords } : {}),
     };
     await run.checkpoint({ ...input.taskState, writing }, 15);
   } else if (run.unavailableProtectedFiles.some((path) => files.some((file) => file.path === path))) {
@@ -409,8 +486,7 @@ export async function runContentWritingStage(input: ContentWritingStageInput): P
       : createContentWritingPrompt({
           resuming: false,
           hasKnowledgeBase: state.referenceKnowledgeDocumentIds.length > 0,
-          // 原方案还原属 8.11。
-          hasOriginalPlan: false,
+          hasOriginalPlan: state.originalPlanFile !== null,
           runSummary: buildContentRunSummary(fileContent(files, CONTENT_WRITING_INPUT_FILES.decisions)),
           planningHandoff: writing.planningHandoff,
           localRegeneration: writing.localRegeneration,

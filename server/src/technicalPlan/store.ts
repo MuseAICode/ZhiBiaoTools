@@ -2631,6 +2631,46 @@ export async function saveContentWritingResult(
 }
 
 /**
+ * 原方案还原的结果（8.11b1，取代桌面版 restoreOriginalMaterialsIfNeeded 中逐节的 saveSectionAndContentPlan 与还原率）：各目标小节的底稿
+ * 写进目录节点的 content（原样保存，不按正文规范化，与桌面版 preserveOriginal 相同；过长时截短，与其他正文入口相同），状态写为 idle、
+ * 错误清空，编排整体替换（original_material 由 originalMaterial.ts 的 restoredSectionMaterial 生成）；同时整体替换运行进度（还原率），
+ * 在同一事务中完成。已不在目录中的节点跳过。在项目锁内核对输入签名，不符时不写入、返回 false。节点 id 不是 uuid、编排不合规
+ * （plan 不是对象、版本不大于 0）或运行进度不合法是调用方的程序错误，抛 TypeError。
+ */
+export async function saveOriginalRestorationResult(
+  db: Kysely<Database>,
+  context: TenantContext,
+  projectId: string,
+  input: { sections: readonly { nodeId: string; content: string; plan: unknown }[]; runtime: ContentRuntime },
+  expectedSignature: string,
+): Promise<boolean> {
+  const sections = input.sections.map((section) => {
+    const plan = normalizeContentPlan(section.plan);
+    if (!plan) throw new TypeError('原方案还原的编排不合规');
+    return { id: uuid(section.nodeId, '节点 id'), content: taskText(section.content, TECHNICAL_PLAN_CONTENT_MAX), plan };
+  });
+  const runtime = serializeRuntime(input.runtime);
+  return withTenant(db, context, async (trx) => {
+    await lockProject(trx, projectId);
+    if ((await readContentGenerationSignature(trx, projectId)) !== expectedSignature) return false;
+    const existing = await existingNodeIds(trx, projectId, sections.map((section) => section.id));
+    const kept = sections.filter((section) => existing.has(section.id));
+    for (const section of kept) {
+      await trx
+        .updateTable('technical_plan_outline_nodes')
+        .set({ content: section.content })
+        .where('project_id', '=', projectId)
+        .where('node_id', '=', section.id)
+        .execute();
+    }
+    await upsertSections(trx, kept.map((section) => sectionValues(context, projectId, section.id, { status: 'idle', error: null })));
+    await upsertPlans(trx, context, projectId, kept.map((section) => [section.id, section.plan]));
+    await writeMeta(trx, context, projectId, { content_generation_runtime: runtime });
+    return true;
+  });
+}
+
+/**
  * 小节 Word 转换的结果（8.10g3，桌面版 convertContentSections 的 onProgress 与 saveConvertedSections）：给出的小节写为成功（错误清空，
  * 已不在目录中的跳过），同时整体替换运行进度，在同一事务中完成。在项目锁内核对输入签名，不符时不写入、返回 false。节点 id 不是 uuid、
  * 运行进度不合法是调用方的程序错误，抛 TypeError。
@@ -2765,6 +2805,34 @@ export async function readContentWritingSources(
       items: itemsByDocument.get(row.document_id) ?? [],
     })),
   };
+}
+
+/**
+ * 底稿中原图对应的图片产物的名称（8.11b1，写作材料中原图的工作区副本名取它的扩展名）：只读本项目原方案（fileId）解析出、已完成、
+ * 未被替换的图片产物；不是这样的原图不在结果中（由调用方报错）。产物 id 不是 uuid 的跳过。
+ */
+export async function readOriginalImageNames(
+  db: Kysely<Database>,
+  context: TenantContext,
+  projectId: string,
+  fileId: string,
+  artifactIds: readonly string[],
+): Promise<Map<string, string>> {
+  const ids = [...new Set(artifactIds.map((id) => id.toLowerCase()).filter((id) => UUID.test(id)))];
+  if (!ids.length) return new Map();
+  const rows = await withTenant(db, context, (trx) =>
+    trx
+      .selectFrom('artifacts')
+      .select(['id', 'name'])
+      .where('id', 'in', ids)
+      .where('project_id', '=', projectId)
+      .where('source_file_id', '=', fileId)
+      .where('kind', '=', 'image')
+      .where('status', '=', 'ready')
+      .where('superseded_at', 'is', null)
+      .execute(),
+  );
+  return new Map(rows.map((row) => [row.id, row.name]));
 }
 
 export interface GlobalFactsSources {

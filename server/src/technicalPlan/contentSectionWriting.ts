@@ -10,12 +10,14 @@
 //
 // **写作材料取服务端的输入**（8.10c1 登记）：消息由 buildContentWritingFiles 生成的材料（服务端按已保存的编排、模板、全局事实等生成）
 // 组成，不读工作区中可能被 Agent 改动的副本；任务文件是 Agent 写的不可信输入，只取其中的 section_id、instructions、references、
-// regenerate，section_id 必须是本次目标。原方案底稿（restored_content）属 8.11，本步的目标没有底稿。
+// regenerate，section_id 必须是本次目标。有底稿的小节（restored_content，8.11b1）在本节内容中加入还原处理要求与完整底稿，底稿同样取
+// 服务端生成的材料（已还原内容/*.md），不读工作区中的副本。
 //
 // 本模块只生成文字与检查文字，不调用模型、不读写数据库与工作区；工具的执行（模型调用、并发、计费、写回工作区、长时调用）随 8.10c2b。
 import { Ajv } from 'ajv';
 import type { ChatMessage } from '../ai/gateway.ts';
 import { CONTENT_TASK_FILE_SCHEMAS, CONTENT_WRITING_INPUT_FILES, taskFilePath, writingInstructions, type ContentWritingFile } from './contentWriting.ts';
+import { RESTORED_CONTENT_DIR } from './originalMaterial.ts';
 import { assertHtmlStructure, closeOpenTemplates } from './htmlStructure.ts';
 import { countHtmlWords } from './readableWords.ts';
 
@@ -168,6 +170,8 @@ export interface ContentSectionWritingMaterials {
     readonly image_requirements: string;
     readonly word_requirements: string;
     readonly user_requirement: string;
+    /** 底稿的整理扩写要求（项目有原方案时，8.11b1）。 */
+    readonly restoration_requirements?: string;
     /** 字数要求（check-word-count，8.10c3b1）。 */
     readonly word_control: { readonly minimumWords: number; readonly maximumWords: number; readonly checkTotalWords: boolean };
     readonly targets: readonly ContentWritingTarget[];
@@ -180,6 +184,8 @@ export interface ContentSectionWritingMaterials {
   readonly imageTypes: string;
   readonly template: string;
   readonly config: string;
+  /** 底稿文件（路径 → 内容，8.11b1；没有底稿时为空）。 */
+  readonly restoredFiles: ReadonlyMap<string, string>;
 }
 
 /** 从 buildContentWritingFiles 的输出取出写作请求的材料（缺少材料时为程序错误）。 */
@@ -200,6 +206,7 @@ export function contentSectionWritingMaterials(files: readonly ContentWritingFil
     imageTypes: read(CONTENT_WRITING_INPUT_FILES.imageTypes),
     template: read(CONTENT_WRITING_INPUT_FILES.template),
     config: read(CONTENT_WRITING_INPUT_FILES.config),
+    restoredFiles: new Map(files.filter((file) => file.path.startsWith(`${RESTORED_CONTENT_DIR}/`)).map((file) => [file.path, file.content])),
   };
 }
 
@@ -231,10 +238,20 @@ ${template}
 ${config}`;
 }
 
-/** 本节内容（与桌面版相同；本节编排取服务端的材料，配图安排与参考资料取任务文件）。 */
-export function contentSectionInput(section: ContentWritingTarget, job: Pick<ContentSectionJob, 'instructions' | 'references'>): string {
+/**
+ * 本节内容（与桌面版相同；本节编排与底稿取服务端的材料，配图安排与参考资料取任务文件）。有底稿的小节在编排之后加入还原处理要求与
+ * 完整底稿（与桌面版 restoredContext 相同）；材料中缺少底稿文件是程序错误。
+ */
+export function contentSectionInput(materials: ContentSectionWritingMaterials, section: ContentWritingTarget, job: Pick<ContentSectionJob, 'instructions' | 'references'>): string {
+  const restored = section.restored_content as { readonly file: string } | undefined;
+  let restoredContext = '';
+  if (restored) {
+    const content = materials.restoredFiles.get(restored.file);
+    if (content === undefined) throw new TypeError(`写作材料缺少 ${restored.file}`);
+    restoredContext = `\n\n本节还原处理要求（原表格、原图保留规则优先于新增限制）：\n${materials.decisions.restoration_requirements}\n\n本节已还原底稿（完整内容）：\n${content}`;
+  }
   return `本节编排决策：
-${JSON.stringify(section, null, 2)}
+${JSON.stringify(section, null, 2)}${restoredContext}
 
 本节配图安排与补充要求：
 ${job.instructions.trim() || '无补充要求，未分配新增配图；已有原图按本节底稿要求保留。'}
@@ -257,7 +274,7 @@ export function sharedPrefixMessages(system: string, sharedInput: string, itemIn
 
 /** 一节的写作请求的消息。 */
 export function contentSectionMessages(materials: ContentSectionWritingMaterials, section: ContentWritingTarget, job: ContentSectionJob): ChatMessage[] {
-  return sharedPrefixMessages(contentSectionWritingSystem(materials), contentSectionSharedInput(materials), contentSectionInput(section, job));
+  return sharedPrefixMessages(contentSectionWritingSystem(materials), contentSectionSharedInput(materials), contentSectionInput(materials, section, job));
 }
 
 // ---- 结果 ----

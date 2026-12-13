@@ -7,10 +7,11 @@
 //   知识库、没有模板、知识库缺少正文）；
 // - 写作阶段的提示词与 runContentGenerationAgent 发出的相同（新会话、目录变更后的局部生成、编排交接、本轮暂停后继续，有无知识库）。
 // 桌面版加载方式与 contentGenerationJob.test.ts 相同（ajv 换成 server/ 的同一版本，前端依赖换成桩）。
+import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { extname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
 import { JobError } from '../../src/jobs/definitions.ts';
@@ -31,6 +32,8 @@ import { CONTENT_HTML_RULES, CONTENT_IMAGE_TYPES, CONTENT_TEMPLATE_HTML } from '
 import { allocateImageLayoutGroups, resolveImageLayoutShares } from '../../src/technicalPlan/imageLayout.ts';
 import type { TechnicalPlanOutlineItem } from '../../src/technicalPlan/outline.ts';
 import type { ContentGenerationOptions } from '../../src/technicalPlan/store.ts';
+import { originalImageAssetRef, restoredImageRefs } from '../../src/technicalPlan/originalMaterial.ts';
+import { countReadableWords } from '../../src/technicalPlan/readableWords.ts';
 
 const require = createRequire(import.meta.url);
 const STUBBED = new Set(['cheerio', 'docx', 'electron', 'image-size', 'mime-types']);
@@ -177,6 +180,7 @@ function serverInput(overrides: Partial<ContentWritingFilesInput> = {}): Content
     targets: LEAVES,
     plans: PLANS,
     sectionStates: {},
+    original: null,
     checkTotalWords: true,
     projectOverview: '某市智慧水务平台建设',
     globalFacts: [
@@ -208,9 +212,9 @@ function desktopInput(input: ContentWritingFilesInput): Record<string, unknown> 
     globalFactsMode: input.globalFactsMode,
     wordControl: input.wordControl,
     generationOptions: input.generationOptions,
-    hasOriginalPlan: false,
-    restoredContents: {},
-    existingTotalWords: 0,
+    hasOriginalPlan: input.original !== null,
+    restoredContents: Object.fromEntries(Object.entries(input.original?.restoredContents ?? {}).map(([id, restored]) => [id, toDesktopRefs(restored.content)])),
+    existingTotalWords: input.original?.existingTotalWords ?? 0,
     requirement: input.requirement,
     template: template
       ? {
@@ -238,8 +242,45 @@ function desktopInput(input: ContentWritingFilesInput): Record<string, unknown> 
   };
 }
 
+// 原图引用（8.11b1）：用例按服务端的写法 /api/artifacts/<产物 id>/content 给出，交给桌面版之前换成桌面版的本机写法
+// app-asset://imported-images/<产物 id>/<图片产物名称>；桌面版输出中的原图引用与工作区副本路径再换回服务端的（originalMaterial.ts 文件头）。
+const ORIGINAL_IMAGES = new Map([
+  ['/api/artifacts/00000000-0000-4000-8000-00000000c001/content', 'image-0001.png'],
+  ['/api/artifacts/00000000-0000-4000-8000-00000000c002/content', 'image-0002.jpg'],
+]);
+const desktopRef = (ref: string) => `app-asset://imported-images/${ref.split('/')[3]}/${ORIGINAL_IMAGES.get(ref)}`;
+const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
+function toDesktopRefs(text: string): string {
+  let result = text;
+  for (const ref of ORIGINAL_IMAGES.keys()) result = result.replaceAll(ref, desktopRef(ref));
+  return result;
+}
+function toServerRefs(text: string): string {
+  let result = text;
+  for (const [ref, name] of ORIGINAL_IMAGES) {
+    result = result.replaceAll(`原图/${sha256(desktopRef(ref))}${extname(name)}`, originalImageAssetRef(ref, name)).replaceAll(desktopRef(ref), ref);
+  }
+  return result;
+}
+
+/**
+ * 底稿字数的已知差异（originalPlanRestoration.ts 文件头差异第 3 项）：桌面版的本机地址在 HTML 的 img 中会被当作网址去掉、留下“<img src="”的
+ * 片段计入字数，每处多 2 个字；比较前按底稿中 HTML img 的个数扣除。
+ */
+function withoutDesktopImgWords(file: { path: string; content: string }, input: ContentWritingFilesInput): { path: string; content: string } {
+  if (file.path !== '正文编排决策.json' || !input.original) return file;
+  const decisions = JSON.parse(file.content) as { targets: { id: string; restored_content?: { words: number } }[] };
+  for (const target of decisions.targets) {
+    const content = input.original.restoredContents[target.id]?.content ?? '';
+    if (target.restored_content) target.restored_content.words -= 2 * (content.match(/<img\b/gi)?.length ?? 0);
+  }
+  return { path: file.path, content: JSON.stringify(decisions, null, 2) };
+}
+
 async function expectSameFiles(input: ContentWritingFilesInput): Promise<{ path: string; content: string }[]> {
-  const desktop = await desktopAgent.buildContentGenerationFiles(desktopInput(input));
+  const desktop = (await desktopAgent.buildContentGenerationFiles(desktopInput(input))).map((file) =>
+    withoutDesktopImgWords({ path: file.path, content: toServerRefs(file.content) }, input),
+  );
   const server = buildContentWritingFiles(input);
   expect(server.map((file) => file.path)).toEqual(desktop.map((file) => file.path));
   for (const [index, file] of server.entries()) expect(file.content, file.path).toBe(desktop[index]!.content);
@@ -386,7 +427,10 @@ describe('写作阶段的材料（与桌面版 buildContentGenerationFiles 相�
 
 describe('写作阶段的提示词（与桌面版 runContentGenerationAgent 发出的相同）', () => {
   /** 运行桌面版到发出写作阶段的提示词为止。session 为原会话的持久状态（null 表示没有原会话）。 */
-  async function desktopPrompt(files: { path: string; content: string }[], options: { session: Record<string, unknown> | null; resume: boolean; hasKnowledgeBase: boolean }): Promise<string> {
+  async function desktopPrompt(
+    files: { path: string; content: string }[],
+    options: { session: Record<string, unknown> | null; resume: boolean; hasKnowledgeBase: boolean; hasOriginalPlan?: boolean },
+  ): Promise<string> {
     const workspace = mkdtempSync(join(tmpdir(), 'content-writing-'));
     workspaces.push(workspace);
     // 本轮暂停后继续时桌面版从工作区已有的执行清单整理摘要。
@@ -409,7 +453,11 @@ describe('写作阶段的提示词（与桌面版 runContentGenerationAgent 发�
         generationOptions: OPTIONS,
         resume: options.resume,
         hasKnowledgeBase: options.hasKnowledgeBase,
-        hasOriginalPlan: false,
+        hasOriginalPlan: options.hasOriginalPlan ?? false,
+        // 桌面版新会话开始时把原图复制进工作区（8.11b2 移植）；这里的用例只核对提示词。
+        resolveOriginalImagePath: () => {
+          throw new Error('unexpected original image copy');
+        },
         signal: new AbortController().signal,
         planning: null,
         buildFiles: async () => files,
@@ -436,4 +484,95 @@ describe('写作阶段的提示词（与桌面版 runContentGenerationAgent 发�
       }
     }
   });
+
+  it('有原方案（8.11b1）：提示词带底稿的说明，执行摘要带 restoration_requirements；四种会话情形', async () => {
+    const files = buildContentWritingFiles(serverInput({ original: { restoredContents: { [LEAF(4)]: restored(RESTORED_4) }, existingTotalWords: 88 } }));
+    const runSummary = buildContentRunSummary(files.find((file) => file.path === '正文编排决策.json')!.content);
+    expect(runSummary.restoration_requirements).toContain('本次启动时全文已有正文共 88 字');
+    const cases = [
+      { session: null, resume: false, server: { resuming: false, planningHandoff: false, localRegeneration: false } },
+      { session: { phase: 'completed' }, resume: false, server: { resuming: false, planningHandoff: false, localRegeneration: true } },
+      { session: { phase: 'content-planning' }, resume: false, server: { resuming: false, planningHandoff: true, localRegeneration: false } },
+      { session: { phase: 'generating', prompted_stage: null }, resume: true, server: { resuming: true, planningHandoff: false, localRegeneration: false } },
+    ];
+    for (const { session, resume, server } of cases) {
+      const expected = await desktopPrompt(files, { session, resume, hasKnowledgeBase: false, hasOriginalPlan: true });
+      expect(expected).toContain('本次使用已还原底稿');
+      expect(createContentWritingPrompt({ ...server, hasKnowledgeBase: false, hasOriginalPlan: true, runSummary })).toBe(expected);
+    }
+  });
 });
+
+// ---- 原方案底稿（8.11b1） ----
+
+const RESTORED_1 = `### 建设目标\n\n原方案的目标说明。\n\n![现场照片](/api/artifacts/00000000-0000-4000-8000-00000000c001/content)\n\n| 指标 | 数值 |\n| --- | --- |\n| 可用率 | 99.9% |\n\n<table><tr><td><img src="/api/artifacts/00000000-0000-4000-8000-00000000c002/content"></td></tr></table>\n\n![现场照片](/api/artifacts/00000000-0000-4000-8000-00000000c001/content)`;
+const RESTORED_4 = '实施计划底稿：分三个阶段实施。';
+const restored = (content: string) => ({ content, images: restoredImageRefs(content, (ref) => ORIGINAL_IMAGES.get(ref)!) });
+
+describe('写作阶段的材料：原方案底稿（与桌面版 buildContentGenerationFiles 相同，8.11b1）', () => {
+  it('有底稿的目标：restored_content（文件、字数、原图对应关系去重且保持顺序）、已还原内容/*.md 在全局事实之后、restoration_requirements 带全文已有字数', async () => {
+    const original = { restoredContents: { [LEAF(1)]: restored(RESTORED_1), [LEAF(4)]: restored(RESTORED_4) }, existingTotalWords: 4321 };
+    const files = await expectSameFiles(serverInput({ original }));
+    expect(files.map((file) => file.path)).toEqual([
+      '正文完整目录.json',
+      '项目概述.md',
+      '正文编排决策.json',
+      '受限HTML生成规范.md',
+      '配图类型对照表.md',
+      '正文模板.html',
+      '所选模板配置.json',
+      '全局事实设定.md',
+      `已还原内容/${encodeURIComponent(LEAF(1))}.md`,
+      `已还原内容/${encodeURIComponent(LEAF(4))}.md`,
+    ]);
+    expect(files[8]!.content).toBe(RESTORED_1);
+    const decisions = JSON.parse(files[2]!.content);
+    expect(Object.keys(decisions)).toEqual([
+      'execution_summary',
+      'image_layout_quota',
+      'table_requirement',
+      'word_requirements',
+      'word_control',
+      'image_requirements',
+      'restoration_requirements',
+      'global_facts_mode',
+      'global_facts_requirements',
+      'user_requirement',
+      'has_knowledge_base',
+      'reference_files',
+      'completed_sections',
+      'targets',
+    ]);
+    expect(decisions.restoration_requirements).toContain('本次启动时全文已有正文共 4321 字，全文上限 50000');
+    expect(decisions.targets[0].restored_content).toEqual({
+      file: `已还原内容/${encodeURIComponent(LEAF(1))}.md`,
+      words: countReadableWords(RESTORED_1),
+      images: [
+        { source_ref: '/api/artifacts/00000000-0000-4000-8000-00000000c001/content', asset_ref: `原图/${sha256('/api/artifacts/00000000-0000-4000-8000-00000000c001/content')}.png` },
+        { source_ref: '/api/artifacts/00000000-0000-4000-8000-00000000c002/content', asset_ref: `原图/${sha256('/api/artifacts/00000000-0000-4000-8000-00000000c002/content')}.jpg` },
+      ],
+    });
+    expect(decisions.targets[3].restored_content).toMatchObject({ images: [] });
+    expect(decisions.targets[1]).not.toHaveProperty('restored_content');
+  });
+
+  it('有原方案但没有有效底稿、全文上限未设置、非目标的底稿、知识库在底稿之后：与桌面版相同', async () => {
+    await expectSameFiles(serverInput({ original: { restoredContents: {}, existingTotalWords: 0 } }));
+    await expectSameFiles(serverInput({ original: { restoredContents: { [LEAF(4)]: restored(RESTORED_4) }, existingTotalWords: 12 }, wordControl: { ...WORDS, maximumWords: 0 } }));
+    const partial = await expectSameFiles(
+      serverInput({ targets: [LEAVES[1]!], checkTotalWords: false, original: { restoredContents: { [LEAF(1)]: restored(RESTORED_1), [LEAF(2)]: restored(RESTORED_4) }, existingTotalWords: 7 } }),
+    );
+    expect(partial.map((file) => file.path)).toContain(`已还原内容/${encodeURIComponent(LEAF(2))}.md`);
+    expect(partial.map((file) => file.path)).not.toContain(`已还原内容/${encodeURIComponent(LEAF(1))}.md`);
+    const knowledge = await expectSameFiles(
+      serverInput({ original: { restoredContents: { [LEAF(4)]: restored(RESTORED_4) }, existingTotalWords: 1 }, documentIds: ['doc-1'], knowledgeDocuments: KNOWLEDGE }),
+    );
+    expect(knowledge.map((file) => file.path).slice(-3)).toEqual([`已还原内容/${encodeURIComponent(LEAF(4))}.md`, '知识库/doc-1.md', '知识库/索引.json']);
+  });
+
+  it('空底稿不放入（与桌面版相同）', async () => {
+    const files = await expectSameFiles(serverInput({ original: { restoredContents: { [LEAF(1)]: { content: '', images: [] } }, existingTotalWords: 0 } }));
+    expect(JSON.parse(files[2]!.content).targets[0]).not.toHaveProperty('restored_content');
+  });
+});
+

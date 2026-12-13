@@ -254,7 +254,7 @@ export function createGenerateSectionsExecutor(options: GenerateSectionsOptions)
         guard.signal.throwIfAborted();
         const attempt = (attempts.get(section.id) ?? 0) + 1;
         attempts.set(section.id, attempt);
-        const result = await chat(`content-section:${section.id}:${attempt}`, sharedPrefixMessages(system, sharedInput, contentSectionInput(section, job)), guard.signal);
+        const result = await chat(`content-section:${section.id}:${attempt}`, sharedPrefixMessages(system, sharedInput, contentSectionInput(materials, section, job)), guard.signal);
         if (result.aborted) throw new JobInterruptedError();
         // 截断、不合规与结构问题不落盘，作为本节失败交回 Agent 重试。
         const html = finishSectionHtml(result.content, result.finishReason);

@@ -176,8 +176,8 @@ function normalizeKnowledgeItemIds(value: unknown, allowed?: ReadonlySet<string>
   return [...new Set(allowed ? ids.filter((id) => allowed.has(id)) : ids)];
 }
 
-/** 与桌面版 normalizeOriginalMaterial 相同（原方案还原随 8.11 写入，这里只原样保留）。 */
-function normalizeOriginalMaterial(value: unknown): OriginalMaterial {
+/** 与桌面版 normalizeOriginalMaterial 相同（原方案还原的结果由 originalMaterial.ts 生成，8.11b）。 */
+export function normalizeOriginalMaterial(value: unknown): OriginalMaterial {
   const source = isObject(value) ? value : {};
   return {
     restored: Boolean(source.restored),

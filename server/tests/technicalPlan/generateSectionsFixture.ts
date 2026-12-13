@@ -40,6 +40,7 @@ export const INPUT: ContentWritingFilesInput = {
   targets: LEAVES,
   plans: PLANS,
   sectionStates: {},
+  original: null,
   checkTotalWords: true,
   projectOverview: '某市智慧水务平台建设',
   globalFacts: [{ title: '工期', content: '180 天' }],

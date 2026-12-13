@@ -197,6 +197,7 @@ export async function runContentConsistencyStage(input: ContentConsistencyStageI
     state,
     leaves,
     targetIds: input.writing.targetIds,
+    existingTotalWords: input.writing.existingTotalWords,
     wordControl: input.wordControl,
   });
   // 续跑时材料在快照中；原件不可用（快照中的副本被改动）时按同一输入重新放入。
