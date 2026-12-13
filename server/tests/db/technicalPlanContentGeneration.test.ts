@@ -45,6 +45,8 @@ import {
   saveContentPlanningResult,
   saveContentPlans,
   saveContentWritingResult,
+  saveOriginalRestorationResult,
+  readOriginalImageNames,
   getSectionBody,
   listSavedSectionImages,
   saveContentSections,
@@ -60,6 +62,8 @@ import { connect, createTestDatabase, type TestDatabase } from './harness.ts';
 import { testLogger } from './jobFixtures.ts';
 import { restoreContentImageAssets } from '../../src/technicalPlan/contentImageArtifacts.ts';
 import { createContentImageAssets } from '../../src/technicalPlan/contentSectionImageRender.ts';
+import { originalImageAssetRef, originalPlanSourceHash, restoredSectionMaterial } from '../../src/technicalPlan/originalMaterial.ts';
+import { countReadableWords } from '../../src/technicalPlan/readableWords.ts';
 
 // 小节 Word 转换（8.10g3）：export-section 沙箱中的转换换成记录输入的假实现（真实沙箱见 tests/sandbox/docker/exportSection.test.ts），
 // 读取正文、模板配置与写入状态都用真实数据库。conversionFail 中的正文转换时失败。
@@ -221,6 +225,23 @@ async function newKnowledgeDocument(member: Member): Promise<string> {
   await superuser.updateTable('knowledge_documents').set({ status: 'success', progress: 100 }).where('id', '=', document.id).execute();
   return document.id;
 }
+
+/** 已解析的原方案（8.11b1）：一张原图（解析任务入库的图片产物）与引用它的 Markdown。返回原方案文件、原图地址与 Markdown。 */
+async function withOriginalPlan(member: Member, projectId: string): Promise<{ fileId: string; imageId: string; imageUrl: string; markdown: string }> {
+  const fileId = await newFile(member, '原方案.docx');
+  await setOriginalPlan(appDb, member.context, projectId, fileId);
+  const image = await writeArtifact(appDb, member.context, memoryStore, { kind: 'image', name: 'image-0001.png', mime: 'image/png', projectId, sourceFileId: fileId }, Buffer.from('png'));
+  const imageUrl = `/api/artifacts/${image.id}/content`;
+  const markdown = `# 原方案\n\n## 总体设计\n\n原方案的总体设计说明。\n\n![架构图](${imageUrl})\n\n## 其他\n\n其他内容。`;
+  await markParsed(member, projectId, fileId, markdown);
+  return { fileId, imageId: image.id, imageUrl, markdown };
+}
+
+/** 一节已保存的编排（还原结果写入时整体替换，须是合规的编排）。 */
+const restoredPlan = (originalMaterial: unknown) => ({
+  plan_version: 6,
+  plan: { writing_focus: '总体设计重点', target_words: 800, image_suitability_score: 3, image_needed: false, knowledge: { item_ids: [] }, table: { needed: false, purpose: '' }, original_material: originalMaterial },
+});
 
 const LEASE_MS = 60_000;
 
@@ -589,6 +610,60 @@ describe('Store', () => {
     expect(await readContentExportFormat(appDb, member.context, projectId)).toBeNull();
   });
 
+  it('saveOriginalRestorationResult（8.11b1）：签名不符时不写入；相符时底稿原样写进目录节点的 content，状态 idle、错误清空，编排与运行进度整体替换；不在目录中的跳过；其他组织写不进', async () => {
+    const member = await newOrg();
+    const projectId = await fixture(member);
+    const { markdown } = await withOriginalPlan(member, projectId);
+    const signature = await contentGenerationInputSignature(appDb, member.context, projectId);
+    const sourceHash = originalPlanSourceHash(markdown);
+    const restored = restoredSectionMaterial({
+      assignment: { node_id: LEAVES[0]!, source_ranges: [{ start_line: 3, end_line: 7 }], heading_edits: [], content: '## 总体设计\r\n\r\n原方案的总体设计说明。  ' },
+      sourceHash,
+      restoredAt: '2026-12-13T00:00:00.000Z',
+    });
+    const empty = restoredSectionMaterial({ assignment: undefined, sourceHash, restoredAt: '2026-12-13T00:00:00.000Z' });
+    const sections = [
+      { nodeId: LEAVES[0]!, content: restored.content, plan: restoredPlan(restored.originalMaterial) },
+      { nodeId: LEAVES[1]!, content: empty.content, plan: restoredPlan(empty.originalMaterial) },
+      { nodeId: randomUUID(), content: '已删除的节点', plan: restoredPlan(restored.originalMaterial) },
+    ];
+    const runtime = { phase: 'restoring', original_restoration: { source_hash: sourceHash, rate: 50 } };
+    await saveContentSections(appDb, member.context, projectId, { [LEAVES[0]!]: { status: 'error', error: '上次失败' } });
+    expect(await saveOriginalRestorationResult(appDb, member.context, projectId, { sections, runtime }, 'other')).toBe(false);
+    expect((await loadTechnicalPlan(appDb, member.context, projectId)).contentGenerationSections[LEAVES[0]!]).toMatchObject({ status: 'error', content: '' });
+    expect(await saveOriginalRestorationResult(appDb, member.context, projectId, { sections, runtime }, signature)).toBe(true);
+    const state = await loadTechnicalPlan(appDb, member.context, projectId);
+    // 底稿原样保存（标题、换行与表格不按正文规范化），状态 idle、错误清空；没有分配到的节底稿为空、标为未还原。
+    expect(state.contentGenerationSections[LEAVES[0]!]).toMatchObject({ status: 'idle', error: null, content: '## 总体设计\n\n原方案的总体设计说明。' });
+    expect(state.contentGenerationSections[LEAVES[1]!]).toMatchObject({ status: 'idle', error: null, content: '' });
+    expect(state.contentGenerationPlans[LEAVES[0]!]!.plan.original_material).toEqual({ ...restored.originalMaterial });
+    expect(state.contentGenerationPlans[LEAVES[1]!]!.plan.original_material).toMatchObject({ restored: false, source_ranges: [] });
+    expect(state.contentGenerationRuntime).toEqual(runtime);
+    // 写入底稿不改变输入签名（目录节点的 content 不在其中）。
+    expect(await contentGenerationInputSignature(appDb, member.context, projectId)).toBe(signature);
+    await expect(saveOriginalRestorationResult(appDb, member.context, projectId, { sections: [{ nodeId: LEAVES[0]!, content: 'x', plan: { plan: 'x' } }], runtime }, signature)).rejects.toThrow(TypeError);
+    const other = await newOrg();
+    expect(await saveOriginalRestorationResult(appDb, other.context, projectId, { sections, runtime: {} }, signature)).toBe(false);
+  });
+
+  it('readOriginalImageNames（8.11b1）：只读本项目原方案解析出、已完成、未被替换的图片产物的名称；其他文件、其他项目、被替换的与其他组织读不到', async () => {
+    const member = await newOrg();
+    const projectId = await fixture(member);
+    const { fileId, imageId } = await withOriginalPlan(member, projectId);
+    const otherFile = await newFile(member, '其他.docx');
+    const fromOtherFile = await writeArtifact(appDb, member.context, memoryStore, { kind: 'image', name: 'image-0002.png', mime: 'image/png', projectId, sourceFileId: otherFile }, Buffer.from('png'));
+    const otherProject = await newProject(member);
+    const fromOtherProject = await writeArtifact(appDb, member.context, memoryStore, { kind: 'image', name: 'image-0003.png', mime: 'image/png', projectId: otherProject, sourceFileId: fileId }, Buffer.from('png'));
+    const superseded = await writeArtifact(appDb, member.context, memoryStore, { kind: 'image', name: 'image-0004.png', mime: 'image/png', projectId, sourceFileId: fileId }, Buffer.from('png'));
+    await superuser.updateTable('artifacts').set({ superseded_at: new Date() }).where('id', '=', superseded.id).execute();
+    const markdownId = await markdownArtifact(member, projectId, fileId, '# x');
+    const ids = [imageId.toUpperCase(), fromOtherFile.id, fromOtherProject.id, superseded.id, markdownId, 'not-a-uuid'];
+    expect(await readOriginalImageNames(appDb, member.context, projectId, fileId, ids)).toEqual(new Map([[imageId, 'image-0001.png']]));
+    expect(await readOriginalImageNames(appDb, member.context, projectId, fileId, [])).toEqual(new Map());
+    const other = await newOrg();
+    expect(await readOriginalImageNames(appDb, other.context, projectId, fileId, ids)).toEqual(new Map());
+  });
+
   it('saveContentWritingResult（8.10c3c1）：签名不符时不写入；相符时在同一事务中经白名单写入各节正文与运行进度；不能入库的正文整体不写；其他组织写不进', async () => {
     const member = await newOrg();
     const projectId = await fixture(member);
@@ -906,6 +981,66 @@ describe('Store', () => {
 });
 
 describe('任务', () => {
+  it('原方案底稿进入写作材料（8.11b1）：有效底稿与原图对应关系、restoration_requirements（全文已有字数存进写作状态）、提示词带底稿说明；失效的底稿不放入', async () => {
+    const owner = await newOrg();
+    const projectId = await fixture(owner);
+    const { imageUrl, markdown } = await withOriginalPlan(owner, projectId);
+    const signature = await contentGenerationInputSignature(appDb, owner.context, projectId);
+    const sourceHash = originalPlanSourceHash(markdown);
+    const base = `## 总体设计\n\n原方案的总体设计说明。\n\n![架构图](${imageUrl})`;
+    const valid = restoredSectionMaterial({ assignment: { node_id: LEAVES[0]!, source_ranges: [{ start_line: 3, end_line: 7 }], heading_edits: [], content: base }, sourceHash, restoredAt: '2026-12-13T00:00:00.000Z' });
+    const stale = restoredSectionMaterial({ assignment: { node_id: LEAVES[1]!, source_ranges: [{ start_line: 9, end_line: 11 }], heading_edits: [], content: '旧底稿' }, sourceHash: 'old', restoredAt: '2026-12-13T00:00:00.000Z' });
+    expect(
+      await saveOriginalRestorationResult(
+        appDb,
+        owner.context,
+        projectId,
+        {
+          sections: [
+            { nodeId: LEAVES[0]!, content: valid.content, plan: restoredPlan(valid.originalMaterial) },
+            { nodeId: LEAVES[1]!, content: stale.content, plan: restoredPlan(stale.originalMaterial) },
+          ],
+          runtime: {},
+        },
+        signature,
+      ),
+    ).toBe(true);
+    const started = await call(owner, 'POST', planUrl(projectId, '/content-generation'));
+    expect(started.statusCode, started.body).toBe(202);
+    const { status, error, record } = await execute(owner, projectId, started.json().job.id, planningOutput(LEAVES));
+    expect(error).toBeNull();
+    expect(status).toBe('succeeded');
+    const file = `已还原内容/${encodeURIComponent(LEAVES[0]!)}.md`;
+    expect(record.files.get(file)).toBe(base);
+    expect(record.files.has(`已还原内容/${encodeURIComponent(LEAVES[1]!)}.md`)).toBe(false);
+    const decisions = JSON.parse(record.files.get('正文编排决策.json')!);
+    const target = (id: string) => decisions.targets.find((item: { id: string }) => item.id === id);
+    expect(target(LEAVES[0]!).restored_content).toEqual({ file, words: expect.any(Number), images: [{ source_ref: imageUrl, asset_ref: originalImageAssetRef(imageUrl, 'image-0001.png') }] });
+    expect(target(LEAVES[1]!)).not.toHaveProperty('restored_content');
+    // 全文已有字数：没有保存字数的节统计底稿（失效的底稿同样计入，与桌面版相同）。
+    expect(decisions.restoration_requirements).toMatch(/^小节包含 restored_content 时/);
+    const existing = countReadableWords(valid.content) + countReadableWords('旧底稿');
+    expect(decisions.restoration_requirements).toContain(`本次启动时全文已有正文共 ${existing} 字`);
+    expect(record.prompts.some((prompt) => prompt.includes('本次使用已还原底稿'))).toBe(true);
+    const finished = (await jobRow(started.json().job.id)).checkpoint;
+    expect(finished.task.writing.existingTotalWords).toBe(existing);
+    // 续跑与之后各阶段重新生成材料时沿用写作状态中的字数（运行进度中的字数在写作入库后已变化）；没有时按当前状态重新计算。
+    const { prepareContentWritingMaterials } = await import('../../src/technicalPlan/contentWritingStage.ts');
+    const { collectAiLeaves } = await import('../../src/technicalPlan/contentPlanning.ts');
+    const current = await loadTechnicalPlan(appDb, owner.context, projectId);
+    const leaves = collectAiLeaves(current.outlineData!.outline);
+    const context = { db: appDb, tenant: owner.context, objectStore: memoryStore } as unknown as JobContext<unknown>;
+    const prepare = (stored: number | undefined) =>
+      prepareContentWritingMaterials({ context, projectId, state: current, leaves, targetIds: LEAVES, wordControl: WORD_CONTROL, existingTotalWords: stored });
+    const resumed = await prepare(existing);
+    expect(resumed.existingTotalWords).toBe(existing);
+    expect(resumed.materials.decisions.restoration_requirements).toContain(`本次启动时全文已有正文共 ${existing} 字`);
+    const recomputed = await prepare(undefined);
+    const saved = current.contentGenerationRuntime!.section_words as Record<string, number>;
+    expect(recomputed.existingTotalWords).toBe(LEAVES.reduce((sum, id) => sum + saved[id]!, 0));
+    expect(recomputed.existingTotalWords).not.toBe(existing);
+  });
+
   it('基础编排写入编排与运行进度，同一会话中进入写作阶段，正文经白名单逐节入库、运行进度写入字数，之后逐节转换 Word、写入小节成功状态，任务成功；状态中返回任务；编排全部可以复用时直接进入写作', async () => {
     const owner = await newOrg();
     const projectId = await fixture(owner);

@@ -5,7 +5,8 @@
 // - 执行摘要与写作要求（字数、事实缺失、写作规则、配图要求与本轮布局名额）与桌面版相同；
 // - 写作阶段的提示词（含目录变更后局部生成的前缀）与桌面版相同，其中提到的业务工具（generate-sections、配图工具、check-word-count、
 //   提交问题修复）随 8.10c2～8.10e 接入；
-// - 原方案还原的底稿（restored_content、已还原内容/*.md、restoration_requirements）属 8.11，本步不放入；
+// - 原方案还原的底稿（restored_content、已还原内容/*.md、restoration_requirements，8.11b1）：项目有原方案时放入，底稿与原图的对应关系
+//   由调用方按已保存的还原结果给出（originalMaterial.ts）；
 // - 与桌面版的差异：知识库索引中的文档只给出 id、文件名、状态与条目数（桌面版是整条本机记录，含本机路径）；所选模板配置.json 的
 //   template_id 是 export_templates.id。
 // 本模块只生成文字，不读写数据库与工作区；材料由 store.ts 的 readContentWritingSources 读取。
@@ -15,6 +16,8 @@ import { AI_IMAGE_STYLES } from './aiImageStyles.ts';
 import type { ContentPlan, ContentWordControl, LeafContext, StoredContentPlan } from './contentPlanning.ts';
 import { CONTENT_HTML_RULES, CONTENT_IMAGE_TYPES, CONTENT_TEMPLATE_HTML } from './contentWritingResources.ts';
 import { allocateImageLayoutGroups, resolveImageLayoutShares, type ImageLayoutShares } from './imageLayout.ts';
+import { restoredContentFile, type RestoredImageRef, type RestoredSectionContent } from './originalMaterial.ts';
+import { countReadableWords } from './readableWords.ts';
 import type { TechnicalPlanOutlineItem } from './outline.ts';
 import type { ContentGenerationOptions } from './store.ts';
 
@@ -211,8 +214,13 @@ export interface ContentWritingFilesInput {
   readonly globalFactsMode: TechnicalPlanGlobalFactsMode;
   readonly wordControl: ContentWordControl;
   readonly generationOptions: ContentImageOptions & Pick<ContentGenerationOptions, 'tableRequirement'>;
-  /** 用户额外要求（单节重新生成的要求随 8.11；整轮生成为空）。 */
+  /** 用户额外要求（整轮生成为空；单节重新生成不迁移，由章节重写取代，#168 决定 4）。 */
   readonly requirement: string;
+  /**
+   * 项目有原方案时（桌面版 hasOriginalPlan）：本轮目标中有效底稿的内容与原图对应关系（键为小节 id），以及本次启动时全文已有正文的字数
+   * （originalMaterial.ts 的 existingContentWords）；没有原方案时为 null。
+   */
+  readonly original: { readonly restoredContents: Readonly<Record<string, RestoredSectionContent>>; readonly existingTotalWords: number } | null;
   /** 生成配置中选用的模板（null 时报错，与桌面版相同）。 */
   readonly template: ContentWritingTemplate | null;
   /** 生成配置引用的知识库文档 id（引用顺序）与读出的文档。 */
@@ -241,6 +249,7 @@ interface OutlineNode {
 interface TargetSection extends OutlineNode {
   chapter_path: string;
   file: string;
+  restored_content?: { file: string; words: number; images: readonly RestoredImageRef[] };
 }
 
 /** 与桌面版去掉示例图片引用的方式相同：保留图组结构和配图提示词。 */
@@ -248,8 +257,13 @@ function templateSample(): string {
   return CONTENT_TEMPLATE_HTML.replace(/<img\b[^>]*>/gi, (tag) => tag.replace(/\s+(?:src|data-app-asset-ref)="[^"]*"/gi, ''));
 }
 
+/** 底稿的整理扩写要求（与桌面版 restorationInstructions 相同）：把整理扩写规则和当前字数交给模型，不增加程序缩写或内容审计流程。 */
+export function restorationInstructions(control: Pick<ContentWordControl, 'maximumWords'>, existingTotalWords: number): string {
+  return `小节包含 restored_content 时，先完整核对对应底稿，再依据当前项目、章节职责和编排重点整理正文。输出应保留底稿中的实质信息，并转换为受限 HTML；不得以重新撰写的内容替代底稿中应保留的信息。没有底稿的小节按正常流程生成，不搬用其他小节材料。\n本次启动时全文已有正文共 ${existingTotalWords} 字，全文上限 ${control.maximumWords || '不限制'}；每小节目标见本节 content_plan.target_words，0 表示不限制；本节还原字数见 restored_content.words。若本节还原字数已超过小节目标，或全文已有正文已超过全文上限，则本节只整理，不扩写，不为压字数删除实质内容；未超过时按现有要求适当扩写。仅对已设置的字数目标进行比较。全文字数上限用于判断全文已有内容是否超限，不作为单个小节的目标字数；未设置的小节目标或全文上限不参与相应判断。\n保留底稿中的实质信息、技术参数、措施和承诺；与全局事实设定冲突时，以全局事实设定为准，必要时读取并核对相关事实，无依据时不擅自改动。\n保留所有原表格的数据及含义，并保留本节原图片和引用顺序。表格编排和配图设置只指导新增内容：原表格不受 table.needed 限制，原图不受无图、image_needed、类型开关限制，也不占新增布局名额。原图按 restored_content.images 中的对应关系直接使用 asset_ref，不重新生成，不留待生图占位。原图 figure 必须保留 data-app-generation="aiImage" 以及唯一、非空的 template data-app-role="prompt"，模板写“复用原方案图片，不重新生成”并可补充图片说明。原图统一使用 data-app-generation="aiImage" 作为受限 HTML 格式标记。原图身份及资源路径以 restored_content.images 为准；该标记不构成调用 AI 生图的指令。保留 img、图注及其他必需属性。`;
+}
+
 /**
- * 写作阶段的材料（与桌面版 buildContentGenerationFiles 相同，原方案底稿属 8.11）：大小固定的要求和统计在前，随小节数增长的列表在后。
+ * 写作阶段的材料（与桌面版 buildContentGenerationFiles 相同，原方案底稿见 input.original）：大小固定的要求和统计在前，随小节数增长的列表在后。
  * 没有模板时以 TECHNICAL_PLAN_TEMPLATE_REQUIRED 失败；引用的知识库文档没有完整正文时失败（与桌面版相同）。
  */
 export function buildContentWritingFiles(input: ContentWritingFilesInput): ContentWritingFile[] {
@@ -258,6 +272,7 @@ export function buildContentWritingFiles(input: ContentWritingFilesInput): Conte
   const sections: TargetSection[] = [];
   const completedSections: { id: string; number: string; title: string; file: string }[] = [];
   let totalAiSections = 0;
+  const restoredFiles: ContentWritingFile[] = [];
   const visit = (items: readonly TechnicalPlanOutlineItem[], parents: readonly string[] = []): OutlineNode[] =>
     items.map((item) => {
       const node: OutlineNode = { id: item.id, number: item.number, title: item.title, description: item.description || '', content_mode: item.content_mode };
@@ -265,7 +280,14 @@ export function buildContentWritingFiles(input: ContentWritingFilesInput): Conte
       else if (item.content_mode === 'ai-generate') {
         totalAiSections += 1;
         if (targetIds.has(item.id)) {
-          sections.push({ ...node, content_plan: input.plans[item.id]?.plan, chapter_path: [...parents, item.title].join(' > '), file: contentSectionFile(item.id) });
+          const section: TargetSection = { ...node, content_plan: input.plans[item.id]?.plan, chapter_path: [...parents, item.title].join(' > '), file: contentSectionFile(item.id) };
+          const restored = input.original?.restoredContents[item.id];
+          if (restored?.content) {
+            const file = restoredContentFile(item.id);
+            restoredFiles.push({ path: file, content: restored.content });
+            section.restored_content = { file, words: countReadableWords(restored.content), images: restored.images };
+          }
+          sections.push(section);
         } else {
           node.content_plan = input.plans[item.id]?.plan;
           if (input.sectionStates[item.id]?.status === 'success') {
@@ -296,6 +318,7 @@ export function buildContentWritingFiles(input: ContentWritingFilesInput): Conte
     word_requirements: wordInstructions(wordControl, input.checkTotalWords),
     word_control: { minimumWords: wordControl.minimumWords, maximumWords: wordControl.maximumWords, checkTotalWords: input.checkTotalWords },
     image_requirements: imageInstructions(generationOptions),
+    ...(input.original ? { restoration_requirements: restorationInstructions(wordControl, input.original.existingTotalWords) } : {}),
     global_facts_mode: input.globalFactsMode,
     global_facts_requirements: globalFactsInstructions(input.globalFactsMode),
     user_requirement: input.requirement || '',
@@ -328,6 +351,7 @@ export function buildContentWritingFiles(input: ContentWritingFilesInput): Conte
       ),
     },
     { path: CONTENT_WRITING_INPUT_FILES.facts, content: input.globalFacts.map((group) => `## ${group.title}\n${group.content}`).join('\n\n') || '未设定全局事实。' },
+    ...restoredFiles,
   ];
   if (!hasKnowledgeBase) return files;
   const byId = new Map(input.knowledgeDocuments.map((document) => [document.documentId, document]));

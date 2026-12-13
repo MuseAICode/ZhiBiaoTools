@@ -1318,6 +1318,16 @@ Agent 在写作阶段写完全部正文与配图后调用 `check-word-count` 统
 - **重试**：格式自检已进入、还没有结束时失败的任务可重试（与桌面版 `continuingLayout` 相同，开始日志只有“继续正文任务”一行），接着失败任务的会话与格式自检的状态。去表格已结束而格式自检还没有进入时失败（进入前的准备）不可重试，需重新开始。
 - 补写结果是经检查不含尖括号的纯文本、转义后写成段落，入库时再经白名单；日志只写节数、处数、字数与固定原因，不写正文与模型输出。
 
+### 7.75 实现（路线图 8.11b1）：原方案底稿的存放与写作材料
+
+模块 `server/src/technicalPlan/originalMaterial.ts`（纯逻辑），取代桌面版 `contentGenerationTask.cjs` 中原方案的来源哈希、`getOriginalMaterialRuntimeState`、还原结果的保存内容、`updateOriginalRestorationStats` 与全文已有字数，以及 `contentGenerationAgent.cjs` 的 `buildContentGenerationFiles` 中 `restored_content` 的部分。原图（复制进工作区、交给配图工具、提交与入库时核对、复制为本项目的图片产物）在 8.11b2。
+
+- **存放**：还原结果的底稿写进目录节点的 `content`（8.10a 预留，原样保存、不按正文规范化），`original_material`（来源哈希 = 原方案 Markdown 去首尾空白后的 sha256、原文范围、字数、时间、是否已整理）写进正文编排；`saveOriginalRestorationResult` 在一个事务中核对输入签名、写入各节底稿（不在目录中的节点跳过）、状态改为 idle、写编排与运行进度。目录节点的 content 不在输入签名中。
+- **有效底稿**：编排的 `original_material` 标为已还原、来源哈希等于当前原方案、有原文范围、底稿非空时有效；有效而未整理的节需要整理，标为已还原而失效（来源变了、范围或底稿缺失）的需要重新还原（与桌面版相同）。
+- **写作材料**：项目有原方案时，本轮目标中有效底稿的节在 `writing-plan.json` 中带 `restored_content`（`已还原内容/<节点 id>.md`、字数、原图引用与工作区副本 `原图/<哈希><扩展名>` 的对应关系），底稿文件放进材料，`requirements` 中加入与桌面版逐字相同的 `restoration_requirements`（含全文已有字数）；写作提示词的 `hasOriginalPlan` 按是否有原方案。每节写作请求（generate-sections）在本节编排之后带还原处理要求与完整底稿，取服务端生成的材料，不读工作区副本。
+- **检查**：有原方案时读不到原方案 Markdown 以 `TECHNICAL_PLAN_ORIGINAL_PLAN_REQUIRED` 失败；底稿引用的原图不是本项目原方案解析出、已完成、未被替换的图片产物时以 `TECHNICAL_PLAN_ORIGINAL_IMAGE_MISSING` 失败。全文已有字数在首次进入写作阶段时算出并存进写作状态，续跑与之后各阶段重新生成材料时沿用。
+- 与桌面版的差异见模块文件头：原图副本名的哈希按服务端原图地址计算；底稿 HTML 表格中有原图时桌面版多计 2 个字；运行进度中的字数不是数字时重新统计。日志不写底稿内容。
+
 ## 8. 部署架构
 
 ### 8.0 部署位置（已决定，第 9 节第 13、14 项）

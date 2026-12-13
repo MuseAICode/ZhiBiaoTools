@@ -1282,6 +1282,7 @@ describe('正文写作阶段（8.10c3c1）', () => {
       plans: fake.state.contentGenerationPlans,
       sectionStates: {},
       checkTotalWords: true,
+      original: null,
       projectOverview: '目录中的项目概述',
       globalFacts: fake.state.globalFacts,
       globalFactsMode: 'fabricate',

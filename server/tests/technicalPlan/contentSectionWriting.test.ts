@@ -223,6 +223,7 @@ function filesInput(overrides: Partial<ContentWritingFilesInput> = {}): ContentW
     targets: LEAVES,
     plans: PLANS,
     sectionStates: {},
+    original: null,
     checkTotalWords: true,
     projectOverview: '某市智慧水务平台建设',
     globalFacts: [{ title: '工期', content: '180 天' }],
@@ -329,6 +330,38 @@ describe('generate-sections requests (desktop parity)', () => {
       expect(desktop.requests.slice(1).map((request) => request.reject_truncated_output)).toEqual([true, true]);
       expect(desktop.requests.slice(1).map((request) => request.messages)).toEqual(jobs.map((job) => contentSectionMessages(m, m.targets.get(job.section_id)!, job)));
     }
+  });
+
+  it('adds the restoration requirements and the full base to sections with restored content, like the desktop (8.11b1)', async () => {
+    const base = '### 总体架构\n\n原方案中的架构说明。\n\n![架构图](/api/artifacts/00000000-0000-4000-8000-00000000c001/content)';
+    const input = filesInput({
+      original: {
+        restoredContents: {
+          [LEAF(2)]: { content: base, images: [{ source_ref: '/api/artifacts/00000000-0000-4000-8000-00000000c001/content', asset_ref: '原图/abc.png' }] },
+        },
+        existingTotalWords: 2048,
+      },
+    });
+    const jobs: ContentSectionJob[] = [
+      { section_id: LEAF(2), instructions: '', references: '' },
+      { section_id: LEAF(1), instructions: '安排一张图', references: '' },
+    ];
+    const desktop = await runDesktop(workspaceFiles(input, { [CONTENT_SECTIONS_TASK_FILE]: task(jobs as unknown as Record<string, unknown>[]) }));
+    const m = materials(input);
+    const messages = jobs.map((job) => contentSectionMessages(m, m.targets.get(job.section_id)!, job));
+    expect(desktop.requests.slice(1).map((request) => request.messages)).toEqual(messages);
+    expect(messages[0]!.at(-1)!.content).toContain(`本节已还原底稿（完整内容）：\n${base}\n\n本节配图安排与补充要求：\n无补充要求，未分配新增配图；已有原图按本节底稿要求保留。`);
+    expect(messages[0]!.at(-1)!.content).toContain('本次启动时全文已有正文共 2048 字');
+    expect(messages[1]!.at(-1)!.content).not.toContain('本节已还原底稿');
+  });
+
+  it('reads the base from the server-side materials, not the workspace copy (8.11b1)', () => {
+    const input = filesInput({ original: { restoredContents: { [LEAF(2)]: { content: '服务端底稿', images: [] } }, existingTotalWords: 0 } });
+    const m = materials(input);
+    const section = m.targets.get(LEAF(2))!;
+    expect(contentSectionMessages(m, section, { section_id: LEAF(2), instructions: '', references: '' }).at(-1)!.content).toContain('本节已还原底稿（完整内容）：\n服务端底稿');
+    const missing = { ...m, restoredFiles: new Map<string, string>() };
+    expect(() => contentSectionMessages(missing, section, { section_id: LEAF(2), instructions: '', references: '' })).toThrow(TypeError);
   });
 
   it('sends a single section without warm-up', async () => {
