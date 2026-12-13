@@ -29,7 +29,7 @@ import { migrateToLatest } from '../../src/db/migrator.ts';
 import type { Database, MemberRole } from '../../src/db/schema.ts';
 import type { TenantContext } from '../../src/db/tenant.ts';
 import type { ObjectStore } from '../../src/files/objectStore.ts';
-import { JobError, type JobContext } from '../../src/jobs/definitions.ts';
+import { JobError, JobStorageQuotaError, type JobContext } from '../../src/jobs/definitions.ts';
 import { claimJob, finishRun, renewRun, type RunRef } from '../../src/jobs/store.ts';
 import { CONTENT_GENERATION_JOB_TYPE, createTechnicalPlanJobs } from '../../src/technicalPlan/jobs.ts';
 import { duplicateTemplate, updateTemplate } from '../../src/templates/store.ts';
@@ -46,7 +46,7 @@ import {
   saveContentPlans,
   saveContentWritingResult,
   saveOriginalRestorationResult,
-  readOriginalImageNames,
+  readOriginalImages,
   getSectionBody,
   listSavedSectionImages,
   saveContentSections,
@@ -64,6 +64,8 @@ import { restoreContentImageAssets } from '../../src/technicalPlan/contentImageA
 import { createContentImageAssets } from '../../src/technicalPlan/contentSectionImageRender.ts';
 import { originalImageAssetRef, originalPlanSourceHash, restoredSectionMaterial } from '../../src/technicalPlan/originalMaterial.ts';
 import { countReadableWords } from '../../src/technicalPlan/readableWords.ts';
+import { copyOriginalImages } from '../../src/technicalPlan/originalImageCopies.ts';
+import { DOCUMENT_MAX_BYTES, ORG_STORAGE_QUOTA_BYTES } from '../../src/files/policy.ts';
 
 // 小节 Word 转换（8.10g3）：export-section 沙箱中的转换换成记录输入的假实现（真实沙箱见 tests/sandbox/docker/exportSection.test.ts），
 // 读取正文、模板配置与写入状态都用真实数据库。conversionFail 中的正文转换时失败。
@@ -227,10 +229,13 @@ async function newKnowledgeDocument(member: Member): Promise<string> {
 }
 
 /** 已解析的原方案（8.11b1）：一张原图（解析任务入库的图片产物）与引用它的 Markdown。返回原方案文件、原图地址与 Markdown。 */
+/** 原方案中的一张图片（文件头为 PNG，复制原图时按类型核对）。 */
+const ORIGINAL_PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('原方案图片')]);
+
 async function withOriginalPlan(member: Member, projectId: string): Promise<{ fileId: string; imageId: string; imageUrl: string; markdown: string }> {
   const fileId = await newFile(member, '原方案.docx');
   await setOriginalPlan(appDb, member.context, projectId, fileId);
-  const image = await writeArtifact(appDb, member.context, memoryStore, { kind: 'image', name: 'image-0001.png', mime: 'image/png', projectId, sourceFileId: fileId }, Buffer.from('png'));
+  const image = await writeArtifact(appDb, member.context, memoryStore, { kind: 'image', name: 'image-0001.png', mime: 'image/png', projectId, sourceFileId: fileId }, ORIGINAL_PNG);
   const imageUrl = `/api/artifacts/${image.id}/content`;
   const markdown = `# 原方案\n\n## 总体设计\n\n原方案的总体设计说明。\n\n![架构图](${imageUrl})\n\n## 其他\n\n其他内容。`;
   await markParsed(member, projectId, fileId, markdown);
@@ -313,7 +318,7 @@ const sectionHtml = (n: number) => `<!-- app:block -->\n<p id="s_p001" style="co
 function scriptedAgent(output: string, save: (checkpoint: Record<string, unknown>) => Promise<void>, options: AgentOptions = {}) {
   // 工作区：Agent 写出的结果与程序放入的材料。
   const workspace = options.workspace ?? new Map<string, string>([['正文编排结果.json', output]]);
-  const record = { files: new Map<string, string>(), opened: 0, openOptions: [] as unknown[], prompts: [] as string[], workspace };
+  const record = { files: new Map<string, string>(), groups: new Map<string, string[]>(), opened: 0, openOptions: [] as unknown[], prompts: [] as string[], workspace };
   let agentState = { ...AGENT_STATE, snapshot: null as string | null };
   const run = {
     sandbox: { id: 'sandbox-1' },
@@ -335,12 +340,15 @@ function scriptedAgent(output: string, save: (checkpoint: Record<string, unknown
     },
     baseline: {
       async write(_sandbox: unknown, group: string, files: { path: string; data: Buffer }[]) {
+        record.groups.set(group, files.map((file) => file.path));
         for (const file of files) {
           record.files.set(file.path, file.data.toString('utf8'));
           if (group !== 'content-planning-output') workspace.set(file.path, file.data.toString('utf8'));
         }
       },
       release: (_group: string, paths: readonly string[]) => [...paths],
+      // 登记（8.11b2 复制原图前核对受保护文件的上限）：本次执行放入的文件。
+      toState: () => ({ version: 1, groups: Object.fromEntries([...record.groups].map(([group, paths]) => [group, Object.fromEntries(paths.map((path) => [path, { sha256: '0'.repeat(64), size: Buffer.byteLength(record.files.get(path) ?? '') }]))])) }),
       // 受保护文件的原件：本次执行放入的（失败后重试时没有，按当前文件补建，8.10e5a 的图片保护记录）。
       original: (path: string) => (record.files.has(path) ? Buffer.from(record.files.get(path)!, 'utf8') : null),
     },
@@ -646,7 +654,7 @@ describe('Store', () => {
     expect(await saveOriginalRestorationResult(appDb, other.context, projectId, { sections, runtime: {} }, signature)).toBe(false);
   });
 
-  it('readOriginalImageNames（8.11b1）：只读本项目原方案解析出、已完成、未被替换的图片产物的名称；其他文件、其他项目、被替换的与其他组织读不到', async () => {
+  it('readOriginalImages（8.11b）：只读本项目原方案解析出、已完成、未被替换的图片产物；其他文件、其他项目、被替换的与其他组织读不到', async () => {
     const member = await newOrg();
     const projectId = await fixture(member);
     const { fileId, imageId } = await withOriginalPlan(member, projectId);
@@ -658,10 +666,98 @@ describe('Store', () => {
     await superuser.updateTable('artifacts').set({ superseded_at: new Date() }).where('id', '=', superseded.id).execute();
     const markdownId = await markdownArtifact(member, projectId, fileId, '# x');
     const ids = [imageId.toUpperCase(), fromOtherFile.id, fromOtherProject.id, superseded.id, markdownId, 'not-a-uuid'];
-    expect(await readOriginalImageNames(appDb, member.context, projectId, fileId, ids)).toEqual(new Map([[imageId, 'image-0001.png']]));
-    expect(await readOriginalImageNames(appDb, member.context, projectId, fileId, [])).toEqual(new Map());
+    const image = await superuser.selectFrom('artifacts').select('storage_key').where('id', '=', imageId).executeTakeFirstOrThrow();
+    expect(await readOriginalImages(appDb, member.context, projectId, fileId, ids)).toEqual(
+      new Map([[imageId, { id: imageId, name: 'image-0001.png', mime: 'image/png', size: ORIGINAL_PNG.length, storageKey: image.storage_key }]]),
+    );
+    expect(await readOriginalImages(appDb, member.context, projectId, fileId, [])).toEqual(new Map());
     const other = await newOrg();
-    expect(await readOriginalImageNames(appDb, other.context, projectId, fileId, ids)).toEqual(new Map());
+    expect(await readOriginalImages(appDb, other.context, projectId, fileId, ids)).toEqual(new Map());
+  });
+
+  it('copyOriginalImages（8.11b2）：原图复制为本任务的图片产物并写进工作区（登记为 original-images）；格式、上限、缺失与类型不符时失败，已复制的作废；超出存储配额时暂停', async () => {
+    const member = await newOrg();
+    const projectId = await fixture(member);
+    const { fileId, imageId, imageUrl } = await withOriginalPlan(member, projectId);
+    const started = await call(member, 'POST', planUrl(projectId, '/content-generation'));
+    expect(started.statusCode, started.body).toBe(202);
+    const jobId = started.json().job.id as string;
+    const artifact = (await readOriginalImages(appDb, member.context, projectId, fileId, [imageId])).get(imageId)!;
+    const assetRef = originalImageAssetRef(imageUrl, artifact.name);
+    const context = { db: appDb, tenant: member.context, objectStore: memoryStore, jobId, signal: new AbortController().signal };
+    const fakeRun = (groups: Record<string, Record<string, { sha256: string; size: number }>> = {}) => {
+      const written: { group: string; files: { path: string; data: Buffer }[]; options: unknown }[] = [];
+      const run = {
+        sandbox: { id: 'sandbox-1' },
+        baseline: {
+          toState: () => ({ version: 1, groups }),
+          async write(_sandbox: unknown, group: string, files: { path: string; data: Buffer }[], options: unknown) {
+            written.push({ group, files, options });
+          },
+        },
+      } as unknown as Pick<AgentRun, 'baseline' | 'sandbox'>;
+      return { run, written };
+    };
+    const copiesOf = () => superuser.selectFrom('artifacts').select(['id', 'project_id', 'name', 'mime', 'superseded_at']).where('job_id', '=', jobId).orderBy('created_at').execute();
+    const entries = (count: number, size: number) => Object.fromEntries(Array.from({ length: count }, (_, index) => [`f${index}.md`, { sha256: '0'.repeat(64), size }]));
+
+    // 没有原图时不复制、不写工作区。
+    const empty = fakeRun();
+    expect(await copyOriginalImages(context, empty.run, projectId, [], createContentImageAssets())).toBe(0);
+    expect(empty.written).toEqual([]);
+
+    // 复制：原格式与名称、属于本项目与本任务；工作区副本整组替换；对应关系记下复制的产物。原图分组已有的登记不计入上限。
+    const ok = fakeRun({ 'original-images': entries(1_000, 1) });
+    const assets = createContentImageAssets();
+    expect(await copyOriginalImages(context, ok.run, projectId, [{ assetRef, artifact }], assets)).toBe(1);
+    const [copy] = await copiesOf();
+    expect(copy).toEqual({ id: expect.any(String), project_id: projectId, name: 'image-0001.png', mime: 'image/png', superseded_at: null });
+    expect(copy!.id).not.toBe(imageId);
+    expect(ok.written).toEqual([{ group: 'original-images', files: [{ path: assetRef, data: ORIGINAL_PNG }], options: { replace: true, signal: context.signal } }]);
+    expect(assets.state()).toEqual({ assets: { [assetRef]: copy!.id } });
+
+    const failing = async (images: Parameters<typeof copyOriginalImages>[3], groups: Record<string, Record<string, { sha256: string; size: number }>> = {}) => {
+      const before = (await copiesOf()).length;
+      const target = fakeRun(groups);
+      const mapping = createContentImageAssets();
+      const error = await copyOriginalImages(context, target.run, projectId, images, mapping).then(() => null, (failure: unknown) => failure);
+      expect(target.written).toEqual([]);
+      expect(mapping.state()).toEqual({ assets: {} });
+      const after = await copiesOf();
+      // 已复制的作废，不留下在用的产物。
+      expect(after.slice(before).every((row) => row.superseded_at !== null)).toBe(true);
+      return { error, copied: after.length - before };
+    };
+    // 工作区放不下 BMP：不读、不复制。
+    const bmp = await failing([{ assetRef: assetRef.replace(/\.png$/, '.bmp'), artifact: { ...artifact, name: 'image-0002.bmp', mime: 'image/bmp' } }]);
+    expect(bmp.error).toMatchObject({ code: 'TECHNICAL_PLAN_ORIGINAL_IMAGE_UNSUPPORTED', message: '原方案中有 BMP 格式的图片，暂不能在正文中复用；请在原 Word 中将其改为 PNG 或 JPEG 后重新导入原方案' });
+    expect(bmp.copied).toBe(0);
+    // 受保护文件的数量与合计大小（其他分组 + 本次原图）超出上限。
+    expect((await failing([{ assetRef, artifact }], { inputs: entries(1_000, 1) })).error).toMatchObject({ code: 'TECHNICAL_PLAN_ORIGINAL_IMAGES_TOO_LARGE' });
+    expect((await failing([{ assetRef, artifact }], { inputs: entries(1, 64 * 1024 * 1024 - artifact.size + 1) })).error).toMatchObject({
+      code: 'TECHNICAL_PLAN_ORIGINAL_IMAGES_TOO_LARGE',
+      message: '本次生成的小节用到的原方案图片过多或过大（1 张，合计 1 MiB），超出正文工作区的上限',
+    });
+    expect(await copyOriginalImages(context, fakeRun({ inputs: entries(999, 64 * 1024 - 64) }).run, projectId, [{ assetRef, artifact }], createContentImageAssets())).toBe(1);
+    // 第二张的对象已不在存储中：第一张已复制的作废。
+    const missing = await failing([
+      { assetRef, artifact },
+      { assetRef: assetRef.replace(/^原图\/./, '原图/0'), artifact: { ...artifact, storageKey: 'org/none/artifacts/none' } },
+    ]);
+    expect(missing.error).toMatchObject({ code: 'TECHNICAL_PLAN_ORIGINAL_IMAGE_MISSING', message: '原方案图片资源缺失，请重新导入原 Word' });
+    expect(missing.copied).toBe(1);
+    // 大小或文件头与登记的不符时同样按缺失处理。
+    expect((await failing([{ assetRef, artifact: { ...artifact, mime: 'image/jpeg' } }])).error).toMatchObject({ code: 'TECHNICAL_PLAN_ORIGINAL_IMAGE_MISSING' });
+    expect((await failing([{ assetRef, artifact: { ...artifact, size: artifact.size - 1 } }])).error).toMatchObject({ code: 'TECHNICAL_PLAN_ORIGINAL_IMAGE_MISSING' });
+    expect((await failing([{ assetRef, artifact: { ...artifact, size: artifact.size + 1 } }])).error).toMatchObject({ code: 'TECHNICAL_PLAN_ORIGINAL_IMAGE_MISSING' });
+    // 组织存储配额已满：任务暂停。
+    for (let left = Number(ORG_STORAGE_QUOTA_BYTES); left > 0; left -= DOCUMENT_MAX_BYTES) {
+      await superuser
+        .insertInto('files')
+        .values({ org_id: member.context.orgId, purpose: 'tender', display_name: 'filler.pdf', extension: 'pdf', status: 'uploaded', mime: 'application/pdf', size_bytes: Math.min(left, DOCUMENT_MAX_BYTES), sha256: Buffer.alloc(32), created_by: member.context.userId, uploaded_at: new Date() })
+        .execute();
+    }
+    expect((await failing([{ assetRef, artifact }])).error).toBeInstanceOf(JobStorageQuotaError);
   });
 
   it('saveContentWritingResult（8.10c3c1）：签名不符时不写入；相符时在同一事务中经白名单写入各节正文与运行进度；不能入库的正文整体不写；其他组织写不进', async () => {
@@ -981,10 +1077,11 @@ describe('Store', () => {
 });
 
 describe('任务', () => {
-  it('原方案底稿进入写作材料（8.11b1）：有效底稿与原图对应关系、restoration_requirements（全文已有字数存进写作状态）、提示词带底稿说明；失效的底稿不放入', async () => {
+  it('原方案底稿进入写作材料（8.11b1）：有效底稿与原图对应关系、restoration_requirements（全文已有字数存进写作状态）、提示词带底稿说明；失效的底稿不放入。原图（8.11b2）：复制为本任务的图片产物与工作区副本、登记保护，正文入库时换成复制的产物', async () => {
     const owner = await newOrg();
     const projectId = await fixture(owner);
-    const { imageUrl, markdown } = await withOriginalPlan(owner, projectId);
+    const { imageUrl, imageId, markdown } = await withOriginalPlan(owner, projectId);
+    const assetRef = originalImageAssetRef(imageUrl, 'image-0001.png');
     const signature = await contentGenerationInputSignature(appDb, owner.context, projectId);
     const sourceHash = originalPlanSourceHash(markdown);
     const base = `## 总体设计\n\n原方案的总体设计说明。\n\n![架构图](${imageUrl})`;
@@ -1007,9 +1104,20 @@ describe('任务', () => {
     ).toBe(true);
     const started = await call(owner, 'POST', planUrl(projectId, '/content-generation'));
     expect(started.statusCode, started.body).toBe(202);
-    const { status, error, record } = await execute(owner, projectId, started.json().job.id, planningOutput(LEAVES));
+    // 第 1 节保留底稿中的原图（按 restored_content.images 的 asset_ref），其余小节没有原图。
+    const originalFigure = `<!-- app:block -->\n<figure id="s_f001" data-app-generation="aiImage" data-app-size="wide" data-app-fit="contain"><template data-app-role="prompt">复用原方案图片，不重新生成</template><img alt="架构图" data-app-asset-ref="${assetRef}"><figcaption>图 1 架构图</figcaption></figure>\n`;
+    const jobId = started.json().job.id as string;
+    const { status, error, record } = await execute(owner, projectId, jobId, planningOutput(LEAVES), { sections: (n) => (n === 1 ? originalFigure : '') + sectionHtml(n) });
     expect(error).toBeNull();
     expect(status).toBe('succeeded');
+    // 原图：复制为本任务的图片产物（原格式与名称，不属于来源文件），写进工作区并登记为受保护文件；正文引用复制的产物，原方案的图片不变。
+    expect(record.groups.get('original-images')).toEqual([assetRef]);
+    expect(record.workspace.has(assetRef)).toBe(true);
+    const copies = await superuser.selectFrom('artifacts').select(['id', 'name', 'mime', 'sha256', 'source_file_id', 'superseded_at']).where('job_id', '=', jobId).execute();
+    expect(copies).toEqual([{ id: expect.any(String), name: 'image-0001.png', mime: 'image/png', sha256: createHash('sha256').update(ORIGINAL_PNG).digest(), source_file_id: null, superseded_at: null }]);
+    expect(await superuser.selectFrom('technical_plan_section_images').select(['node_id', 'artifact_id']).where('project_id', '=', projectId).execute()).toEqual([{ node_id: LEAVES[0]!, artifact_id: copies[0]!.id }]);
+    expect((await superuser.selectFrom('artifacts').select('superseded_at').where('id', '=', imageId).executeTakeFirstOrThrow()).superseded_at).toBeNull();
+    expect((await jobRow(jobId)).checkpoint.task.writing.images.assets).toEqual({ [assetRef]: copies[0]!.id });
     const file = `已还原内容/${encodeURIComponent(LEAVES[0]!)}.md`;
     expect(record.files.get(file)).toBe(base);
     expect(record.files.has(`已还原内容/${encodeURIComponent(LEAVES[1]!)}.md`)).toBe(false);
@@ -1034,6 +1142,9 @@ describe('任务', () => {
       prepareContentWritingMaterials({ context, projectId, state: current, leaves, targetIds: LEAVES, wordControl: WORD_CONTROL, existingTotalWords: stored });
     const resumed = await prepare(existing);
     expect(resumed.existingTotalWords).toBe(existing);
+    // 正文中期望的原图（8.11b2）：有效底稿的原图；没有有效底稿的目标小节不能出现原图（空列表，不是不核对）。要复制的原图按副本路径去重。
+    expect(resumed.expectedOriginalImages).toEqual(new Map([[LEAVES[0]!, [assetRef]], [LEAVES[1]!, []], [LEAVES[2]!, []]]));
+    expect(resumed.originalImageCopies).toEqual([{ assetRef, artifact: expect.objectContaining({ id: imageId, name: 'image-0001.png', mime: 'image/png' }) }]);
     expect(resumed.materials.decisions.restoration_requirements).toContain(`本次启动时全文已有正文共 ${existing} 字`);
     const recomputed = await prepare(undefined);
     const saved = current.contentGenerationRuntime!.section_words as Record<string, number>;

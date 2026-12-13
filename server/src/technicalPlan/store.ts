@@ -2807,23 +2807,34 @@ export async function readContentWritingSources(
   };
 }
 
+/** 原方案解析出的一张图片产物（8.11b）。 */
+export interface OriginalImageArtifact {
+  readonly id: string;
+  /** 产物名称（image-0001.png 等）：写作材料中原图的工作区副本名取它的扩展名（8.11b1）。 */
+  readonly name: string;
+  readonly mime: string;
+  readonly size: number;
+  /** 复制原图时读取对象（8.11b2）。 */
+  readonly storageKey: string;
+}
+
 /**
- * 底稿中原图对应的图片产物的名称（8.11b1，写作材料中原图的工作区副本名取它的扩展名）：只读本项目原方案（fileId）解析出、已完成、
- * 未被替换的图片产物；不是这样的原图不在结果中（由调用方报错）。产物 id 不是 uuid 的跳过。
+ * 底稿中原图对应的图片产物（8.11b1 取名称，8.11b2 复制原图）：只读本项目原方案（fileId）解析出、已完成、未被替换的图片产物；不是这样的
+ * 原图不在结果中（由调用方报错）。产物 id 不是 uuid 的跳过。
  */
-export async function readOriginalImageNames(
+export async function readOriginalImages(
   db: Kysely<Database>,
   context: TenantContext,
   projectId: string,
   fileId: string,
   artifactIds: readonly string[],
-): Promise<Map<string, string>> {
+): Promise<Map<string, OriginalImageArtifact>> {
   const ids = [...new Set(artifactIds.map((id) => id.toLowerCase()).filter((id) => UUID.test(id)))];
   if (!ids.length) return new Map();
   const rows = await withTenant(db, context, (trx) =>
     trx
       .selectFrom('artifacts')
-      .select(['id', 'name'])
+      .select(['id', 'name', 'mime', 'size_bytes', 'storage_key'])
       .where('id', 'in', ids)
       .where('project_id', '=', projectId)
       .where('source_file_id', '=', fileId)
@@ -2832,7 +2843,7 @@ export async function readOriginalImageNames(
       .where('superseded_at', 'is', null)
       .execute(),
   );
-  return new Map(rows.map((row) => [row.id, row.name]));
+  return new Map(rows.map((row) => [row.id, { id: row.id, name: row.name, mime: row.mime, size: Number(row.size_bytes ?? 0), storageKey: row.storage_key }]));
 }
 
 export interface GlobalFactsSources {

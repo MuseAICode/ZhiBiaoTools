@@ -31,8 +31,8 @@ export const CONTENT_IMAGE_NOT_GENERATED_MESSAGE = '正文引用的图片不是�
 
 const ATTRIBUTE = 'data-app-asset-ref';
 
-/** 正文中各 img（含 <template> 中的）的配图引用及其在原文中的位置。 */
-function imageReferences(html: string): { value: string | undefined; location: { startOffset: number; endOffset: number } | undefined }[] {
+/** 正文中各 img（含 <template> 中的）的配图引用及其在原文中的位置（按文档顺序；原图的核对也用它，originalImageCopies.ts）。 */
+export function imageReferences(html: string): { value: string | undefined; location: { startOffset: number; endOffset: number } | undefined }[] {
   const root = parseFragment(html, { sourceCodeLocationInfo: true, scriptingEnabled: true });
   return descendants(root)
     .filter((node) => node.tagName === 'img')

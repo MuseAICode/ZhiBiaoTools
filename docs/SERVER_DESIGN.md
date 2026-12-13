@@ -1328,6 +1328,16 @@ Agent 在写作阶段写完全部正文与配图后调用 `check-word-count` 统
 - **检查**：有原方案时读不到原方案 Markdown 以 `TECHNICAL_PLAN_ORIGINAL_PLAN_REQUIRED` 失败；底稿引用的原图不是本项目原方案解析出、已完成、未被替换的图片产物时以 `TECHNICAL_PLAN_ORIGINAL_IMAGE_MISSING` 失败。全文已有字数在首次进入写作阶段时算出并存进写作状态，续跑与之后各阶段重新生成材料时沿用。
 - 与桌面版的差异见模块文件头：原图副本名的哈希按服务端原图地址计算；底稿 HTML 表格中有原图时桌面版多计 2 个字；运行进度中的字数不是数字时重新统计。日志不写底稿内容。
 
+### 7.76 实现（路线图 8.11b2）：原方案图片的复制与核对
+
+模块 `server/src/technicalPlan/originalImageCopies.ts`，取代桌面版 `copyRestoredImages`、原图的受保护文件分组与 `validateSectionOriginalImages`。
+
+- **复制**（#168 决定 2 选 a）：首次进入写作阶段时，本轮目标的有效底稿用到的原图（按工作区副本路径去重）逐张读出原方案的图片产物（`readOriginalImages`：本项目原方案解析出、已完成、未被替换；大小与文件头再核对），复制为本项目的图片产物（原格式与名称、`job_id` 为本任务、计入组织存储配额），写进工作区 `原图/<sha256><扩展名>` 并登记为受保护文件（分组 `original-images`，整组替换）。对应关系（副本路径 → 复制的产物 id）记进写作状态的 `images`，入库时与配图一样换成产物 id；最终没有被正文引用的在入库时作废（7.57 节），清理任务的规则不变。续跑沿用工作区中的副本。写到一半失败时已复制的产物作废；超出配额时任务暂停为 `storage_quota`。
+- **限制**：agent 工作区只收 png / jpg / gif / webp，本轮用到 BMP 原图时失败（`TECHNICAL_PLAN_ORIGINAL_IMAGE_UNSUPPORTED`）；原图连同其他受保护文件超过 1,000 个或 64 MiB 时失败（`TECHNICAL_PLAN_ORIGINAL_IMAGES_TOO_LARGE`）；原图缺失、大小或文件头不符时失败（`TECHNICAL_PLAN_ORIGINAL_IMAGE_MISSING`）。
+- **核对**：项目有原方案时，各目标小节正文中的原图（`data-app-asset-ref` 为原图副本路径的 img，按文档顺序）必须与底稿中的原图逐一相同，没有有效底稿的小节不能出现原图。提交校验（`inspectWriting`，写作阶段与之后各阶段）不符时为阻塞问题 `image-ref`（交回主 Agent）；入库前（写作阶段与 `resaveContentWriting`）再核对一次。
+- **配图工具**：原图副本路径经 `restoredImageRefs` 交给配图工具，按原图复用、不重新生成（7.53 节）。
+- 原图来自用户上传的原方案，解析时已按不可信输入校验；正文中的原图引用是 Agent 写出的不可信内容，只按固定规则解析。日志不写图片内容与地址。
+
 ## 8. 部署架构
 
 ### 8.0 部署位置（已决定，第 9 节第 13、14 项）

@@ -75,6 +75,7 @@ import {
 } from './contentSectionImages.ts';
 import { readContentSectionFiles } from './contentWordCount.ts';
 import { taskFilePath } from './contentWriting.ts';
+import { isOriginalImageAssetPath } from './originalMaterial.ts';
 
 export { RENDER_HTML_IMAGE_TOOL, RENDER_MERMAID_IMAGE_TOOL };
 
@@ -106,6 +107,11 @@ export function isContentImageAssetPath(path: string): boolean {
   return ASSET_PATH.test(path);
 }
 
+/** 能记入对应关系的路径：程序写入的配图（`图片/<UUID>.png`）与复制进工作区的原图（`原图/<sha256><扩展名>`，8.11b2）。 */
+function recordablePath(path: string): boolean {
+  return ASSET_PATH.test(path) || isOriginalImageAssetPath(path);
+}
+
 /** 随 checkpoint 保存的对应关系（工作区路径 → 图片产物 id）。 */
 export interface ContentImageAssetsState {
   readonly assets: Readonly<Record<string, string>>;
@@ -127,7 +133,7 @@ export function parseContentImageAssetsState(raw: unknown): ContentImageAssetsSt
   const assets = (raw as Record<string, unknown>).assets;
   if (typeof assets !== 'object' || assets === null || Array.isArray(assets)) throw new TypeError('配图产物的对应关系不合法');
   const entries = Object.entries(assets as Record<string, unknown>);
-  if (entries.length > CONTENT_IMAGE_ASSETS_MAX || !entries.every(([path, id]) => ASSET_PATH.test(path) && typeof id === 'string' && UUID.test(id))) {
+  if (entries.length > CONTENT_IMAGE_ASSETS_MAX || !entries.every(([path, id]) => recordablePath(path) && typeof id === 'string' && UUID.test(id))) {
     throw new TypeError('配图产物的对应关系不合法');
   }
   return { assets: Object.fromEntries(entries) as Record<string, string> };
@@ -139,7 +145,7 @@ export function createContentImageAssets(state?: ContentImageAssetsState): Conte
     artifactId: (path) => assets.get(path),
     remaining: () => CONTENT_IMAGE_ASSETS_MAX - assets.size,
     record(path, artifactId) {
-      if (!ASSET_PATH.test(path) || !UUID.test(artifactId) || assets.has(path)) throw new TypeError('配图产物的对应关系不合法');
+      if (!recordablePath(path) || !UUID.test(artifactId) || assets.has(path)) throw new TypeError('配图产物的对应关系不合法');
       if (assets.size >= CONTENT_IMAGE_ASSETS_MAX) throw new TypeError('配图产物的对应关系过多');
       assets.set(path, artifactId);
     },

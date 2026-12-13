@@ -33,6 +33,9 @@
 // - 原方案底稿（8.11b1，originalMaterial.ts）：项目有原方案时读出原方案算来源哈希，本轮目标中有效底稿（目录节点的 content）与原图的
 //   对应关系放进写作材料，提示词与写作要求带上 hasOriginalPlan；全文已有字数在首次进入写作阶段时算出、存进写作状态，续跑与之后各阶段
 //   重新生成材料时沿用（材料与工作区中的副本相同）。原方案读不到时任务失败（与桌面版开始时的检查相同）。
+// - 原图（8.11b2，originalImageCopies.ts）：首次进入写作阶段时把本轮有效底稿用到的原图复制为本任务的图片产物、写进工作区 原图/ 并登记
+//   为受保护文件（续跑沿用副本），对应关系记进写作状态的 images；原图副本路径经 restoredImageRefs 交给配图工具；提交校验与入库前（含之后
+//   各阶段的重新入库）核对各目标小节正文中的原图与底稿逐一相同。
 // 日志只写阶段、节数与字数，不写正文、任务文件与模型输出。
 import type { AgentPromptTool } from '../agent/entry.ts';
 import type { AgentRun } from '../agent/execution.ts';
@@ -102,15 +105,24 @@ import {
   type ContentWritingFile,
 } from './contentWriting.ts';
 import { SectionBodyRejectedError } from './sectionBodies.ts';
-import { existingContentWords, originalMaterialState, originalPlanSourceHash, restoredImageRefs, type RestoredSectionContent } from './originalMaterial.ts';
+import { assertOriginalImages, copyOriginalImages, originalImageIssues, type OriginalImageCopy } from './originalImageCopies.ts';
+import {
+  existingContentWords,
+  expectedOriginalImageAssetRefs,
+  originalMaterialState,
+  originalPlanSourceHash,
+  restoredImageRefs,
+  type RestoredSectionContent,
+} from './originalMaterial.ts';
 import { originalImageReferences } from './originalPlanRestoration.ts';
 import {
   listSavedSectionImages,
   readContentWritingSources,
   readGlobalFactsSources,
-  readOriginalImageNames,
+  readOriginalImages,
   saveContentGenerationRuntime,
   saveContentWritingResult,
+  type OriginalImageArtifact,
   type TechnicalPlanState,
 } from './store.ts';
 
@@ -289,6 +301,10 @@ export async function prepareContentWritingMaterials(input: {
   readonly submissionTargets: readonly ContentSubmissionTarget[];
   /** 项目有原方案时材料中的全文已有字数（存进写作状态），没有原方案时为 undefined。 */
   readonly existingTotalWords: number | undefined;
+  /** 各目标小节正文中期望的原图（工作区副本路径，8.11b2）：项目没有原方案时为空（不核对）。 */
+  readonly expectedOriginalImages: ReadonlyMap<string, readonly string[]>;
+  /** 本轮目标的有效底稿用到的原图（按工作区副本路径去重），首次进入写作阶段时复制（8.11b2）。 */
+  readonly originalImageCopies: readonly OriginalImageCopy[];
 }> {
   const { context, projectId, state, leaves } = input;
   const leafById = new Map(leaves.map((leaf) => [leaf.item.id, leaf]));
@@ -311,13 +327,21 @@ export async function prepareContentWritingMaterials(input: {
     wordControl: input.wordControl,
     generationOptions: state.contentGenerationOptions,
     requirement: '',
-    original,
+    original: original && { restoredContents: original.restoredContents, existingTotalWords: original.existingTotalWords },
     template: sources.template,
     documentIds: state.referenceKnowledgeDocumentIds,
     knowledgeDocuments: sources.knowledgeDocuments,
   });
   const materials = contentSectionWritingMaterials(files);
-  return { targets, files, materials, submissionTargets: materials.decisions.targets, existingTotalWords: original?.existingTotalWords };
+  return {
+    targets,
+    files,
+    materials,
+    submissionTargets: materials.decisions.targets,
+    existingTotalWords: original?.existingTotalWords,
+    expectedOriginalImages: original?.expectedImages ?? new Map(),
+    originalImageCopies: original?.copies ?? [],
+  };
 }
 
 /**
@@ -332,7 +356,12 @@ async function prepareOriginalMaterials(input: {
   readonly leaves: readonly LeafContext[];
   readonly targets: readonly LeafContext[];
   readonly existingTotalWords: number | undefined;
-}): Promise<{ restoredContents: Record<string, RestoredSectionContent>; existingTotalWords: number } | null> {
+}): Promise<{
+  restoredContents: Record<string, RestoredSectionContent>;
+  existingTotalWords: number;
+  expectedImages: Map<string, string[]>;
+  copies: OriginalImageCopy[];
+} | null> {
   const { context, projectId, state } = input;
   const originalPlan = state.originalPlanFile;
   if (!originalPlan) return null;
@@ -348,17 +377,27 @@ async function prepareOriginalMaterials(input: {
   });
   const references = [...new Set(restored.flatMap(([, content]) => originalImageReferences(content)))];
   const artifactIdOf = (reference: string): string => reference.split('/')[3]!.toLowerCase();
-  const names = references.length
-    ? await readForJob(() => readOriginalImageNames(context.db, context.tenant, projectId, originalPlan.id, references.map(artifactIdOf)))
-    : new Map<string, string>();
-  const fileNameOf = (reference: string): string => {
-    const name = names.get(artifactIdOf(reference));
-    if (name === undefined) throw new JobError('TECHNICAL_PLAN_ORIGINAL_IMAGE_MISSING', `原方案图片资源缺失，请重新导入原 Word：${reference}`);
-    return name;
+  const images = references.length
+    ? await readForJob(() => readOriginalImages(context.db, context.tenant, projectId, originalPlan.id, references.map(artifactIdOf)))
+    : new Map<string, OriginalImageArtifact>();
+  const artifactOf = (reference: string): OriginalImageArtifact => {
+    const image = images.get(artifactIdOf(reference));
+    if (image === undefined) throw new JobError('TECHNICAL_PLAN_ORIGINAL_IMAGE_MISSING', `原方案图片资源缺失，请重新导入原 Word：${reference}`);
+    return image;
   };
+  const fileNameOf = (reference: string): string => artifactOf(reference).name;
+  const restoredContents = Object.fromEntries(restored.map(([id, content]) => [id, { content, images: restoredImageRefs(content, fileNameOf) }]));
+  // 正文中期望的原图：有效底稿的原图（保留次数）；没有有效底稿的目标小节不能出现原图（8.11b2，originalImageCopies.ts）。
+  const expectedImages = new Map(input.targets.map(({ item }) => [item.id, restoredContents[item.id] ? expectedOriginalImageAssetRefs(restoredContents[item.id]!.content, fileNameOf) : []]));
+  const copies = new Map<string, OriginalImageCopy>();
+  for (const { images: refs } of Object.values(restoredContents)) {
+    for (const ref of refs) if (!copies.has(ref.asset_ref)) copies.set(ref.asset_ref, { assetRef: ref.asset_ref, artifact: artifactOf(ref.source_ref) });
+  }
   const sectionWords = state.contentGenerationRuntime?.section_words;
   return {
-    restoredContents: Object.fromEntries(restored.map(([id, content]) => [id, { content, images: restoredImageRefs(content, fileNameOf) }])),
+    restoredContents,
+    expectedImages,
+    copies: [...copies.values()],
     existingTotalWords:
       input.existingTotalWords ??
       existingContentWords(input.leaves, typeof sectionWords === 'object' && sectionWords !== null && !Array.isArray(sectionWords) ? (sectionWords as Record<string, unknown>) : {}, contentOf),
@@ -380,7 +419,7 @@ export async function runContentWritingStage(input: ContentWritingStageInput): P
   const { context, run, projectId, signature, state, leaves } = input;
   const { db, tenant } = context;
   const targetIds = input.writing?.targetIds ?? input.targetIds;
-  const { targets, files, materials, submissionTargets, existingTotalWords } = await prepareContentWritingMaterials({
+  const { targets, files, materials, submissionTargets, existingTotalWords, expectedOriginalImages, originalImageCopies } = await prepareContentWritingMaterials({
     context,
     projectId,
     state,
@@ -406,6 +445,8 @@ export async function runContentWritingStage(input: ContentWritingStageInput): P
     const saved = await readForJob(() => listSavedSectionImages(db, tenant, projectId));
     const restored = await restoreContentImageAssets(run, leaves.map(({ item }) => ({ file: contentSectionFile(item.id) })), saved, restoredAssets);
     if (restored > 0) await context.log(`已从保存的正文中恢复 ${restored} 张配图，未改动的配图直接复用，不再重新生成。`);
+    // 复制原图（8.11b2，与桌面版相同只在首次进入时；续跑沿用工作区中的副本）。
+    if (state.originalPlanFile !== null) await copyOriginalImages(context, run, projectId, originalImageCopies, restoredAssets);
     await saveContentGenerationRuntime(db, tenant, projectId, contentRuntimeForWriting(state.contentGenerationRuntime, new Date()));
     writing = {
       targetIds: [...targetIds],
@@ -441,7 +482,10 @@ export async function runContentWritingStage(input: ContentWritingStageInput): P
   });
   const imageModel = await resolveDefaultImageModel(db, tenant);
   const assets = createContentImageAssets(writing.images);
-  const imageTargets = submissionTargets.map((target) => ({ id: target.id, file: target.file }));
+  // 原图交给配图工具（8.10d1 登记的 restoredImageRefs，与桌面版 restored_content.images 的 asset_ref 相同）。
+  const restoredTargets = materials.decisions.targets as readonly { readonly id: string; readonly restored_content?: { readonly images: readonly { readonly asset_ref: string }[] } }[];
+  const restoredRefs = new Map(restoredTargets.map((target) => [target.id, (target.restored_content?.images ?? []).map((image) => image.asset_ref)]));
+  const imageTargets = submissionTargets.map((target) => ({ id: target.id, file: target.file, restoredImageRefs: restoredRefs.get(target.id) ?? [] }));
   const imageServices = input.imageServices ?? createContentImageServices({ ...context, projectId }, { htmlImageOptimization: options.htmlImageOptimization });
   const imageBatch = { run, targets: imageTargets, protection, assets, services: imageServices };
   const imageGenerator = createGenerateSectionImagesExecutor({
@@ -510,7 +554,7 @@ export async function runContentWritingStage(input: ContentWritingStageInput): P
     },
     checkpointAfterPrompt: () => ({ ...input.taskState, writing: current() }),
     validate: async () => {
-      const inspected = await inspectWriting(run, submissionTargets, protection, assets);
+      const inspected = await inspectWriting(run, submissionTargets, protection, assets, expectedOriginalImages);
       checked.last = inspected;
       return contentSubmissionReport({ sections: inspected.sections, issues: inspected.issues });
     },
@@ -525,10 +569,9 @@ export async function runContentWritingStage(input: ContentWritingStageInput): P
   if (context.signal.aborted) throw new JobInterruptedError();
 
   // 入库：提交校验读到的同一份内容（不再读回沙箱中的副本），配图引用换成图片产物 id；没有被引用的配图在同一事务中作废（见文件头）。
-  const bodies = submissionTargets.map((target) => ({
-    nodeId: target.id,
-    html: bindContentImageArtifacts(accepted.files.get(target.file)!.data!.toString('utf8'), (path) => assets.artifactId(path)),
-  }));
+  const acceptedBodies = submissionTargets.map((target) => ({ nodeId: target.id, html: accepted.files.get(target.file)!.data!.toString('utf8') }));
+  assertOriginalImages(acceptedBodies, expectedOriginalImages);
+  const bodies = acceptedBodies.map((body) => ({ nodeId: body.nodeId, html: bindContentImageArtifacts(body.html, (path) => assets.artifactId(path)) }));
   const finished = current();
   let written: Awaited<ReturnType<typeof saveContentWritingResult>>;
   try {
@@ -560,12 +603,16 @@ export async function runContentWritingStage(input: ContentWritingStageInput): P
   return result;
 }
 
-/** 读取结果清单与各目标小节并检查（提交校验；保护开始后比对图片块；引用的图片须有对应的产物）。 */
+/**
+ * 读取结果清单与各目标小节并检查（提交校验；保护开始后比对图片块；引用的图片须有对应的产物；原图与底稿相同，8.11b2）。
+ * expectedOriginalImages 为 prepareContentWritingMaterials 给出的各小节期望的原图。
+ */
 export async function inspectWriting(
   run: Pick<AgentRun, 'readFiles'>,
   targets: readonly ContentSubmissionTarget[],
   protection: Pick<ContentImageProtection, 'recorded'>,
   assets: Pick<ContentImageAssets, 'artifactId'>,
+  expectedOriginalImages: ReadonlyMap<string, readonly string[]>,
 ): Promise<{ sections: readonly ContentSectionSummary[]; issues: readonly ContentSubmissionIssue[]; files: ReadonlyMap<string, ContentSubmissionFile> }> {
   const manifest = (await run.readFiles([CONTENT_RESULT_FILE], { maxFileBytes: CONTENT_RESULT_READ_MAX_BYTES, maxTotalBytes: CONTENT_RESULT_READ_MAX_BYTES })).get(CONTENT_RESULT_FILE);
   const { files, existingImages } = await readContentSectionFiles(run, targets);
@@ -577,6 +624,7 @@ export async function inspectWriting(
     issues: [
       ...inspection.issues,
       ...contentImageArtifactIssues(targets, all, existingImages, (path) => assets.artifactId(path)),
+      ...originalImageIssues(targets, all, expectedOriginalImages),
     ],
     files: all,
   };

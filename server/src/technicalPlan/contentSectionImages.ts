@@ -48,7 +48,7 @@ export class ContentImageError extends Error {
   }
 }
 
-/** 本轮目标小节（file 为工作区中的正文路径）；restoredImageRefs 为原方案还原给出的原图引用（8.11 接入，之前为空）。 */
+/** 本轮目标小节（file 为工作区中的正文路径）；restoredImageRefs 为本节底稿中原图的工作区副本路径（8.11b2 接入，与桌面版 restored_content.images 的 asset_ref 相同）。 */
 export interface ContentImageSection {
   readonly id: string;
   readonly file: string;
