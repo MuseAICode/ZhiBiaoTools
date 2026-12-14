@@ -20,11 +20,20 @@
 //   已发出的阶段与待补压缩清空（新任务的要求照常发出）。之后的检查点与续跑与普通任务相同。失败后重试（8.10b2，retainStages）接着的是
 //   同一件事的失败任务，阶段、已发出的阶段与待补压缩保留（任务只发“继续之前的任务”）。
 //
+// - 第二个持久会话（8.11c0，#168 决定 1 选 A）：提示词、阶段与压缩可以指定命名会话（session，任务代码中的常量；每次执行至多
+//   AGENT_MAX_NAMED_SESSIONS 个），与主会话在同一沙箱、同一任务令牌中运行：会话文件、阶段、已发出的阶段与待补压缩各自独立，随同一个
+//   检查点保存（工作区快照同时包含各会话文件），续跑时各自恢复；轮数、费用与计费都计入同一任务（同一令牌经 agent-gw 计入）。
+//   主会话与命名会话的提示词与压缩逐条进行（同一时刻至多一条，后来的排队等待，不失败）：业务工具的范围（8.6c1，按本次执行写下）
+//   因此始终是正在执行的那一条的阶段工具，命名会话的提示词调用不了主会话阶段的业务工具，反之亦然；同时在途的模型请求至多为这一条加
+//   AGENT_CHILD_SESSION_CONCURRENCY 个子会话，不超过 agent-gw 每令牌的限额。受保护文件、令牌、网络与“写入失败即作废”对两个会话
+//   相同（同一个登记与同一个沙箱）。与子会话（8.10c3b2）不同：子会话只在长时工具执行期间运行、不登记业务工具、不跨执行续用。
+//   跨任务续用（continueFrom）时命名会话与主会话同样续接会话文件、清空阶段（retainStages 时保留）。
 // 入口的结果与失败代码都是沙箱的说法，不被采信：失败后按数据库中的事实判断原因（#92 登记）——本次执行的失败报告（8.4b）、任务的
 // 费用与轮数上限（8.3a）、任务是否仍在本次执行中、令牌是否已到期，入口报告模型调用失败时再看模型调用路由在本条提示词（或压缩）
 // 中记下的拒绝原因（8.6d3，src/agent/modelRejections.ts：余额不足暂停、模型不可用失败）；只有这些都不能说明时，才按入口的代码决定
 // 是否重试（模型调用失败、连不上平台入口）或失败。给用户看的说明都是固定的文字，不含入口的输出、Agent 写出的内容与文件名。
 // 本次执行的墙钟（令牌有效期）在 worker 一侧累计执行：每次执行入口时只给剩余的时间，到期即以 AGENT_TIME_LIMIT 失败。
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Kysely } from 'kysely';
 import type { Database } from '../db/schema.ts';
 import { withOrgContext, type TenantContext } from '../db/tenant.ts';
@@ -111,6 +120,8 @@ const CHECKPOINT_VERSION = 1;
 const STAGE_PATTERN = /^[a-z][a-z0-9-]{0,63}$/;
 const MAX_STAGE_INDEX = 10_000;
 const SNAPSHOT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** 每次执行至多的命名会话（8.11c0：正文生成的原方案还原会话）。 */
+export const AGENT_MAX_NAMED_SESSIONS = 1;
 const AGENT_SESSION_FILE = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl$/;
 
 /** readFiles 的默认上限。 */
@@ -154,6 +165,15 @@ export interface AgentCompactionPending {
   readonly optional: boolean;
 }
 
+/** 一个会话的现场（主会话的各项直接写在 AgentRunState 中，命名会话的在 sessions 中，8.11c0）。 */
+export interface AgentSessionState {
+  readonly session: string | null;
+  readonly stage: string | null;
+  readonly stageIndex: number;
+  readonly promptedStage: string | null;
+  readonly compactionPending: AgentCompactionPending | null;
+}
+
 /** 写进 jobs.checkpoint 的执行者现场（不含任何令牌与文件内容）。 */
 export interface AgentRunState {
   readonly version: 1;
@@ -173,6 +193,10 @@ export interface AgentRunState {
    * 8.7b 之前写下的现场没有这一项，按 null 读出（续跑时不核对）。
    */
   readonly snapshot: string | null;
+  /**
+   * 命名会话的现场（8.11c0，会话名 → 现场）：没有命名会话时不写这一项，8.11c0 之前写下的现场没有，按空读出。各会话的会话文件互不相同。
+   */
+  readonly sessions?: Readonly<Record<string, AgentSessionState>>;
 }
 
 export interface AgentRunCheckpoint {
@@ -196,6 +220,42 @@ function parseCompactionPending(value: unknown): AgentCompactionPending | null {
   return { stage: value.stage, instructions: value.instructions, optional: value.optional };
 }
 
+const isSessionFile = (value: unknown): value is string => typeof value === 'string' && AGENT_SESSION_FILE.test(value);
+
+/** 一个命名会话的现场（逐项检查，形状不对时抛 TypeError）。 */
+function parseSessionState(value: unknown): AgentSessionState {
+  if (!isPlainObject(value) || Object.keys(value).length !== 5) throw new TypeError('Agent 的 checkpoint 不合法');
+  const { session, stage, stageIndex, promptedStage } = value;
+  if (
+    (session !== null && !isSessionFile(session)) ||
+    (stage !== null && !isStage(stage)) ||
+    !Number.isSafeInteger(stageIndex) || (stageIndex as number) < 0 || (stageIndex as number) > MAX_STAGE_INDEX ||
+    (promptedStage !== null && !isStage(promptedStage))
+  ) {
+    throw new TypeError('Agent 的 checkpoint 不合法');
+  }
+  return { session, stage, stageIndex: stageIndex as number, promptedStage, compactionPending: parseCompactionPending(value.compactionPending) };
+}
+
+/** 命名会话（8.11c0）：名称合法、至多 AGENT_MAX_NAMED_SESSIONS 个，会话文件与主会话及彼此都不相同。 */
+function parseNamedSessions(value: unknown, main: string | null): Record<string, AgentSessionState> {
+  if (!isPlainObject(value)) throw new TypeError('Agent 的 checkpoint 不合法');
+  const entries = Object.entries(value);
+  if (entries.length > AGENT_MAX_NAMED_SESSIONS) throw new TypeError('Agent 的 checkpoint 不合法');
+  const files = new Set(main === null ? [] : [main]);
+  const result: Record<string, AgentSessionState> = {};
+  for (const [name, raw] of entries) {
+    if (!isStage(name)) throw new TypeError('Agent 的 checkpoint 不合法');
+    const state = parseSessionState(raw);
+    if (state.session !== null) {
+      if (files.has(state.session)) throw new TypeError('Agent 的 checkpoint 不合法');
+      files.add(state.session);
+    }
+    result[name] = state;
+  }
+  return result;
+}
+
 /**
  * 从 jobs.checkpoint 读出执行者的现场：checkpoint 为 null 或没有 agent 键时返回 null（首次执行，或任务自己保存的 checkpoint）；
  * 形状不对时抛 TypeError（checkpoint 由 worker 写入，仍逐项检查）。受保护文件的登记由 createAgentWorkspaceBaseline 再检查。
@@ -209,7 +269,7 @@ export function parseAgentRunCheckpoint(checkpoint: Record<string, unknown> | nu
   const snapshot = Object.hasOwn(agent, 'snapshot') ? agent.snapshot : null;
   if (
     version !== CHECKPOINT_VERSION ||
-    (session !== null && (typeof session !== 'string' || !AGENT_SESSION_FILE.test(session))) ||
+    (session !== null && !isSessionFile(session)) ||
     (stage !== null && !isStage(stage)) ||
     !Number.isSafeInteger(stageIndex) || (stageIndex as number) < 0 || (stageIndex as number) > MAX_STAGE_INDEX ||
     (promptedStage !== null && !isStage(promptedStage)) ||
@@ -218,6 +278,7 @@ export function parseAgentRunCheckpoint(checkpoint: Record<string, unknown> | nu
   ) {
     throw new TypeError('Agent 的 checkpoint 不合法');
   }
+  const sessions = Object.hasOwn(agent, 'sessions') ? parseNamedSessions(agent.sessions, session as string | null) : {};
   return {
     agent: {
       version: CHECKPOINT_VERSION,
@@ -228,6 +289,7 @@ export function parseAgentRunCheckpoint(checkpoint: Record<string, unknown> | nu
       compactionPending: parseCompactionPending(Object.hasOwn(agent, 'compactionPending') ? agent.compactionPending : null),
       baseline: baseline as unknown as AgentWorkspaceBaselineState,
       snapshot: snapshot as string | null,
+      ...(Object.keys(sessions).length > 0 ? { sessions } : {}),
     },
     task: task as Record<string, unknown> | null,
   };
@@ -235,6 +297,11 @@ export function parseAgentRunCheckpoint(checkpoint: Record<string, unknown> | nu
 
 /** 一条提示词。会话由执行者管理（续接上一条的会话文件），不由任务指定。 */
 export interface AgentPromptInput {
+  /**
+   * 命名会话（8.11c0，任务代码中的常量，与阶段名同一规则）：省略时为主会话。命名会话有自己的会话文件、阶段与已发出的阶段，
+   * 与主会话的提示词逐条进行（见文件头）。
+   */
+  readonly session?: string;
   /** 本条提示词所属的阶段（任务代码中的常量）。 */
   readonly stage: string;
   /** 阶段序号；省略时沿用当前的。 */
@@ -310,6 +377,8 @@ export interface AgentChildPromptOutcome {
 
 /** 阶段交接的上下文压缩（8.6d2，桌面版 compact_before_prompt）。 */
 export interface AgentCompactionInput {
+  /** 压缩的会话（8.11c0）：省略时为主会话。 */
+  readonly session?: string;
   /** 压缩之后要进入的阶段（任务代码中的常量）。 */
   readonly stage: string;
   /** 压缩指令（总结时保留什么、不摘录什么）。 */
@@ -371,8 +440,10 @@ export interface AgentRun {
   readonly session: string | null;
   readonly stage: string | null;
   readonly stageIndex: number;
-  /** 该阶段的要求是否已在会话中发出（续跑时任务据此只发“继续之前的任务”）。 */
-  wasPrompted(stage: string): boolean;
+  /** 该阶段的要求是否已在会话中发出（续跑时任务据此只发“继续之前的任务”）；session 为命名会话（8.11c0），省略时为主会话。 */
+  wasPrompted(stage: string, session?: string): boolean;
+  /** 命名会话的现场（8.11c0，副本）：还没有用过的会话为空的现场。上面的 session / stage / stageIndex / compactionPending 是主会话的。 */
+  sessionState(session: string): AgentSessionState;
   /** 待补的阶段交接压缩（8.6d2）。 */
   readonly compactionPending: AgentCompactionPending | null;
   /**
@@ -384,7 +455,7 @@ export interface AgentRun {
    * 从工作区的会话文件取回 Agent 最后一条回复的全文（8.6d2；桌面版 assistant_text）。还没有会话、会话文件不存在或过大、
    * 内容不合法、没有回复时返回 null。内容来自沙箱，按不可信的 AI 内容处理。
    */
-  assistantText(options?: { maxChars?: number }): Promise<AgentAssistantText | null>;
+  assistantText(options?: { maxChars?: number; session?: string }): Promise<AgentAssistantText | null>;
   /** 读出工作区中的文件（不存在的不在结果中）。路径按 agent 工作区的规则校验，不合法时抛 TypeError。 */
   readFiles(paths: readonly string[], options?: { maxFileBytes?: number; maxTotalBytes?: number }): Promise<ReadonlyMap<string, AgentWorkspaceFile>>;
   /**
@@ -565,7 +636,10 @@ function continuationCheckpoint(source: AgentRunState, own: AgentRunCheckpoint |
   const parsed = parseAgentRunCheckpoint({ agent: source as unknown as Record<string, unknown> });
   if (!parsed || parsed.agent.session === null || parsed.agent.snapshot === null) throw new TypeError('接着的会话必须有会话文件与快照');
   if (retainStages) return { agent: parsed.agent, task: null };
-  return { agent: { ...parsed.agent, stage: null, stageIndex: 0, promptedStage: null, compactionPending: null }, task: null };
+  // 命名会话（8.11c0）与主会话相同：续接会话文件，阶段、已发出的阶段与待补压缩清空。
+  const cleared = { stage: null, stageIndex: 0, promptedStage: null, compactionPending: null };
+  const sessions = parsed.agent.sessions === undefined ? undefined : Object.fromEntries(Object.entries(parsed.agent.sessions).map(([name, state]) => [name, { ...state, ...cleared }]));
+  return { agent: { ...parsed.agent, ...cleared, ...(sessions !== undefined ? { sessions } : {}) }, task: null };
 }
 
 async function openAgentRun(
@@ -643,20 +717,54 @@ async function openAgentRun(
   function createRun(unavailable: readonly string[]): AgentRun {
     const current = sandbox!;
     const issued = token!;
-    const state = {
+    type MutableSession = { -readonly [K in keyof AgentSessionState]: AgentSessionState[K] };
+    // 主会话的现场（state）与命名会话的现场（named，8.11c0）。
+    const state: MutableSession = {
       session: parsed?.agent.session ?? null,
       stage: parsed?.agent.stage ?? null,
       stageIndex: parsed?.agent.stageIndex ?? 0,
       promptedStage: parsed?.agent.promptedStage ?? null,
       compactionPending: parsed?.agent.compactionPending ?? null,
-      snapshot: parsed?.agent.snapshot ?? null,
     };
+    const named = new Map<string, MutableSession>(Object.entries(parsed?.agent.sessions ?? {}).map(([name, value]) => [name, { ...value }]));
+    /** 提示词、压缩所属的会话：省略为主会话；命名会话首次使用时建立（至多 AGENT_MAX_NAMED_SESSIONS 个）。 */
+    function sessionOf(name: string | undefined, create: boolean): MutableSession | null {
+      if (name === undefined) return state;
+      if (!isStage(name)) throw new TypeError('会话名不合法');
+      const existing = named.get(name);
+      if (existing || !create) return existing ?? null;
+      if (named.size >= AGENT_MAX_NAMED_SESSIONS) throw new TypeError(`每次执行至多 ${AGENT_MAX_NAMED_SESSIONS} 个命名会话`);
+      const created: MutableSession = { session: null, stage: null, stageIndex: 0, promptedStage: null, compactionPending: null };
+      named.set(name, created);
+      return created;
+    }
+    /** 其他会话正在用的会话文件（入口给出的会话文件与它们相同时不采信：会话不能混用）。 */
+    function otherSessionFiles(own: MutableSession): Set<string> {
+      return new Set([state, ...named.values()].filter((item) => item !== own && item.session !== null).map((item) => item.session!));
+    }
     // 正在执行的提示词数（子会话只能在此期间运行）与子会话的排队（8.10c3b2）。
     let activePrompts = 0;
     let runningChildren = 0;
     const childWaiters: Array<() => void> = [];
-    // 续跑后的第一条提示词之前检查一次 checkpoint 中的待补压缩（桌面版 resumePendingCompaction）。
-    let resumeCompactionChecked = parsed === null;
+    // 主会话与命名会话的提示词、压缩逐条进行（8.11c0，见文件头）：后来的排队；提示词执行期间（长时工具中）不能再发出。
+    const exclusiveScope = new AsyncLocalStorage<true>();
+    let exclusiveTail: Promise<void> = Promise.resolve();
+    async function exclusive<T>(fn: () => Promise<T>): Promise<T> {
+      if (exclusiveScope.getStore()) throw new TypeError('提示词或压缩执行期间不能再发出提示词或压缩（子会话用 childPrompt）');
+      const previous = exclusiveTail;
+      let release!: () => void;
+      exclusiveTail = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      try {
+        await previous;
+        return await exclusiveScope.run(true, fn);
+      } finally {
+        release();
+      }
+    }
+    // 续跑后各会话的第一条提示词之前检查一次 checkpoint 中该会话的待补压缩（桌面版 resumePendingCompaction）。
+    const resumeCompactionChecked = new Set<MutableSession>(parsed === null ? [state] : []);
     const allowedTools = options.allowedTools;
     const model = options.model;
 
@@ -723,30 +831,37 @@ async function openAgentRun(
     }
 
     async function prompt(input: AgentPromptInput): Promise<AgentPromptOutcome> {
-      assertUsable();
+      // 先检查请求（不合法时不排队）。
+      if (input.session !== undefined) sessionOf(input.session, false);
       if (!isStage(input.stage)) throw new TypeError('阶段名不合法');
+      return exclusive(() => promptExclusive(input));
+    }
+
+    async function promptExclusive(input: AgentPromptInput): Promise<AgentPromptOutcome> {
+      assertUsable();
+      const own = sessionOf(input.session, true)!;
       if (input.stageIndex !== undefined && !(Number.isSafeInteger(input.stageIndex) && input.stageIndex >= 0 && input.stageIndex <= MAX_STAGE_INDEX)) {
         throw new TypeError('阶段序号不合法');
       }
       const maxTurns = input.maxTurns ?? AGENT_MAX_TURNS_PER_PROMPT;
       const longTools = parseLongTools(input.longTools, options.allowedTools);
-      if (!resumeCompactionChecked) {
-        resumeCompactionChecked = true;
+      if (!resumeCompactionChecked.has(own)) {
+        resumeCompactionChecked.add(own);
         // 续跑时该阶段的要求尚未发出而交接压缩未完成（失败或被暂停）：先补做压缩，再发出阶段要求。
-        const pending = state.compactionPending;
-        if (pending && pending.stage === input.stage && state.promptedStage !== input.stage) await runCompaction(pending);
+        const pending = own.compactionPending;
+        if (pending && pending.stage === input.stage && own.promptedStage !== input.stage) await runCompaction(own, pending);
       }
       const remaining = issued.expiresAt.getTime() - Date.now();
       if (remaining <= 0) throw timeLimitError(template);
       // 每条提示词之前还原被改动的受保护文件（8.6c2b）。
       const restored = await restoreProtected();
       await logRestored(restored);
-      state.stage = input.stage;
-      if (input.stageIndex !== undefined) state.stageIndex = input.stageIndex;
+      own.stage = input.stage;
+      if (input.stageIndex !== undefined) own.stageIndex = input.stageIndex;
       // 续接的会话中，提示词一旦发出就已写进会话文件（即使本条失败）；新建会话失败时会话文件名未知，下一条重新新建。
-      if (state.session !== null) state.promptedStage = input.stage;
+      if (own.session !== null) own.promptedStage = input.stage;
       // 阶段要求发出后不再补做该阶段的交接压缩（与桌面版相同）。
-      if (state.compactionPending?.stage === input.stage) state.compactionPending = null;
+      if (own.compactionPending?.stage === input.stage) own.compactionPending = null;
       // 执行入口之前的拒绝次数：失败后只采信本条提示词中记下的拒绝（8.6d3）。
       const rejectionMark = await agentModelRejectionMark(db, run);
       const deadline = AbortSignal.timeout(Math.max(1, issued.expiresAt.getTime() - Date.now()));
@@ -793,7 +908,7 @@ async function openAgentRun(
             action: 'prompt',
             token: issued.token,
             prompt: input.prompt,
-            session: state.session,
+            session: own.session,
             tools: input.tools,
             maxTurns,
             model,
@@ -824,18 +939,24 @@ async function openAgentRun(
         throw explained;
       }
       if (result.action !== 'prompt') throw new JobError(AGENT_ENTRY_FAILED_CODE, 'Agent 入口执行失败');
-      state.session = result.session;
-      state.promptedStage = input.stage;
+      // 入口给出的会话文件是其他会话的：不采信（会话不能混用），之后不再使用这个沙箱。
+      if (otherSessionFiles(own).has(result.session)) {
+        const mixed = new JobError(AGENT_ENTRY_FAILED_CODE, 'Agent 入口执行失败');
+        broken ??= mixed;
+        throw mixed;
+      }
+      own.session = result.session;
+      own.promptedStage = input.stage;
       return { turns: result.turns, stopReason: result.stopReason, restored };
     }
 
     /** 执行一次压缩（compact 与续跑时的补做共用）：pending 已登记在 state 中。 */
-    async function runCompaction(pending: AgentCompactionPending, retryNotice = false): Promise<AgentCompactionStatus> {
+    async function runCompaction(own: MutableSession, pending: AgentCompactionPending, retryNotice = false): Promise<AgentCompactionStatus> {
       assertUsable();
       await context.log(retryNotice ? '上下文压缩未完成，正在重新压缩' : 'Agent 正在压缩上下文', { stage: pending.stage, optional: pending.optional });
       // 还没有会话（没有发出过提示词）：没有可压缩的上下文。
-      if (state.session === null) {
-        state.compactionPending = null;
+      if (own.session === null) {
+        own.compactionPending = null;
         await context.log('当前上下文无需压缩，继续执行下一阶段', { stage: pending.stage });
         return 'noop';
       }
@@ -850,7 +971,7 @@ async function openAgentRun(
           driver,
           current,
           run,
-          { action: 'compact', token: issued.token, session: state.session, instructions: pending.instructions, model },
+          { action: 'compact', token: issued.token, session: own.session, instructions: pending.instructions, model },
           options.allowedTools,
           { signal: execSignal },
         );
@@ -865,7 +986,7 @@ async function openAgentRun(
       }
       if (result.ok) {
         if (result.action !== 'compact') throw new JobError(AGENT_ENTRY_FAILED_CODE, 'Agent 入口执行失败');
-        state.compactionPending = null;
+        own.compactionPending = null;
         await context.log(result.compacted ? 'Agent 上下文压缩完成' : '当前上下文无需压缩，继续执行下一阶段', { stage: pending.stage });
         return result.compacted ? 'compacted' : 'noop';
       }
@@ -888,26 +1009,31 @@ async function openAgentRun(
     }
 
     async function compact(input: AgentCompactionInput): Promise<AgentCompactionStatus> {
-      assertUsable();
       if (!isStage(input.stage)) throw new TypeError('阶段名不合法');
       if (!isCompactionInstructions(input.instructions)) throw new TypeError('压缩指令不合法');
       if (input.optional !== undefined && typeof input.optional !== 'boolean') throw new TypeError('optional 必须是布尔值');
-      const pending: AgentCompactionPending = { stage: input.stage, instructions: input.instructions, optional: input.optional === true };
-      // 再次压缩同一阶段（例如与程序步骤并行的压缩失败后补做）时说明“重新压缩”。
-      const retry = state.compactionPending?.stage === pending.stage;
-      state.compactionPending = pending;
-      // 任务自己发起了压缩：续跑时不再自动补做。
-      resumeCompactionChecked = true;
-      if (input.checkpoint) await checkpoint(input.checkpoint.task, input.checkpoint.progress);
-      return runCompaction(pending, retry);
+      if (input.session !== undefined) sessionOf(input.session, false);
+      return exclusive(async () => {
+        assertUsable();
+        const own = sessionOf(input.session, true)!;
+        const pending: AgentCompactionPending = { stage: input.stage, instructions: input.instructions, optional: input.optional === true };
+        // 再次压缩同一阶段（例如与程序步骤并行的压缩失败后补做）时说明“重新压缩”。
+        const retry = own.compactionPending?.stage === pending.stage;
+        own.compactionPending = pending;
+        // 任务自己发起了压缩：续跑时不再自动补做。
+        resumeCompactionChecked.add(own);
+        if (input.checkpoint) await checkpoint(input.checkpoint.task, input.checkpoint.progress);
+        return runCompaction(own, pending, retry);
+      });
     }
 
-    async function assistantText(limits: { maxChars?: number } = {}): Promise<AgentAssistantText | null> {
+    async function assistantText(limits: { maxChars?: number; session?: string } = {}): Promise<AgentAssistantText | null> {
       assertUsable();
       // 先检查上限（不合法时不读取）。
       const maxChars = agentAssistantTextLimit(limits.maxChars);
-      if (state.session === null) return null;
-      const path = `pi-sessions/${state.session}`;
+      const own = sessionOf(limits.session, false);
+      if (own === null || own.session === null) return null;
+      const path = `pi-sessions/${own.session}`;
       const file = (await readFiles([path], { maxFileBytes: AGENT_SESSION_FILE_READ_MAX_BYTES, maxTotalBytes: AGENT_SESSION_FILE_READ_MAX_BYTES })).get(path);
       if (!file?.data) return null;
       return extractAgentAssistantText(file.data, maxChars);
@@ -1150,15 +1276,21 @@ async function openAgentRun(
       // 快照中的受保护文件须是原件（续跑时从快照中取回原件，8.6c2b）。
       const restored = await restoreProtected();
       await logRestored(restored);
-      const agentState = { version: CHECKPOINT_VERSION as typeof CHECKPOINT_VERSION, ...state, baseline: baseline.toState() };
+      const sessions = Object.fromEntries([...named].map(([name, value]) => [name, { ...value }]));
+      const agentState = {
+        version: CHECKPOINT_VERSION as typeof CHECKPOINT_VERSION,
+        ...state,
+        baseline: baseline.toState(),
+        // 命名会话（8.11c0）：没有时不写这一项（与之前的现场相同）。
+        ...(named.size > 0 ? { sessions } : {}),
+      };
       try {
         // 快照 id 写进现场：续跑与跨任务续用时据此确认放入的快照与会话是同一对（8.7b）。
-        const record = await options.workspace.saveCheckpoint(
+        await options.workspace.saveCheckpoint(
           current,
-          (snapshot) => ({ agent: { ...agentState, snapshot: snapshot.id }, task }) satisfies AgentRunCheckpoint as unknown as Record<string, unknown>,
+          (saved) => ({ agent: { ...agentState, snapshot: saved.id }, task }) satisfies AgentRunCheckpoint as unknown as Record<string, unknown>,
           progress,
         );
-        state.snapshot = record.id;
       } catch (error) {
         // 超出存储配额：任务应立即退出、会话随沙箱结束；工作区被拒绝、过大：任务失败。
         throw sandboxFailure(error);
@@ -1166,8 +1298,10 @@ async function openAgentRun(
     }
 
     function promptInput(stage: AgentPromptInput, text: string, first: boolean): AgentPromptInput {
-      const { stage: name, tools, maxTurns, jsonSchemas, htmlImageOptimization, longTools, stageIndex } = stage;
+      const { stage: name, tools, maxTurns, jsonSchemas, htmlImageOptimization, longTools, stageIndex, session } = stage;
       return {
+        // 阶段的每条提示词（要求、执行重试、提交修复）都在同一会话中（8.11c0）。
+        ...(session !== undefined ? { session } : {}),
         stage: name,
         prompt: text,
         tools,
@@ -1246,7 +1380,15 @@ async function openAgentRun(
       get stageIndex() {
         return state.stageIndex;
       },
-      wasPrompted: (stage: string) => isStage(stage) && state.promptedStage === stage,
+      wasPrompted: (stage: string, session?: string) => {
+        if (!isStage(stage)) return false;
+        const own = sessionOf(session, false);
+        return own !== null && own.promptedStage === stage;
+      },
+      sessionState: (session: string) => {
+        const own = sessionOf(session, false);
+        return Object.freeze(own ? { ...own } : { session: null, stage: null, stageIndex: 0, promptedStage: null, compactionPending: null });
+      },
       get compactionPending() {
         return state.compactionPending;
       },
