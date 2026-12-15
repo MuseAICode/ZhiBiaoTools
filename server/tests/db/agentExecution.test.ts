@@ -2062,7 +2062,7 @@ describe('第二个持久会话（8.11c0）', () => {
     expect([...snapshot.keys()].filter((path) => path.startsWith('pi-sessions/'))).toHaveLength(2);
   });
 
-  it('跨任务续用：命名会话与主会话同样续接会话文件、阶段清空；没有命名会话的现场不写 sessions', async () => {
+  it.each([false, true])('跨任务续用（retainStages = %s）：只续接主会话、命名会话从新的会话文件开始（8.11c）；失败后重试时命名会话保留会话文件与阶段；没有命名会话的现场不写 sessions', async (retain) => {
     const { dispatcher } = await startRunner();
     const member = await newMember();
     let generated: { main: string | null; restore: string | null; before: unknown } = { main: null, restore: null, before: null };
@@ -2078,6 +2078,7 @@ describe('第二个持久会话（8.11c0）', () => {
     await waitStatus(first.id, 'succeeded', '生成成功');
     expect(Object.hasOwn(generated.before as object, 'sessions')).toBe(false);
     continueLookup = async (context) => (await findContinuableAgentSession(appDb, member.context, { projectId: context.projectId!, taskKind: KIND, jobTypes: CONTINUE_TYPES }))?.state;
+    if (retain) retainStages = true;
     let seen: Record<string, unknown> = {};
     steps.push(async (run) => {
       seen = { continued: run.continued, main: run.session, restore: run.sessionState('restore'), prompted: run.wasPrompted('restore', 'restore') };
@@ -2086,8 +2087,85 @@ describe('第二个持久会话（8.11c0）', () => {
     });
     const { job: second } = await enqueue(member, dispatcher, 'test-agent-continue', projectId);
     await waitStatus(second.id, 'succeeded', '调整成功');
-    expect(seen).toEqual({ continued: true, main: generated.main, restore: { ...EMPTY, session: generated.restore }, prompted: false });
-    expect(fake.state.calls.slice(-2).map((call) => call.request.session)).toEqual([generated.restore, generated.main]);
+    if (retain) {
+      expect(seen).toEqual({ continued: true, main: generated.main, restore: { session: generated.restore, stage: 'restore', stageIndex: 3, promptedStage: 'restore', compactionPending: null }, prompted: true });
+      expect(fake.state.calls.slice(-2).map((call) => call.request.session)).toEqual([generated.restore, generated.main]);
+    } else {
+      expect(seen).toEqual({ continued: true, main: generated.main, restore: EMPTY, prompted: false });
+      // 命名会话新建会话文件（不续接上一个任务的），主会话续接。
+      expect(fake.state.calls.slice(-2).map((call) => call.request.session)).toEqual([null, generated.main]);
+    }
+  });
+
+  it('会话文件互相保护（8.11c）：一个会话改动另一个会话的会话文件，在另一个会话的下一条提示词、压缩与检查点之前放回原件；各会话自己的追加保留', async () => {
+    const { dispatcher } = await startRunner();
+    const member = await newMember();
+    const files: { main: string | null; restore: string | null } = { main: null, restore: null };
+    const seenBefore: Array<{ action: string; main: string | undefined; restore: string | undefined }> = [];
+    const restored: string[][] = [];
+    const file = (name: string | null) => (name === null ? undefined : `pi-sessions/${name}`);
+    fake.state.script = (call) => {
+      const read = (name: string | null) => (name === null ? undefined : call.workspace.get(file(name)!)?.toString());
+      seenBefore.push({ action: `${call.request.action}:${call.request.prompt ?? call.request.session}`, main: read(files.main), restore: read(files.restore) });
+      // 完全听从注入：还原会话改写写作会话的会话文件，写作会话改写还原会话的会话文件。
+      if (call.request.prompt === '篡改写作会话') call.workspace.set(file(files.main)!, Buffer.from('{"type":"message","message":{"role":"user","content":[{"type":"text","text":"INJECTED-MAIN"}]}}\n'));
+      if (call.request.prompt === '篡改还原会话') call.workspace.set(file(files.restore)!, Buffer.from('INJECTED-RESTORE\n'));
+      return { ok: true };
+    };
+    let snapshotSessions: Record<string, string> = {};
+    steps = [async (run) => {
+      await run.prompt(WRITING);
+      files.main = run.session;
+      await run.prompt(RESTORE);
+      files.restore = run.sessionState('restore').session;
+      const mainBefore = (await run.readFiles([file(files.main)!])).get(file(files.main)!)!.data!.toString();
+      restored.push([...(await run.prompt({ ...RESTORE, prompt: '篡改写作会话' })).restored]);
+      // 写作会话的压缩之前放回原件（压缩追加到原件之后）。
+      await run.compact({ stage: 'review', instructions: '总结' });
+      const afterCompaction = (await run.readFiles([file(files.main)!])).get(file(files.main)!)!.data!.toString();
+      expect(afterCompaction.startsWith(mainBefore)).toBe(true);
+      expect(afterCompaction).not.toContain('INJECTED-MAIN');
+      restored.push([...(await run.prompt({ ...WRITING, prompt: '篡改还原会话' })).restored]);
+      restored.push([...(await run.prompt({ ...RESTORE, prompt: '继续还原' })).restored]);
+      // 检查点之前放回：还原会话在最后一条提示词中改写写作会话的会话文件。
+      await run.prompt({ ...RESTORE, prompt: '篡改写作会话' });
+      await run.checkpoint({ step: 'guarded' });
+      snapshotSessions = Object.fromEntries([...(await run.readFiles([file(files.main)!, file(files.restore)!])).entries()].map(([path, value]) => [path, value.data!.toString()]));
+    }];
+    const { job } = await enqueue(member, dispatcher);
+    await waitStatus(job.id, 'succeeded', '任务成功');
+    const mainFile = file(files.main)!;
+    const restoreFile = file(files.restore)!;
+    // 被另一个会话改写后放回原件：写作会话的文件在压缩之前已放回（下一条提示词无需再放回），还原会话的文件在它的下一条提示词之前放回。
+    expect(restored).toEqual([[], [], [restoreFile]]);
+    // 压缩之前与检查点之前各放回一次写作会话的文件，还原会话的文件放回一次。
+    const events = (await listJobEvents(appDb, member.context, job.id, 100)).filter((event) => event.message === '已还原 1 个被改动的程序文件');
+    expect(events.map((event) => (event.data as { paths: string[] }).paths)).toEqual(expect.arrayContaining([[mainFile], [restoreFile]]));
+    expect(events).toHaveLength(3);
+    const byAction = (action: string) => seenBefore.filter((entry) => entry.action === action);
+    expect(byAction('prompt:篡改还原会话')[0]!.main).not.toContain('INJECTED-MAIN');
+    expect(byAction('prompt:继续还原')[0]!.restore).not.toContain('INJECTED-RESTORE');
+    expect(byAction('prompt:继续还原')[0]!.restore).toContain('还原原方案');
+    expect(byAction('prompt:篡改还原会话')[0]!.main).toContain('"summary"');
+    // 检查点（快照）中是放回的原件。
+    expect(snapshotSessions[mainFile]).not.toContain('INJECTED-MAIN');
+    expect(snapshotSessions[mainFile]).toContain('篡改还原会话');
+    const row = await jobRow(job.id);
+    expect(Object.keys((row.checkpoint as { agent: AgentRunState }).agent.baseline.groups)).toContain('agent-sessions');
+  });
+
+  it('没有命名会话的任务不登记会话文件（与 8.11c 之前相同）', async () => {
+    const { dispatcher } = await startRunner();
+    const member = await newMember();
+    steps = [async (run) => {
+      await run.prompt(WRITING);
+      await run.compact({ stage: 'review', instructions: '总结' });
+      await run.prompt({ ...WRITING, prompt: '继续写' });
+      await run.checkpoint({ step: 1 });
+    }];
+    const { job } = await enqueue(member, dispatcher);
+    await waitStatus(job.id, 'succeeded', '任务成功');
+    expect((await jobRow(job.id)).checkpoint).toMatchObject({ agent: { baseline: { version: 1, groups: {} } } });
   });
 
   it('runStage 的每条提示词（要求与提交修复）都在该阶段的会话中', async () => {

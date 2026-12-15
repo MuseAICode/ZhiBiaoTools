@@ -1,4 +1,4 @@
-// 技术方案正文生成任务（路线图第 8 步 8.10b1 起；docs/SERVER_DESIGN.md 第 7.40、7.50、7.63、7.64、7.68、7.74 节），取代桌面版 taskService.cjs 的
+// 技术方案正文生成任务（路线图第 8 步 8.10b1 起；docs/SERVER_DESIGN.md 第 7.40、7.50、7.63、7.64、7.68、7.74、7.78 节），取代桌面版 taskService.cjs 的
 // content-generation 与 contentGenerationTask.cjs 的 runContentGenerationTask。现有基础编排（材料、提示词与校验见 contentPlanning.ts）、正文写作
 // （8.10c3c1，contentWritingStage.ts）、字数校正（8.10e5a，contentWordAdjustStage.ts）、一致性审计（8.10f4，contentConsistencyStage.ts）、去表格
 // （8.10e5b，contentTableCleanupStage.ts）、格式自检（8.10h4，contentLayoutStage.ts）与小节 Word 转换（8.10g3，contentWordConversionStage.ts）
@@ -11,7 +11,8 @@
 //   跳过），校正后的正文整体重新入库；再进入一致性审计（必做，与上下文压缩并行提取台账），审计后的正文整体重新入库；再进入去表格（表格
 //   需求为“不要”时，否则跳过），去表格后的正文整体重新入库；再进入格式自检（生成配置打开时，否则跳过：导出自检 Word 检测留白，有留白时
 //   交给正文会话补写、复查，补写后的正文整体重新入库）——顺序与桌面版相同；之后关闭沙箱，读入库正文逐节转换 Word（只检查能否
-//   转换、不保存 docx），全部转换后任务成功。原方案还原（8.11）不在其中；
+//   转换、不保存 docx），全部转换后任务成功。项目有原方案时，编排保存之后、写作之前先在命名会话 restore 中还原原方案（8.11c，
+//   contentRestorationStage.ts，第 7.78 节；检查点记下 restored，还原中失败后的重试开始日志按基础编排中失败的写法）；
 // - 没有待生成的小节时（首次执行）记一行日志后任务成功（与桌面版相同）；
 // - 会话：开始时运行进度显示正文阶段已开始（generation_started）、且上一次正文生成的会话可以续用时接着它（桌面版局部新增沿用原会话）；
 //   全文重新生成时先丢弃正文的会话（桌面版 deletePersistentTask）。正文阶段被清空的各入口都把运行进度置空，相当于桌面版删除正文会话；
@@ -70,6 +71,7 @@ import {
   type LeafContext,
 } from './contentPlanning.ts';
 import { CONTENT_TEMPLATE_REQUIRED_CODE, CONTENT_TEMPLATE_REQUIRED_MESSAGE } from './contentWriting.ts';
+import { originalRestorationTargets, runContentRestorationStage } from './contentRestorationStage.ts';
 import { CONTINUE_PROMPT, countWrittenSections, parseContentWritingState, runContentWritingStage, type ContentWritingState } from './contentWritingStage.ts';
 import { parseContentWordAdjustStageState, runContentWordAdjustStage, type ContentWordAdjustStageState } from './contentWordAdjustStage.ts';
 import { parseContentConsistencyStageState, runContentConsistencyStage, type ContentConsistencyStageState } from './contentConsistencyStage.ts';
@@ -192,6 +194,8 @@ interface ContentTaskState {
   readonly planningTargetIds?: readonly string[];
   readonly planned?: boolean;
   readonly targetIds?: readonly string[];
+  /** 原方案还原已结束（8.11c，contentRestorationStage.ts；不需要还原时没有）。 */
+  readonly restored?: boolean;
   readonly writing?: ContentWritingState;
   /** 字数校正阶段的状态（8.10e5a，contentWordAdjustStage.ts）。 */
   readonly wordAdjust?: ContentWordAdjustStageState;
@@ -221,6 +225,7 @@ function readContentTaskState(raw: unknown): ContentTaskState | null {
   const wordConversion = parseContentWordConversionState(raw.wordConversion);
   // 字数校正在正文入库之后，一致性审计在字数校正结束之后，去表格在审计结束之后，格式自检在去表格结束之后，Word 转换在去表格（与打开时的
   // 格式自检）结束之后（与桌面版的阶段顺序相同；是否打开了格式自检由 convertWord 核对）。
+  if (raw.restored === true && (raw.planned !== true || !targetIds?.length)) throw new JobError('TECHNICAL_PLAN_FAILED', '正文生成的检查点不可用，请重新开始');
   if (wordAdjust && !writing?.saved) throw new JobError('TECHNICAL_PLAN_FAILED', '正文生成的检查点不可用，请重新开始');
   if (consistency && !wordAdjust?.saved) throw new JobError('TECHNICAL_PLAN_FAILED', '正文生成的检查点不可用，请重新开始');
   if (tableCleanup && !consistency?.saved) throw new JobError('TECHNICAL_PLAN_FAILED', '正文生成的检查点不可用，请重新开始');
@@ -231,6 +236,7 @@ function readContentTaskState(raw: unknown): ContentTaskState | null {
     ...(ids !== undefined ? { planningTargetIds: ids } : {}),
     ...(raw.planned === true ? { planned: true } : {}),
     ...(targetIds !== undefined ? { targetIds } : {}),
+    ...(raw.restored === true ? { restored: true } : {}),
     ...(writing ? { writing } : {}),
     ...(wordAdjust ? { wordAdjust } : {}),
     ...(consistency ? { consistency } : {}),
@@ -346,8 +352,12 @@ export function createContentGenerationJob(): JobTypeDefinition<ContentGeneratio
       const problem = contentGenerationProblem(state);
       if (problem) throw new JobError(problem.code, problem.message);
       const retrying = params.retryOf !== undefined;
+      // 原方案还原中失败后的重试（8.11c）：编排已保存、还原还没有结束（写作还没有开始，运行进度中还原未完成）。与桌面版相同，开始日志按
+      // 基础编排中失败的写法（还原在写作准备中，桌面版 continuingBody 为否），不再记编排的日志。
+      const retryingRestoration =
+        inherited?.planned === true && !inherited.restored && !inherited.writing && originalRestorationTargets(state, collectAiLeaves(state.outlineData?.outline ?? []), inherited.targetIds ?? []).length > 0;
       // 正文写作、字数校正、一致性审计或去表格中失败后的重试（首次执行）：开始日志在打开沙箱、数过已有正文之后写。
-      const retryingWriting = inherited?.planned === true;
+      const retryingWriting = inherited?.planned === true && !retryingRestoration;
       // 一致性审计、去表格或格式自检中失败（已进入审计；之后的阶段在审计结束之后）：与桌面版 continuingStageRun 相同，只继续当前阶段，
       // 日志不数已有正文。
       const retryingStageRun = inherited?.consistency !== undefined;
@@ -427,7 +437,7 @@ export function createContentGenerationJob(): JobTypeDefinition<ContentGeneratio
         await context.log('本次没有待生成的 AI 小节。');
         return;
       }
-      if (!context.checkpoint && !retryingWriting) {
+      if (!context.checkpoint && !retryingWriting && !retryingRestoration) {
         await context.log(
           planningTargets.length === targets.length
             ? `开始整体编排决策，共 ${targets.length} 个小节。`
@@ -555,9 +565,27 @@ export function createContentGenerationJob(): JobTypeDefinition<ContentGeneratio
             await logStart(context, state, leaves, tables, { stage: 'writing', written, total: writingTargetIds.length });
           }
           const plannedInThisRun = saved?.planned ? false : await runPlanning(run);
-          // 写作阶段用编排保存之后的状态（输入在此期间变化时以签名不符失败）。
-          const writingState = plannedInThisRun || !saved?.planned ? await loadWritingState(context, projectId, signature) : state;
-          const taskState = { signature, planningTargetIds: planningIds, planned: true, targetIds: writingTargetIds };
+          // 原方案还原（8.11c）与写作阶段用编排保存之后的状态（输入在此期间变化时以签名不符失败）。
+          const plannedState = plannedInThisRun || !saved?.planned ? await loadWritingState(context, projectId, signature) : state;
+          const plannedTask = { signature, planningTargetIds: planningIds, planned: true, targetIds: writingTargetIds };
+          // 原方案还原：编排保存之后、写作之前（与桌面版 prepareGeneration 相同）；已结束或写作已开始时不再还原。
+          const restoreTargets = saved?.restored || saved?.writing ? [] : originalRestorationTargets(plannedState, leaves, writingTargetIds);
+          if (restoreTargets.length) {
+            await runContentRestorationStage({
+              context: context as JobContext<unknown>,
+              run,
+              projectId,
+              signature,
+              state: plannedState,
+              leaves,
+              targets: restoreTargets,
+              taskState: plannedTask,
+            });
+          }
+          const restored = Boolean(saved?.restored) || restoreTargets.length > 0;
+          // 写作阶段读还原后的底稿与编排。
+          const writingState = restoreTargets.length ? await loadWritingState(context, projectId, signature) : plannedState;
+          const taskState = { ...plannedTask, ...(restored ? { restored: true } : {}) };
           // 正文已入库后续跑（字数校正、一致性审计、去表格或格式自检中暂停或失败）：不再写作。
           const written = saved?.writing?.saved
             ? saved.writing

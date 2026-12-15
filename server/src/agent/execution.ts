@@ -27,7 +27,11 @@
 //   因此始终是正在执行的那一条的阶段工具，命名会话的提示词调用不了主会话阶段的业务工具，反之亦然；同时在途的模型请求至多为这一条加
 //   AGENT_CHILD_SESSION_CONCURRENCY 个子会话，不超过 agent-gw 每令牌的限额。受保护文件、令牌、网络与“写入失败即作废”对两个会话
 //   相同（同一个登记与同一个沙箱）。与子会话（8.10c3b2）不同：子会话只在长时工具执行期间运行、不登记业务工具、不跨执行续用。
-//   跨任务续用（continueFrom）时命名会话与主会话同样续接会话文件、清空阶段（retainStages 时保留）。
+//   会话文件互相保护（8.11c）：有命名会话时，每条提示词与压缩之前先还原受保护文件，再把其他会话的会话文件登记为受保护文件（分组
+//   AGENT_SESSION_GUARD_GROUP，整组替换；自己的会话文件解除登记，可以追加）。一个会话改动另一个会话的会话文件，在下一条提示词、压缩、
+//   提交校验或检查点之前放回原件，另一个会话续接的始终是它自己写出的上下文。
+//   跨任务续用（continueFrom）时只续接主会话，命名会话不带过去（与桌面版新任务新建还原会话相同，8.11c）；失败后重试（retainStages）
+//   时命名会话与主会话一样保留会话文件与阶段。
 // 入口的结果与失败代码都是沙箱的说法，不被采信：失败后按数据库中的事实判断原因（#92 登记）——本次执行的失败报告（8.4b）、任务的
 // 费用与轮数上限（8.3a）、任务是否仍在本次执行中、令牌是否已到期，入口报告模型调用失败时再看模型调用路由在本条提示词（或压缩）
 // 中记下的拒绝原因（8.6d3，src/agent/modelRejections.ts：余额不足暂停、模型不可用失败）；只有这些都不能说明时，才按入口的代码决定
@@ -122,6 +126,8 @@ const MAX_STAGE_INDEX = 10_000;
 const SNAPSHOT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** 每次执行至多的命名会话（8.11c0：正文生成的原方案还原会话）。 */
 export const AGENT_MAX_NAMED_SESSIONS = 1;
+/** 其他会话的会话文件的受保护文件分组（8.11c，见文件头）。任务不使用这个分组名。 */
+export const AGENT_SESSION_GUARD_GROUP = 'agent-sessions';
 const AGENT_SESSION_FILE = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl$/;
 
 /** readFiles 的默认上限。 */
@@ -636,10 +642,9 @@ function continuationCheckpoint(source: AgentRunState, own: AgentRunCheckpoint |
   const parsed = parseAgentRunCheckpoint({ agent: source as unknown as Record<string, unknown> });
   if (!parsed || parsed.agent.session === null || parsed.agent.snapshot === null) throw new TypeError('接着的会话必须有会话文件与快照');
   if (retainStages) return { agent: parsed.agent, task: null };
-  // 命名会话（8.11c0）与主会话相同：续接会话文件，阶段、已发出的阶段与待补压缩清空。
-  const cleared = { stage: null, stageIndex: 0, promptedStage: null, compactionPending: null };
-  const sessions = parsed.agent.sessions === undefined ? undefined : Object.fromEntries(Object.entries(parsed.agent.sessions).map(([name, state]) => [name, { ...state, ...cleared }]));
-  return { agent: { ...parsed.agent, ...cleared, ...(sessions !== undefined ? { sessions } : {}) }, task: null };
+  // 命名会话（8.11c）不带过去：新任务的命名会话从新的会话文件开始（与桌面版新任务新建还原会话相同）。
+  const { sessions: _dropped, ...main } = parsed.agent;
+  return { agent: { ...main, stage: null, stageIndex: 0, promptedStage: null, compactionPending: null }, task: null };
 }
 
 async function openAgentRun(
@@ -782,6 +787,34 @@ async function openAgentRun(
       }
     }
 
+    /** 需要调整会话文件的保护（8.11c）：有其他会话的会话文件，或分组中还有登记（命名会话不再使用、跨任务续用带来的登记）。 */
+    function sessionGuardNeeded(own: MutableSession): boolean {
+      return otherSessionFiles(own).size > 0 || baseline.paths(AGENT_SESSION_GUARD_GROUP).length > 0;
+    }
+
+    /**
+     * 把其他会话的会话文件登记为受保护文件（8.11c，见文件头），整组替换：own 的会话文件解除登记。调用之前已还原受保护文件，读到的是
+     * 各会话自己写出的内容。还不在工作区中的跳过；读不出（超过上限）或登记超过受保护文件的上限时以会话不可用失败。
+     */
+    async function guardOtherSessions(own: MutableSession): Promise<void> {
+      if (!sessionGuardNeeded(own)) return;
+      const paths = [...otherSessionFiles(own)].map((file) => `pi-sessions/${file}`);
+      const read = paths.length > 0 ? await readFiles(paths, { maxFileBytes: AGENT_SESSION_FILE_READ_MAX_BYTES }) : new Map<string, AgentWorkspaceFile>();
+      const files: { path: string; data: Buffer }[] = [];
+      for (const path of paths) {
+        const file = read.get(path);
+        if (file === undefined) continue;
+        if (file.data === null) throw new JobError(AGENT_SESSION_INVALID_CODE, SESSION_INVALID_MESSAGE);
+        files.push({ path, data: file.data });
+      }
+      try {
+        await baseline.write(current, AGENT_SESSION_GUARD_GROUP, files, { replace: true, signal });
+      } catch (error) {
+        if (error instanceof TypeError) throw new JobError(AGENT_SESSION_INVALID_CODE, SESSION_INVALID_MESSAGE, { cause: error });
+        throw sandboxFailure(error);
+      }
+    }
+
     async function logRestored(restored: readonly string[]): Promise<void> {
       if (restored.length === 0) return;
       // 路径是平台登记的受保护文件（不是 Agent 写出的名字），日志只给数量与前 20 个。
@@ -853,9 +886,10 @@ async function openAgentRun(
       }
       const remaining = issued.expiresAt.getTime() - Date.now();
       if (remaining <= 0) throw timeLimitError(template);
-      // 每条提示词之前还原被改动的受保护文件（8.6c2b）。
+      // 每条提示词之前还原被改动的受保护文件（8.6c2b），再登记其他会话的会话文件（8.11c）。
       const restored = await restoreProtected();
       await logRestored(restored);
+      await guardOtherSessions(own);
       own.stage = input.stage;
       if (input.stageIndex !== undefined) own.stageIndex = input.stageIndex;
       // 续接的会话中，提示词一旦发出就已写进会话文件（即使本条失败）；新建会话失败时会话文件名未知，下一条重新新建。
@@ -961,6 +995,11 @@ async function openAgentRun(
         return 'noop';
       }
       if (issued.expiresAt.getTime() - Date.now() <= 0) throw timeLimitError(template);
+      // 有命名会话时（8.11c）：先放回被另一个会话改动的会话文件，再改为登记其他会话的会话文件（压缩追加到自己的会话文件）。
+      if (sessionGuardNeeded(own)) {
+        await logRestored(await restoreProtected());
+        await guardOtherSessions(own);
+      }
       const rejectionMark = await agentModelRejectionMark(db, run);
       const deadline = AbortSignal.timeout(Math.max(1, issued.expiresAt.getTime() - Date.now()));
       const execSignal = AbortSignal.any([signal, deadline]);
