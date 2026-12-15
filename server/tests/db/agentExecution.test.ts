@@ -15,14 +15,21 @@
 // 7. 跨任务续用（8.7b）：现场写下同时保存的快照 id；调整类任务接着已结束的生成任务的会话（放入快照、续接会话与受保护文件的登记，
 //    阶段与已发出的阶段清空），之后按自己的现场续跑；查找只采用与当前快照同一对、已结束（成功或失败）的同组任务；快照被其他任务
 //    替换后续跑与续用都失败；程序错误（续跑时再给出、现场没有快照）。
+// 8. 第二个持久会话（8.11c0）：两个会话同一令牌，轮数与费用计入同一任务；业务工具的范围始终是正在执行的那一条的；断点同时保存
+//    两个会话的现场，续跑各自恢复、不混用；提示词逐条进行（排队不失败），同时在途的请求不超过 agent-gw 每令牌的限额；受保护文件
+//    与“写入失败即作废”对两个会话相同。
 import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import type { Redis } from 'ioredis';
 import type { Kysely } from 'kysely';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AGENT_TASK_LIMITS } from '../../src/agent/budget.ts';
+import { AGENT_TASK_LIMITS, beginAgentTurn } from '../../src/agent/budget.ts';
+import { DEFAULT_AGENT_GATEWAY_LIMITS } from '../../src/agent/gateway.ts';
+import { AGENT_TOOL_MAX_CALLS_PER_JOB, AGENT_TOOL_MAX_CALLS_PER_MINUTE, beginAgentToolCall } from '../../src/agent/tools.ts';
 import {
+  AGENT_CHILD_SESSION_CONCURRENCY,
   AGENT_COMPACTION_FAILED_CODE,
+  AGENT_MAX_NAMED_SESSIONS,
   AGENT_PROMPT_TURN_LIMIT_CODE,
   AGENT_SESSION_INVALID_CODE,
   AGENT_SUBMISSION_FAILED_CODE,
@@ -1525,27 +1532,44 @@ describe('checkpoint 的形状与登记', () => {
   });
 });
 
-describe('长时业务工具（8.10c2b1）', () => {
-  /** 模拟沙箱内的桩经内部入口调用长时工具：登记请求并等待，直到执行者写下结果（与 createAgentLongTool 的等待相同）。 */
-  async function callLongTool(call: EntryCall, args: Record<string, unknown>): Promise<AgentToolRequestResult> {
-    const identity = await lookupAgentJobToken(appDb, call.request.token ?? tokenOfCall(call));
-    expect(identity).not.toBeNull();
-    const tenant = agentTenantContext(identity!);
-    const ref = { tenant, jobId: identity!.jobId, runId: identity!.runId };
-    let state = await withTenant(appDb, tenant, (trx) => openAgentToolRequest(trx, ref, LONG_TOOL, args));
-    for (let index = 0; index < 300 && state.kind === 'pending'; index += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      const requestId = state.requestId;
-      state = await withTenant(appDb, tenant, (trx) => pollAgentToolRequest(trx, ref, requestId));
-    }
-    expect(state.kind).toBe('finished');
-    return (state as { result: AgentToolRequestResult }).result;
-  }
-  const tokens = new Map<string, string>();
-  function tokenOfCall(call: EntryCall): string {
-    return tokens.get(call.sandboxId)!;
-  }
+/** 假入口拿不到请求中的令牌（EntryCall 去掉了令牌）：captureTokens 之后 exec 时按沙箱记下。 */
+const tokens = new Map<string, string>();
+function tokenOfCall(call: EntryCall): string {
+  return tokens.get(call.sandboxId)!;
+}
+function captureTokens(): void {
+  tokens.clear();
+  const exec = fake.driver.exec.bind(fake.driver);
+  fake.driver.exec = async (sandbox, command, args, options = {}) => {
+    const input = JSON.parse(options.input!.toString('utf8')) as Record<string, any>;
+    tokens.set(sandbox.id, input.token);
+    return exec(sandbox, command, args, options);
+  };
+}
 
+/** 按假入口收到的令牌查出的身份（与 agent-gw、业务工具入口相同，不来自请求）。 */
+async function identityOfCall(call: EntryCall) {
+  const identity = await lookupAgentJobToken(appDb, tokenOfCall(call));
+  expect(identity).not.toBeNull();
+  const tenant = agentTenantContext(identity!);
+  return { tenant, jobId: identity!.jobId, runId: identity!.runId };
+}
+
+/** 模拟沙箱内的桩经内部入口调用长时工具：登记请求并等待，直到执行者写下结果（与 createAgentLongTool 的等待相同）。 */
+async function callLongTool(call: EntryCall, args: Record<string, unknown>): Promise<AgentToolRequestResult> {
+  const ref = await identityOfCall(call);
+  const tenant = ref.tenant;
+  let state = await withTenant(appDb, tenant, (trx) => openAgentToolRequest(trx, ref, LONG_TOOL, args));
+  for (let index = 0; index < 300 && state.kind === 'pending'; index += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const requestId = state.requestId;
+    state = await withTenant(appDb, tenant, (trx) => pollAgentToolRequest(trx, ref, requestId));
+  }
+  expect(state.kind).toBe('finished');
+  return (state as { result: AgentToolRequestResult }).result;
+}
+
+describe('长时业务工具（8.10c2b1）', () => {
   async function startLong(script: EntryScript, step: Step) {
     const { dispatcher } = await startRunner();
     const member = await newMember();
@@ -1556,14 +1580,7 @@ describe('长时业务工具（8.10c2b1）', () => {
   }
 
   beforeEach(() => {
-    tokens.clear();
-    // 假入口拿不到请求中的令牌（EntryCall 去掉了令牌）：exec 时记下。
-    const exec = fake.driver.exec.bind(fake.driver);
-    fake.driver.exec = async (sandbox, command, args, options = {}) => {
-      const input = JSON.parse(options.input!.toString('utf8')) as Record<string, any>;
-      tokens.set(sandbox.id, input.token);
-      return exec(sandbox, command, args, options);
-    };
+    captureTokens();
   });
 
   it('本条提示词执行期间执行者执行请求、写回工作区，结果交给 Agent；拒绝的说明交给 Agent、本条提示词继续', async () => {
@@ -1723,3 +1740,443 @@ describe('长时业务工具（8.10c2b1）', () => {
   });
 });
 
+
+describe('第二个持久会话（8.11c0）', () => {
+  /** 写作阶段（主会话）与还原阶段（命名会话）各自的业务工具：report-failure 与 ask-user。 */
+  const WRITING = { stage: 'content', prompt: '写正文', tools: ['read', 'write', 'report-failure'] } as const satisfies Parameters<AgentRun['prompt']>[0];
+  const RESTORE = { session: 'restore', stage: 'restore', prompt: '还原原方案', tools: ['read', 'ask-user'] } as const satisfies Parameters<AgentRun['prompt']>[0];
+  const EMPTY = { session: null, stage: null, stageIndex: 0, promptedStage: null, compactionPending: null };
+
+  beforeEach(() => {
+    captureTokens();
+  });
+
+  /** 以本次执行的令牌计入一轮模型调用、试调两个阶段的业务工具（与 agent-gw、业务工具入口相同的语句）。 */
+  async function probe(call: EntryCall) {
+    const ref = await identityOfCall(call);
+    const { turnsUsed } = await beginAgentTurn(appDb, ref);
+    const tool = (name: string) => beginAgentToolCall(appDb, { ...ref, tool: name, maxCallsPerJob: AGENT_TOOL_MAX_CALLS_PER_JOB, maxCallsPerMinute: AGENT_TOOL_MAX_CALLS_PER_MINUTE });
+    return { token: tokenOfCall(call), jobId: ref.jobId, turnsUsed, writingTool: await tool('report-failure'), restoreTool: await tool('ask-user') };
+  }
+
+  it('两个会话同一沙箱、同一令牌：轮数计入同一任务；会话文件、阶段与已发出的阶段各自独立；业务工具只开放正在执行的那一条的阶段', async () => {
+    const { dispatcher } = await startRunner();
+    const member = await newMember();
+    const probes: Array<Awaited<ReturnType<typeof probe>>> = [];
+    fake.state.script = async (call, index) => {
+      probes.push(await probe(call));
+      return { ok: true, text: `回复${index}` };
+    };
+    let seen: Record<string, unknown> = {};
+    steps = [async (run) => {
+      await run.prompt({ ...WRITING, stageIndex: 2 });
+      await run.prompt({ ...RESTORE, stageIndex: 1 });
+      await run.prompt({ ...WRITING, prompt: '继续写' });
+      await run.prompt({ ...RESTORE, prompt: '继续还原' });
+      seen = {
+        main: { session: run.session, stage: run.stage, stageIndex: run.stageIndex },
+        restore: run.sessionState('restore'),
+        prompted: [run.wasPrompted('content'), run.wasPrompted('restore'), run.wasPrompted('restore', 'restore'), run.wasPrompted('content', 'restore')],
+        text: [(await run.assistantText())?.text, (await run.assistantText({ session: 'restore' }))?.text],
+      };
+    }];
+    const { job } = await enqueue(member, dispatcher);
+    await waitStatus(job.id, 'succeeded', '任务成功');
+    const [m0, r0, m1, r1] = fake.state.calls;
+    const mainSession = m1!.request.session as string;
+    const restoreSession = r1!.request.session as string;
+    expect([m0!.request.session, r0!.request.session]).toEqual([null, null]);
+    expect(mainSession).toMatch(/\.jsonl$/);
+    expect(restoreSession).toMatch(/\.jsonl$/);
+    expect(restoreSession).not.toBe(mainSession);
+    expect(seen).toEqual({
+      main: { session: mainSession, stage: 'content', stageIndex: 2 },
+      restore: { session: restoreSession, stage: 'restore', stageIndex: 1, promptedStage: 'restore', compactionPending: null },
+      prompted: [true, false, true, false],
+      text: ['回复2', '回复3'],
+    });
+    // 同一沙箱、同一令牌，轮数按任务累计（两个会话的调用都计入）。
+    expect(new Set(fake.state.calls.map((call) => call.sandboxId)).size).toBe(1);
+    expect(new Set(probes.map((entry) => entry.token)).size).toBe(1);
+    expect(probes.map((entry) => entry.turnsUsed)).toEqual([1, 2, 3, 4]);
+    expect(await tokensOf(job.id)).toHaveLength(1);
+    const budget = await superuser.selectFrom('agent_job_budgets').select('turns_used').where('job_id', '=', job.id).executeTakeFirstOrThrow();
+    expect(budget.turns_used).toBe(4);
+    // 业务工具的范围是正在执行的那一条的阶段工具：写作阶段调用不了还原阶段的，反之亦然。
+    expect(fake.state.calls.map((call) => call.scope)).toEqual([['report-failure'], ['ask-user'], ['report-failure'], ['ask-user']]);
+    expect(probes.map((entry) => [entry.writingTool, entry.restoreTool])).toEqual([
+      [null, 'not-in-stage'],
+      ['not-in-stage', null],
+      [null, 'not-in-stage'],
+      ['not-in-stage', null],
+    ]);
+  });
+
+  it.each(['task_cost_limit', 'task_turn_limit'] as const)('命名会话中达到任务的上限（%s）：按同一任务的事实暂停，之后主会话的调用同样被拒绝', async (reason) => {
+    const { dispatcher } = await startRunner();
+    const member = await newMember();
+    let refused: unknown = null;
+    fake.state.script = async (call) => {
+      await probe(call);
+      if (call.request.prompt !== RESTORE.prompt) return { ok: true };
+      await superuser.updateTable('agent_job_budgets').set({ exhausted_reason: reason }).where('job_id', '=', fake.state.created[0]!.jobId).execute();
+      refused = await beginAgentTurn(appDb, await identityOfCall(call)).then(() => null, (error: unknown) => (error as { code?: string }).code);
+      return { ok: false, code: 'MODEL_FAILED' };
+    };
+    steps = [async (run) => {
+      await run.prompt(WRITING);
+      await run.prompt(RESTORE);
+      await run.prompt(WRITING);
+    }];
+    const { job } = await enqueue(member, dispatcher);
+    const row = await waitStatus(job.id, 'paused', '任务暂停');
+    expect(row.pause_reason).toBe(reason);
+    expect(refused).toBe(reason === 'task_cost_limit' ? 'TASK_COST_LIMIT' : 'TASK_TURN_LIMIT');
+    expect(fake.state.calls).toHaveLength(2);
+  });
+
+  it('两条提示词同时发出：逐条执行（后来的排队，不失败）；同时在途的请求为 1 + 子会话上限，不超过 agent-gw 每令牌的限额；长时工具中不能再发出提示词或压缩', async () => {
+    expect(1 + AGENT_CHILD_SESSION_CONCURRENCY).toBeLessThanOrEqual(DEFAULT_AGENT_GATEWAY_LIMITS.maxInFlightPerToken);
+    const { dispatcher } = await startRunner();
+    const member = await newMember();
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let topLevel = 0;
+    let maxTopLevel = 0;
+    const exec = fake.driver.exec.bind(fake.driver);
+    fake.driver.exec = async (sandbox, command, args, options = {}) => {
+      const action = (JSON.parse(options.input!.toString('utf8')) as { action: string }).action;
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      if (action !== 'child-prompt') maxTopLevel = Math.max(maxTopLevel, ++topLevel);
+      try {
+        return await exec(sandbox, command, args, options);
+      } finally {
+        inFlight -= 1;
+        if (action !== 'child-prompt') topLevel -= 1;
+      }
+    };
+    const results: AgentToolRequestResult[] = [];
+    fake.state.script = async (call) => {
+      await probe(call);
+      if (call.request.action === 'child-prompt') {
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        return { exec: execResult(`${JSON.stringify({ version: 1, ok: true, action: 'child-prompt', session: sessionName(), turns: 1, outcome: 'stop', reason: null })}\n`) };
+      }
+      if (call.request.prompt === WRITING.prompt) results.push(await callLongTool(call, { items: ['1.1'] }));
+      return { ok: true };
+    };
+    const nested: string[] = [];
+    let children: string[] = [];
+    steps = [async (run) => {
+      const writing = run.prompt({
+        ...WRITING,
+        longTools: {
+          [LONG_TOOL]: async () => {
+            for (const attempt of [() => run.prompt(RESTORE), () => run.prompt(WRITING), () => run.compact({ session: 'restore', stage: 'restore', instructions: '总结' })]) {
+              const error = await attempt().then(() => null, (caught: unknown) => caught);
+              nested.push(error instanceof TypeError ? 'TypeError' : String(error));
+            }
+            const outcomes = await Promise.all(Array.from({ length: 6 }, (_, index) => run.childPrompt({ prompt: `小节${index}`, tools: ['read'] })));
+            children = outcomes.map((outcome) => outcome.status);
+            return { done: outcomes.length };
+          },
+        },
+      });
+      const restoring = run.prompt(RESTORE);
+      await Promise.all([writing, restoring]);
+    }];
+    const { job } = await enqueue(member, dispatcher, 'test-agent-long');
+    await waitStatus(job.id, 'succeeded', '任务成功');
+    expect(nested).toEqual(['TypeError', 'TypeError', 'TypeError']);
+    expect(children).toEqual(Array(6).fill('completed'));
+    expect(results).toEqual([{ outcome: 'succeeded', result: { done: 6 } }]);
+    // 后发出的还原提示词在写作提示词结束后才执行（排队），没有失败。
+    expect(fake.state.calls.map((call) => call.request.action)).toEqual(['prompt', ...Array(6).fill('child-prompt'), 'prompt']);
+    expect(fake.state.calls.at(-1)!.request.prompt).toBe(RESTORE.prompt);
+    expect(maxTopLevel).toBe(1);
+    expect(maxInFlight).toBe(1 + AGENT_CHILD_SESSION_CONCURRENCY);
+    expect(maxInFlight).toBeLessThanOrEqual(DEFAULT_AGENT_GATEWAY_LIMITS.maxInFlightPerToken);
+    // 子会话的调用同样计入同一任务的轮数。
+    const budget = await superuser.selectFrom('agent_job_budgets').select('turns_used').where('job_id', '=', job.id).executeTakeFirstOrThrow();
+    expect(budget.turns_used).toBe(8);
+  });
+
+  it('断点：两个会话的现场随同一检查点保存；续跑时各自恢复到自己的会话文件，命名会话的待补压缩只在该会话补做', async () => {
+    const { dispatcher } = await startRunner();
+    const member = await newMember();
+    const sessions: { main: string | null; restore: string | null } = { main: null, restore: null };
+    let resumed: Record<string, unknown> = {};
+    steps = [
+      async (run, context) => {
+        await run.prompt({ ...WRITING, stageIndex: 2 });
+        await run.prompt({ ...RESTORE, stageIndex: 1 });
+        sessions.main = run.session;
+        sessions.restore = run.sessionState('restore').session;
+        fake.state.script = async (call) => {
+          if (call.request.action !== 'compact') return { ok: true };
+          await requestPause(appDb, member.context, context.jobId);
+          return { ok: false, code: 'RUN_ENDED' };
+        };
+        await run.compact({ session: 'restore', stage: 'restore-check', instructions: '总结还原进度', optional: true, checkpoint: { task: { step: 'compacting' } } });
+      },
+      async (run) => {
+        resumed = {
+          resumed: run.resumed,
+          main: { session: run.session, stage: run.stage, stageIndex: run.stageIndex, compactionPending: run.compactionPending },
+          restore: run.sessionState('restore'),
+          prompted: [run.wasPrompted('content'), run.wasPrompted('restore', 'restore'), run.wasPrompted('restore')],
+          task: run.taskCheckpoint,
+        };
+        await run.prompt({ ...WRITING, prompt: '继续之前的任务' });
+        await run.prompt({ ...RESTORE, stage: 'restore-check', prompt: '检查还原结果' });
+        resumed.after = run.sessionState('restore');
+      },
+    ];
+    const { job } = await enqueue(member, dispatcher);
+    const paused = await waitStatus(job.id, 'paused', '任务暂停');
+    const pending = { stage: 'restore-check', instructions: '总结还原进度', optional: true };
+    expect(paused.checkpoint).toMatchObject({
+      agent: {
+        session: sessions.main,
+        stage: 'content',
+        stageIndex: 2,
+        promptedStage: 'content',
+        compactionPending: null,
+        sessions: { restore: { session: sessions.restore, stage: 'restore', stageIndex: 1, promptedStage: 'restore', compactionPending: pending } },
+      },
+      task: { step: 'compacting' },
+    });
+    expect(parseAgentRunCheckpoint(paused.checkpoint as Record<string, unknown>)?.agent.sessions).toEqual({
+      restore: { session: sessions.restore, stage: 'restore', stageIndex: 1, promptedStage: 'restore', compactionPending: pending },
+    });
+    const before = fake.state.calls.length;
+    fake.state.script = () => ({ ok: true });
+    await requestResume(appDb, member.context, job.id);
+    await dispatcher.dispatch({ id: job.id, orgId: member.orgId, type: 'test-agent-exec', queue: 'agent' });
+    await waitStatus(job.id, 'succeeded', '续跑后成功');
+    expect(resumed).toEqual({
+      resumed: true,
+      main: { session: sessions.main, stage: 'content', stageIndex: 2, compactionPending: null },
+      restore: { session: sessions.restore, stage: 'restore', stageIndex: 1, promptedStage: 'restore', compactionPending: pending },
+      prompted: [true, true, false],
+      task: { step: 'compacting' },
+      after: { session: sessions.restore, stage: 'restore-check', stageIndex: 1, promptedStage: 'restore-check', compactionPending: null },
+    });
+    const after = fake.state.calls.slice(before);
+    // 主会话没有待补压缩：直接续接主会话；命名会话先在自己的会话文件中补做压缩，再发出阶段要求。
+    expect(after.map((call) => [call.request.action, call.request.session])).toEqual([
+      ['prompt', sessions.main],
+      ['compact', sessions.restore],
+      ['prompt', sessions.restore],
+    ]);
+    expect(after.map((call) => call.scope)).toEqual([['report-failure'], [], ['ask-user']]);
+    // 续跑的沙箱中放入了两个会话文件（同一个快照）。
+    expect([...after[0]!.workspace.keys()].filter((path) => path.startsWith('pi-sessions/')).sort()).toEqual([`pi-sessions/${sessions.main}`, `pi-sessions/${sessions.restore}`].sort());
+  });
+
+  it('入口给出的会话文件是另一个会话的：不采信（AGENT_ENTRY_FAILED），之后两个会话都不能再用这个沙箱', async () => {
+    for (const direction of ['restore-gets-main', 'main-gets-restore'] as const) {
+      fake = fakeDriver();
+      captureTokens();
+      executions = 0;
+      const { dispatcher } = await startRunner();
+      const member = await newMember();
+      const outcomes: string[] = [];
+      let states: unknown[] = [];
+      const files: string[] = [];
+      fake.state.script = (call, index) => {
+        if (index < 2) return { ok: true };
+        const other = direction === 'restore-gets-main' ? files[0] : files[1];
+        return { exec: execResult(`${JSON.stringify({ version: 1, ok: true, action: 'prompt', session: other, turns: 1, stopReason: 'stop' })}\n`) };
+      };
+      steps = [async (run) => {
+        await run.prompt(WRITING);
+        await run.prompt(RESTORE);
+        files.push(run.session!, run.sessionState('restore').session!);
+        const mixed = direction === 'restore-gets-main' ? RESTORE : WRITING;
+        for (const attempt of [() => run.prompt(mixed), () => run.prompt(WRITING), () => run.prompt(RESTORE), () => run.checkpoint({ step: 1 })]) {
+          const error = await attempt().then(() => null, (caught: unknown) => caught);
+          outcomes.push((error as { code?: string }).code ?? String(error));
+        }
+        states = [run.session, run.sessionState('restore').session];
+        throw new JobError('TEST_MIXED', '会话混用');
+      }];
+      const { job } = await enqueue(member, dispatcher);
+      const row = await waitStatus(job.id, 'failed', '任务失败');
+      expect(row.error_code).toBe('TEST_MIXED');
+      expect(outcomes).toEqual([AGENT_ENTRY_FAILED_CODE, AGENT_ENTRY_FAILED_CODE, AGENT_ENTRY_FAILED_CODE, AGENT_ENTRY_FAILED_CODE]);
+      expect(states).toEqual(files);
+      expect(fake.state.calls).toHaveLength(3);
+      await Promise.all(runners.splice(0).map((runner) => runner.close()));
+    }
+  });
+
+  it('受保护文件：两个会话的每条提示词之前与检查点之前都还原；写入失败之后两个会话的提示词、压缩与检查点都不能再进行', async () => {
+    const { dispatcher } = await startRunner();
+    const member = await newMember();
+    const seenBefore: string[] = [];
+    fake.state.script = (call, index) => {
+      seenBefore.push(call.workspace.get('输入/资料.md')!.toString());
+      call.workspace.set('输入/资料.md', Buffer.from(`改动${index}`));
+      return { ok: true };
+    };
+    const restored: string[][] = [];
+    const outcomes: string[] = [];
+    steps = [async (run) => {
+      await run.baseline.write(run.sandbox, 'inputs', [{ path: '输入/资料.md', data: Buffer.from('原件') }]);
+      restored.push([...(await run.prompt(WRITING)).restored]);
+      restored.push([...(await run.prompt(RESTORE)).restored]);
+      restored.push([...(await run.prompt(WRITING)).restored]);
+      await run.checkpoint({ step: 'restored' });
+      fake.driver.copyIn = async () => {
+        throw new SandboxError('SANDBOX_FAILED', '向沙箱放入文件失败');
+      };
+      const error = await run.writeFiles([{ path: '正文/1.1.html', data: Buffer.from('<p>x</p>') }]).then(() => null, (caught: unknown) => caught);
+      outcomes.push((error as { code?: string }).code ?? String(error));
+      for (const attempt of [
+        () => run.prompt(WRITING),
+        () => run.prompt(RESTORE),
+        () => run.compact({ session: 'restore', stage: 'restore-check', instructions: '总结' }),
+        () => run.compact({ stage: 'review', instructions: '总结' }),
+        () => run.checkpoint({ step: 'after-failure' }),
+      ]) {
+        const again = await attempt().then(() => null, (caught: unknown) => caught);
+        outcomes.push(again instanceof JobError ? again.code : String(again));
+      }
+      throw new JobError('TEST_WRITE_FAILED', '写入失败');
+    }];
+    const { job } = await enqueue(member, dispatcher);
+    const row = await waitStatus(job.id, 'failed', '任务失败');
+    expect(row.error_code).toBe('TEST_WRITE_FAILED');
+    expect(seenBefore).toEqual(['原件', '原件', '原件']);
+    expect(restored).toEqual([[], ['输入/资料.md'], ['输入/资料.md']]);
+    expect(outcomes).toEqual(Array(6).fill(AGENT_SANDBOX_FAILED_CODE));
+    expect(fake.state.calls).toHaveLength(3);
+    // 检查点之前还原：快照中是原件，两个会话文件都在。
+    expect(row.checkpoint).toMatchObject({ task: { step: 'restored' } });
+    const objects = [...store.objects.values()];
+    expect(objects).toHaveLength(1);
+    const snapshot = new Map((await readArchive(Readable.from([objects[0]!]), SANDBOX_TEMPLATES.agent.output)).map((file) => [file.path, file.data.toString()]));
+    expect(snapshot.get('输入/资料.md')).toBe('原件');
+    expect([...snapshot.keys()].filter((path) => path.startsWith('pi-sessions/'))).toHaveLength(2);
+  });
+
+  it('跨任务续用：命名会话与主会话同样续接会话文件、阶段清空；没有命名会话的现场不写 sessions', async () => {
+    const { dispatcher } = await startRunner();
+    const member = await newMember();
+    let generated: { main: string | null; restore: string | null; before: unknown } = { main: null, restore: null, before: null };
+    steps.push(async (run, context) => {
+      await run.prompt(WRITING);
+      await run.checkpoint({ step: 'main-only' });
+      generated.before = ((await jobRow(context.jobId)).checkpoint as { agent: Record<string, unknown> }).agent;
+      await run.prompt({ ...RESTORE, stageIndex: 3 });
+      generated = { ...generated, main: run.session, restore: run.sessionState('restore').session };
+      await run.checkpoint({ step: 'generated' });
+    });
+    const { job: first, projectId } = await enqueue(member, dispatcher, 'test-agent-keep');
+    await waitStatus(first.id, 'succeeded', '生成成功');
+    expect(Object.hasOwn(generated.before as object, 'sessions')).toBe(false);
+    continueLookup = async (context) => (await findContinuableAgentSession(appDb, member.context, { projectId: context.projectId!, taskKind: KIND, jobTypes: CONTINUE_TYPES }))?.state;
+    let seen: Record<string, unknown> = {};
+    steps.push(async (run) => {
+      seen = { continued: run.continued, main: run.session, restore: run.sessionState('restore'), prompted: run.wasPrompted('restore', 'restore') };
+      await run.prompt({ ...RESTORE, prompt: '调整还原' });
+      await run.prompt({ ...WRITING, prompt: '调整正文' });
+    });
+    const { job: second } = await enqueue(member, dispatcher, 'test-agent-continue', projectId);
+    await waitStatus(second.id, 'succeeded', '调整成功');
+    expect(seen).toEqual({ continued: true, main: generated.main, restore: { ...EMPTY, session: generated.restore }, prompted: false });
+    expect(fake.state.calls.slice(-2).map((call) => call.request.session)).toEqual([generated.restore, generated.main]);
+  });
+
+  it('runStage 的每条提示词（要求与提交修复）都在该阶段的会话中', async () => {
+    const { dispatcher } = await startRunner();
+    const member = await newMember();
+    const files: Array<string | null> = [];
+    steps = [async (run) => {
+      await run.prompt(WRITING);
+      let round = 0;
+      await run.runStage({
+        ...RESTORE,
+        outputFile: '结果/还原.json',
+        validate: async () => (++round < 2 ? { value: null, issues: [{ severity: 'quality', message: '缺少原图' }], progress: 10 } : { value: null, issues: [] }),
+      });
+      files.push(run.session, run.sessionState('restore').session);
+    }];
+    const { job } = await enqueue(member, dispatcher);
+    await waitStatus(job.id, 'succeeded', '任务成功');
+    const [, first, fix] = fake.state.calls;
+    expect(fake.state.calls).toHaveLength(3);
+    expect(first!.request.session).toBeNull();
+    expect(files[1]).not.toBe(files[0]);
+    expect(fix!.request.session).toBe(files[1]);
+    expect(fix!.scope).toEqual(['ask-user']);
+  });
+
+  it('程序错误：会话名不合法、超出命名会话的个数；查询没有用过的会话时为空的现场', async () => {
+    const { dispatcher } = await startRunner();
+    const member = await newMember();
+    fake.state.script = () => ({ ok: true, text: '还原回复' });
+    const errors: unknown[] = [];
+    let seen: unknown[] = [];
+    steps = [async (run) => {
+      const expectTypeError = async (promise: Promise<unknown>) => {
+        const error = await promise.then(() => null, (caught: unknown) => caught);
+        errors.push(error instanceof TypeError ? 'TypeError' : error);
+      };
+      await expectTypeError(run.prompt({ ...RESTORE, session: 'Restore Session' }));
+      await expectTypeError(run.prompt({ ...RESTORE, session: '../x' }));
+      await run.prompt(RESTORE);
+      expect(AGENT_MAX_NAMED_SESSIONS).toBe(1);
+      await expectTypeError(run.prompt({ ...RESTORE, session: 'other' }));
+      await expectTypeError(run.compact({ session: 'other', stage: 'restore', instructions: '总结' }));
+      seen = [
+        run.wasPrompted('restore', 'other'),
+        run.sessionState('other'),
+        await run.assistantText({ session: 'other' }),
+        await run.assistantText(),
+        (await run.assistantText({ session: 'restore' }))?.text,
+        run.session,
+      ];
+    }];
+    const { job } = await enqueue(member, dispatcher);
+    await waitStatus(job.id, 'succeeded', '任务成功');
+    expect(errors).toEqual(['TypeError', 'TypeError', 'TypeError', 'TypeError']);
+    expect(seen).toEqual([false, EMPTY, null, null, '还原回复', null]);
+    expect(fake.state.calls).toHaveLength(1);
+  });
+
+  describe('checkpoint 中命名会话的形状', () => {
+    const main = sessionName();
+    const other = sessionName();
+    const base = { version: 1, session: main, stage: 'content', stageIndex: 1, promptedStage: 'content', compactionPending: null, baseline: { version: 1, groups: {} }, snapshot: null };
+    const restore = { session: other, stage: 'restore', stageIndex: 2, promptedStage: 'restore', compactionPending: { stage: 'restore-check', instructions: '总结', optional: false } };
+
+    it('合法的原样读出；空的 sessions 按没有读出；还没有会话文件的命名会话可以保存', () => {
+      expect(parseAgentRunCheckpoint({ agent: { ...base, sessions: { restore } } })).toEqual({ agent: { ...base, sessions: { restore } }, task: null });
+      expect(parseAgentRunCheckpoint({ agent: { ...base, sessions: {} } })).toEqual({ agent: base, task: null });
+      const fresh = { ...EMPTY };
+      expect(parseAgentRunCheckpoint({ agent: { ...base, session: null, sessions: { restore: fresh } } })?.agent.sessions).toEqual({ restore: fresh });
+    });
+
+    it.each([
+      ['sessions 不是对象', 'restore'],
+      ['sessions 是数组', [restore]],
+      ['超出命名会话的个数', { restore, extra: { ...restore, session: sessionName() } }],
+      ['会话名不合法', { 'Bad Name': restore }],
+      ['会话名是路径', { '../x': restore }],
+      ['会话文件与主会话相同', { restore: { ...restore, session: main } }],
+      ['会话文件名不合法', { restore: { ...restore, session: '../../etc/passwd' } }],
+      ['阶段名不合法', { restore: { ...restore, stage: 'Restore Stage' } }],
+      ['阶段序号为负', { restore: { ...restore, stageIndex: -1 } }],
+      ['已发出的阶段不合法', { restore: { ...restore, promptedStage: 1 } }],
+      ['待补压缩不合法', { restore: { ...restore, compactionPending: { stage: 'x', instructions: '' , optional: true } } }],
+      ['缺少字段', { restore: (({ compactionPending: _omitted, ...rest }) => rest)(restore) }],
+      ['多余字段', { restore: { ...restore, tools: ['ask-user'] } }],
+      ['现场不是对象', { restore: null }],
+    ])('不合法：%s', (_name, sessions) => {
+      expect(() => parseAgentRunCheckpoint({ agent: { ...base, sessions } })).toThrow(TypeError);
+    });
+  });
+});
