@@ -1361,6 +1361,22 @@ Agent 在写作阶段写完全部正文与配图后调用 `check-word-count` 统
 - **与桌面版的差异**：底稿的清洗（桌面版原样保存）；桌面版页面统计中的 `restoration_total` / `restoration_completed` 不移植。
 
 
+### 7.79 实现（路线图 8.11d1）：章节重写任务
+
+模块 `server/src/technicalPlan/contentSectionRewriteJob.ts`（取代桌面版 `contentSectionRegenerationTask.cjs` 的 `runContentSectionRegenerationTask`），任务类型 `content-section-rewrite`。接口、重试与修改要求的注入样本随 8.11d2。
+
+- **任务形态**（#168 决定 3）：单独的任务类型，`agent` 队列、`agent-content` 沙箱，上限 `AGENT_TASK_LIMITS.sectionRewrite`（5 元 / 500 轮）；工作区快照的类别与正文生成相同（`technical-plan-content-generation`），首次执行接着正文会话：`contentGenerationSessionTarget` 的任务类型加入章节重写，正文生成或上一次章节重写写下的、与当前快照同一对的现场都可以续用；完成后它的快照成为正文会话的当前快照，之后的正文生成与章节重写接着它。正文会话不存在时失败（“原正文 Agent 会话不存在，无法修改小节”）。与本项目的正文生成互斥：技术方案的任务共用互斥键 `technicalPlanLockKey`。
+- **目标**：参数 `{ nodeId, requirement }`（小写 UUID；修改要求不超过 2000 字，可以为空）。小节须是当前目录中的 AI 生成叶子（“未找到要修改的 AI 正文小节”），工作区中须有它的正文 HTML（“小节 编号 标题 的正文 HTML 不存在，无法修改”），文案与桌面版相同。
+- **阶段**：`section-modification`，提示词与桌面版 `modificationPrompt` 逐字相同（修改要求为空时用桌面版的默认要求），工具为原生工具、`json-validation`、`ask-user`、`request-termination` 与五个配图工具。配图的任务文件与清单在 `任务/单节修改`、`程序清单/单节修改` 子目录（桌面版 `TASK_SUBDIR`）：服务端的配图工具（列出、生成、转图、回填）按 `ContentImageTaskDirs` 读写子目录；入口请求带上 `sectionModification`（沙箱 `protocol.mjs` 解析，`tools.mjs` 的桩说明随之写子目录，与服务端说明逐字相同），预置 Schema 只登记四个配图任务文件。首次执行清空上一次章节重写的任务文件与清单。
+- **受保护文件**：跨任务续用带过来的登记（写作材料、原图副本等）照旧；首次执行把本节以外工作区中的 AI 小节正文整组登记为受保护文件、本节解除，被改动的在提交校验前还原（`protectOtherSections`，同写作阶段）。
+- **提交校验**：按桌面版 `validateSectionOutput` 的顺序检查本节的受限 HTML、结构与图片引用，另按入库规则检查（restricted-html）、引用的工作区图片须有对应的产物、原图与本节有效底稿逐一相同（8.11b2）。
+- **入库**：校验读到的同一份正文，配图引用换成产物 id，经白名单只替换本节正文（`saveContentWritingResult`，带输入签名，同一事务写入本节字数）；对应关系中的产物与本任务创建的图片中没有被任何小节引用的作废。对应关系取来源任务 checkpoint 中的（正文生成的 `writing.images` 或章节重写的 `images`），再按已保存的正文恢复本节引用的配图（8.10d5c）。
+- **Word 转换**：正文入库后关闭沙箱，只转换本节（`convertContentSection`，从 8.10g3 的阶段中提出），成功后带签名写入本节成功状态与运行进度。
+- **运行进度**（与桌面版相同的字段）：开始时 `generation_started`、`target_item_id`、`regenerate_requirement`、阶段 `generating`，Word 输出去掉本节；入库后本节字数与 `sections-completed`；转换中 `word-converting`；转换后 Word 输出加上本节、`word-completed`。日志与桌面版相同（“开始修改小节：…”/“继续修改小节：…”、“小节 HTML 修改完成，准备转换 Word。”、“小节 Word 已更新。”），不写修改要求、正文与模型输出。
+- **续跑**：每条提示词之后保存检查点（签名、小节、对应关系、生成次数；入库后另有 `saved`）；暂停或 worker 失联后接着本任务的会话，修改要求已发出时只发“继续之前的任务”；正文已入库后续跑不再打开沙箱，直接转换 Word。输入签名变化时失败。
+- **与桌面版的差异**：失败时不把本节标为失败（失败记在任务上，同 Web 版正文生成）；输入签名检查；本节文件不存在时提交校验的说明为“小节 HTML 文件不存在”；另加原图与入库规则的检查；没有开发者模式的阶段闸门与 30 分钟的单次时限。
+- **已知事项（8.11d2 处理）**：清理任务作废遗留任务图片时（迁移 0049，#141 决定 1）只把正文生成当作可续用的重试，章节重写失败后遗留的图片 7 天后可能被作废；章节重写的重试随 8.11d2，届时一并决定（涉及清理策略，需用户确认）。
+
 ## 8. 部署架构
 
 ### 8.0 部署位置（已决定，第 9 节第 13、14 项）

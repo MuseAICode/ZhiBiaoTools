@@ -26,7 +26,7 @@ describe('任务类型登记', () => {
     expect(maxAttemptsOf(definition('a', { maxAttempts: 1 }))).toBe(1);
   });
 
-  it('登记的业务任务类型：6.6 的文档解析（parse 队列、可续跑、不调用模型），6.9 的废标检查两类（ai 队列、可续跑、调用模型），6.10 的标书查重（ai 队列、可续跑、不调用模型），6.11 的技术方案两类、6.12 的可研报告四类、6.13a 的知识库文档准备与 6.13b 的知识库匹配（ai 队列、可续跑、调用模型），7.3d 的模板样张（export 队列、可续跑、不调用模型），8.7a 的可研目录生成与 8.7b 的可研目录调整（agent 队列、可续跑、调用模型、Agent 上限与工具、共用的工作区快照、成功后保留），8.7c1 的技术方案全局事实生成与 8.7c2 的全局事实调整、8.7e1 的技术方案目录生成与 8.7d 的技术方案目录调整（agent 队列、可续跑、调用模型、Agent 上限与工具、共用的工作区快照、成功后保留），8.10b1 的技术方案正文生成（agent 队列、可续跑、调用模型、正文生成的上限、agent-content 沙箱、工作区快照、成功后保留）', () => {
+  it('登记的业务任务类型：6.6 的文档解析（parse 队列、可续跑、不调用模型），6.9 的废标检查两类（ai 队列、可续跑、调用模型），6.10 的标书查重（ai 队列、可续跑、不调用模型），6.11 的技术方案两类、6.12 的可研报告四类、6.13a 的知识库文档准备与 6.13b 的知识库匹配（ai 队列、可续跑、调用模型），7.3d 的模板样张（export 队列、可续跑、不调用模型），8.7a 的可研目录生成与 8.7b 的可研目录调整（agent 队列、可续跑、调用模型、Agent 上限与工具、共用的工作区快照、成功后保留），8.7c1 的技术方案全局事实生成与 8.7c2 的全局事实调整、8.7e1 的技术方案目录生成与 8.7d 的技术方案目录调整（agent 队列、可续跑、调用模型、Agent 上限与工具、共用的工作区快照、成功后保留），8.10b1 的技术方案正文生成（agent 队列、可续跑、调用模型、正文生成的上限、agent-content 沙箱、工作区快照、成功后保留），8.11d1 的章节重写（同上，章节重写的上限，快照类别与正文生成相同）', () => {
     expect(JOB_TYPES.map((item) => item.type)).toEqual([
       'document-parse',
       'rejection-items-extraction',
@@ -39,6 +39,7 @@ describe('任务类型登记', () => {
       'outline-generation',
       'outline-adjustment',
       'content-generation',
+      'content-section-rewrite',
       'feasibility-analysis',
       'feasibility-outline',
       'feasibility-outline-adjustment',
@@ -161,6 +162,14 @@ describe('任务类型登记', () => {
     for (const bad of [{}, { regenerate: 'true' }, { regenerate: false, targetItemId: 'x' }, null, []]) {
       expect(() => contentGeneration.parseParams(bad)).toThrow(TypeError);
     }
+    const rewrite = jobTypeRegistry.get('content-section-rewrite')!;
+    expect(rewrite.queue).toBe('agent');
+    expect(rewrite.resumable).toBe(true);
+    expect(rewrite.billable).toBe(true);
+    expect(rewrite.agentLimits).toEqual(AGENT_TASK_LIMITS.sectionRewrite);
+    expect(rewrite.agentTools).toEqual(['ask-user', 'request-termination', 'list-section-images', 'apply-section-images', 'generate-section-images', 'render-html-image', 'render-mermaid-image']);
+    expect(rewrite.agentWorkspace).toEqual({ taskKind: 'technical-plan-content-generation', keepAfterSuccess: true });
+    expect(rewrite.agentSandboxTemplate).toBe('agent-content');
     const adjustment = jobTypeRegistry.get('feasibility-outline-adjustment')!;
     expect(adjustment.queue).toBe('agent');
     expect(adjustment.resumable).toBe(true);

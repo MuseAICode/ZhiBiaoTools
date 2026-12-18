@@ -162,9 +162,18 @@ export const CONTENT_GENERATION_JOB_TYPE = 'content-generation';
 /** 正文生成的工作区快照类别（与桌面版的持久任务 technical-plan-content-generation 对应）。 */
 export const CONTENT_GENERATION_TASK_KIND = 'technical-plan-content-generation';
 
-/** 正文生成接着的会话：上一次正文生成写下的、与当前快照同一对的现场（src/agent/continuation.ts）。 */
+/**
+ * 章节重写（第 8 步 8.11d1，src/technicalPlan/contentSectionRewriteJob.ts；#168 决定 3）：单独的任务类型，agent 队列，接着正文生成的会话，
+ * 快照类别与正文生成相同（完成后它的快照成为正文会话的当前快照，与桌面版共用持久会话相同）。
+ */
+export const SECTION_REWRITE_JOB_TYPE = 'content-section-rewrite';
+
+/**
+ * 正文生成与章节重写接着的会话：上一次正文生成或章节重写写下的、与当前快照同一对的现场（src/agent/continuation.ts；8.11d1 起章节重写
+ * 也写下正文会话的快照）。
+ */
 export function contentGenerationSessionTarget(projectId: string): AgentSessionTarget {
-  return { projectId, taskKind: CONTENT_GENERATION_TASK_KIND, jobTypes: [CONTENT_GENERATION_JOB_TYPE] };
+  return { projectId, taskKind: CONTENT_GENERATION_TASK_KIND, jobTypes: [CONTENT_GENERATION_JOB_TYPE, SECTION_REWRITE_JOB_TYPE] };
 }
 
 /** 失败后可以重试的正文生成任务（8.10b2，见 contentGenerationRetrySourceIn）。 */

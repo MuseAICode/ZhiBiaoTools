@@ -96,6 +96,8 @@ export interface AgentPromptRequest {
   jsonSchemas?: Readonly<Record<string, unknown>>;
   /** 生成配置中的“HTML 配图版式优化”（8.10d5c）：只影响配图工具桩的说明；省略或 false 时不写进请求。 */
   htmlImageOptimization?: boolean;
+  /** 章节重写（8.11d1）：配图工具桩的说明中的任务文件与清单在 单节修改 子目录；省略或 false 时不写进请求。 */
+  sectionModification?: boolean;
 }
 /** 压缩已有会话的上下文（8.6d2）。 */
 export interface AgentCompactRequest {
@@ -186,7 +188,7 @@ function compactFields(request: AgentCompactRequest): Record<string, unknown> {
 }
 
 function promptFields(request: AgentPromptRequest): Record<string, unknown> {
-  const { prompt, session, tools, maxTurns, model, jsonSchemas, htmlImageOptimization } = request;
+  const { prompt, session, tools, maxTurns, model, jsonSchemas, htmlImageOptimization, sectionModification } = request;
   if (typeof prompt !== 'string' || prompt.trim() === '' || prompt.length > AGENT_PROMPT_MAX_CHARS) throw new TypeError('invalid agent prompt');
   if (session !== null && !AGENT_SESSION_FILE_PATTERN.test(session)) throw new TypeError('invalid agent session file');
   const known: readonly string[] = [...AGENT_NATIVE_TOOLS, ...AGENT_LOCAL_TOOLS, ...AGENT_BUSINESS_TOOLS];
@@ -202,6 +204,7 @@ function promptFields(request: AgentPromptRequest): Record<string, unknown> {
     model: limits,
     ...jsonSchemasField(jsonSchemas, tools),
     ...(htmlImageOptimization === true ? { htmlImageOptimization: true } : {}),
+    ...(sectionModification === true ? { sectionModification: true } : {}),
   };
 }
 

@@ -13,6 +13,7 @@ import {
   buildImageSourcePrompt,
   CONTENT_IMAGES_LIST_FILE,
   contentAiImageRequest,
+  contentImagesListFile,
   ContentImageError,
   imageReferenceItemPaths,
   imageSourceLogTitle,
@@ -30,6 +31,7 @@ import {
   type SectionImageJobResult,
 } from '../../src/technicalPlan/contentSectionImages.ts';
 import { contentImageWorkspacePath } from '../../src/technicalPlan/contentSubmission.ts';
+import { SECTION_MODIFICATION_IMAGE_TASK_DIRS } from '../../src/technicalPlan/contentWriting.ts';
 
 type Tool = 'list' | 'apply' | 'generate' | 'renderHtml' | 'renderMermaid';
 interface Case {
@@ -63,6 +65,7 @@ const fixture = JSON.parse(raw.replace(/ENOENT: no such file or directory, open 
   cases: Case[];
   expected: Record<string, Expected>;
   tools: Record<'false' | 'true', { name: string; label: string; description: string }[]>;
+  section_modification_tools: Record<'false' | 'true', { name: string; label: string; description: string }[]>;
   style_prompts: Record<string, string>;
 };
 
@@ -183,6 +186,31 @@ describe('section image tools (desktop parity)', () => {
       );
     }
     expect(sectionImageToolDescriptions(true)['render-html-image']).not.toBe(sectionImageToolDescriptions(false)['render-html-image']);
+  });
+
+  it('章节重写（8.11d1）：任务文件与清单在单节修改子目录时，说明与桌面版相同', () => {
+    for (const optimization of [false, true] as const) {
+      const descriptions = sectionImageToolDescriptions(optimization, SECTION_MODIFICATION_IMAGE_TASK_DIRS);
+      expect(fixture.section_modification_tools[String(optimization) as 'false' | 'true'].map(({ name, label, description }) => ({ name, label, description }))).toEqual(
+        Object.keys(descriptions).map((name) => ({ name, label: SECTION_IMAGE_TOOL_LABELS[name], description: descriptions[name] })),
+      );
+      // 对照组：正文生成的说明不同。
+      for (const name of Object.keys(descriptions)) expect(descriptions[name]).not.toBe(sectionImageToolDescriptions(optimization)[name]);
+    }
+    expect(contentImagesListFile(SECTION_MODIFICATION_IMAGE_TASK_DIRS)).toBe('程序清单/单节修改/正文图片清单.json');
+    expect(contentImagesListFile()).toBe(CONTENT_IMAGES_LIST_FILE);
+  });
+
+  it('章节重写（8.11d1）：图片清单写进单节修改子目录，任务文件的说明按子目录给出', () => {
+    const targets = new Map([['n-1', { id: 'n-1', file: '正文/n-1.html' }]]);
+    const files = new Map([['正文/n-1.html', '<p>正文</p>']]);
+    const output = listSectionImages(targets, undefined, files, new Set(), new Set(), SECTION_MODIFICATION_IMAGE_TASK_DIRS);
+    expect(output.listFile?.path).toBe('程序清单/单节修改/正文图片清单.json');
+    expect(output.text).toMatchObject({ file: '程序清单/单节修改/正文图片清单.json' });
+    expect(listSectionImages(targets, undefined, files, new Set()).listFile?.path).toBe(CONTENT_IMAGES_LIST_FILE);
+    expect(() => readContentImageTask('images', null, SECTION_MODIFICATION_IMAGE_TASK_DIRS.taskDir)).toThrow('请先将任务写入 任务/单节修改/配图生成.json，再调用本工具提交');
+    expect(() => readContentImageTask('applyImages', '{', SECTION_MODIFICATION_IMAGE_TASK_DIRS.taskDir)).toThrow(/^任务\/单节修改\/图片回填\.json 不是有效 JSON/);
+    expect(() => readContentImageTask('images', null)).toThrow('请先将任务写入 任务/配图生成.json，再调用本工具提交');
   });
 
   it('builds the same image prompts as the desktop for every style', () => {

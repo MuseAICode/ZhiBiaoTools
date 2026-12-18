@@ -36,7 +36,7 @@ const yuan = (value: number) => BigInt(value) * UNITS_PER_YUAN;
 export const AGENT_TASK_LIMITS = Object.freeze({
   /** 正文生成（含配图、AI 生图）。 */
   contentGeneration: Object.freeze({ costLimit: yuan(30), turnLimit: 3_000 }),
-  /** 章节重写、原方案还原。 */
+  /** 章节重写（8.11d1；原方案还原计入正文生成的上限，#168 决定 1）。 */
   sectionRewrite: Object.freeze({ costLimit: yuan(5), turnLimit: 500 }),
   /** 技术方案目录 / 全局事实生成与调整、可研目录生成与调整。 */
   outline: Object.freeze({ costLimit: yuan(5), turnLimit: 500 }),

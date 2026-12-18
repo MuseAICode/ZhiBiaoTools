@@ -40,6 +40,7 @@ export function createBusinessToolStubs(options: {
   end: (code: EntryErrorCode) => void;
   workspaceDir?: string;
   htmlImageOptimization?: boolean;
+  sectionModification?: boolean;
 }): BusinessToolStub[];
 
 export function createChildReportFailureTool(options: { Type: unknown; report: (reason: string) => void }): Omit<BusinessToolStub, 'execute'> & {

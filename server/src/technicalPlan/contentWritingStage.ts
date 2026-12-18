@@ -349,7 +349,7 @@ export async function prepareContentWritingMaterials(input: {
  * 时失败（与桌面版开始时的“请先上传原方案，再生成正文”相同）；有效底稿中的原图不是本项目原方案的图片产物时失败（与桌面版“原方案图片
  * 资源缺失”相同）。
  */
-async function prepareOriginalMaterials(input: {
+export async function prepareOriginalMaterials(input: {
   readonly context: JobContext<unknown>;
   readonly projectId: string;
   readonly state: TechnicalPlanState;
@@ -686,7 +686,7 @@ export async function countWrittenSections(run: Pick<AgentRun, 'readFiles'>, tar
  * 工作区中已有的、本轮目标之外的 AI 小节正文登记为受保护文件（桌面版 listSectionFiles + baseline.setGroup，再解除本轮目标）。Web 版
  * 读不了目录，按目录中的 AI 叶子逐个读取：超过读取上限的不登记。
  */
-async function protectOtherSections(run: AgentRun, leaves: readonly LeafContext[], targetIds: ReadonlySet<string>, signal: AbortSignal): Promise<void> {
+export async function protectOtherSections(run: AgentRun, leaves: readonly LeafContext[], targetIds: ReadonlySet<string>, signal: AbortSignal): Promise<void> {
   const others = leaves.filter(({ item }) => !targetIds.has(item.id)).map(({ item }) => ({ id: item.id, number: item.number, title: item.title, file: contentSectionFile(item.id) }));
   const { files } = others.length ? await readContentSectionFiles(run, others) : { files: new Map<string, { size: number; data: Buffer | null }>() };
   const existing = others.flatMap((section) => {

@@ -93,5 +93,11 @@ data.tools = Object.fromEntries([false, true].map((htmlImageOptimization) => [
   String(htmlImageOptimization),
   createContentGenerationImageTools({ htmlImageOptimization }, { Type: stub, workspaceDir: tmpdir() }).map(({ name, label, description }) => ({ name, label, description })),
 ]));
+// 章节重写（8.11d1）：任务文件与清单在 单节修改 子目录（与桌面版 contentSectionRegenerationTask.cjs 传入的 taskDir、listDir 相同）。
+data.section_modification_tools = Object.fromEntries([false, true].map((htmlImageOptimization) => [
+  String(htmlImageOptimization),
+  createContentGenerationImageTools({ htmlImageOptimization, taskDir: '任务/单节修改', listDir: '程序清单/单节修改' }, { Type: stub, workspaceDir: tmpdir() })
+    .map(({ name, label, description }) => ({ name, label, description })),
+]));
 data.style_prompts = Object.fromEntries([...Object.keys(AI_IMAGE_STYLES), 'unknown', ''].map((style) => [style, buildImageStylePrompt('画面', style || undefined)]));
 writeFileSync(casesFile, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
