@@ -169,6 +169,7 @@ import {
   CONTENT_RETRY_UNAVAILABLE_CODE,
   CONTENT_RETRY_UNAVAILABLE_MESSAGE,
 } from './contentGenerationJob.ts';
+import { createContentSectionRewriteJob } from './contentSectionRewriteJob.ts';
 
 export {
   BID_ANALYSIS_JOB_TYPE,
@@ -1628,6 +1629,7 @@ export function createTechnicalPlanJobs(options: TechnicalPlanJobOptions = {}): 
     createOutlineGenerationJob(),
     createOutlineAdjustmentJob(),
     createContentGenerationJob(),
+    createContentSectionRewriteJob(),
   ];
 }
 

@@ -56,7 +56,7 @@ import {
   type ImageReferenceItem,
 } from './contentSectionImages.ts';
 import { CONTENT_SECTION_READ_MAX_BYTES, readContentSectionFiles } from './contentWordCount.ts';
-import { taskFilePath } from './contentWriting.ts';
+import { CONTENT_IMAGE_TASK_DIRS, taskFilePath, type ContentImageTaskDirs } from './contentWriting.ts';
 import { TECHNICAL_PLAN_OUTLINE_NODES_MAX } from './outline.ts';
 
 export { APPLY_SECTION_IMAGES_TOOL, LIST_SECTION_IMAGES_TOOL };
@@ -97,7 +97,6 @@ export const CONTENT_IMAGE_TOOL_RESULT_MAX_BYTES = AGENT_TOOL_REQUEST_RESULT_MAX
 /** 精简结果中每项说明的长度上限。 */
 export const CONTENT_IMAGE_TOOL_COMPACT_ERROR_CHARS = 500;
 
-const APPLY_TASK_FILE = taskFilePath('applyImages');
 const LIST_DETAIL_TOO_LARGE = '所选小节的图片明细过大，请减少 section_ids 分批读取，或不传 section_ids 后按需读取完整清单文件';
 
 const byteLength = (value: unknown): number => Buffer.byteLength(JSON.stringify(value), 'utf8');
@@ -167,11 +166,13 @@ export interface ContentSectionImageToolOptions {
   readonly targets: readonly ContentImageSection[];
   /** 本任务的图片保护（与 check-word-count、generate-sections 共用）：进入保护后两个工具都交回 Agent。 */
   readonly protection: Pick<ContentImageProtection, 'assertToolAllowed'>;
+  /** 任务文件与清单的目录（省略为正文生成的；章节重写为 单节修改 子目录，8.11d1）。 */
+  readonly dirs?: ContentImageTaskDirs;
 }
 
 /** list-section-images 的执行函数（见文件头）。 */
 export function createListSectionImagesExecutor(options: ContentSectionImageToolOptions): AgentLongToolExecutor {
-  const { run, targets, protection } = options;
+  const { run, targets, protection, dirs = CONTENT_IMAGE_TASK_DIRS } = options;
   const byId = new Map(targets.map((target) => [target.id, target]));
   return async ({ args }) => {
     protection.assertToolAllowed(LIST_SECTION_IMAGES_TOOL);
@@ -179,7 +180,7 @@ export function createListSectionImagesExecutor(options: ContentSectionImageTool
     const wanted = (sectionIds ?? [...byId.keys()]).map((id) => byId.get(id)).filter((target): target is ContentImageSection => target !== undefined);
     const { files, existingImages } = await readContentSectionFiles(run, wanted);
     const { texts, tooLarge } = sectionTexts(wanted, files);
-    const output = listSectionImages(byId, sectionIds, texts, existingImages, tooLarge);
+    const output = listSectionImages(byId, sectionIds, texts, existingImages, tooLarge, dirs);
     if (output.listFile) {
       const data = Buffer.from(output.listFile.content, 'utf8');
       await writeInBatches(run, [{ path: output.listFile.path, data }], `${output.listFile.path} 过大，请传 section_ids 分批读取图片明细`);
@@ -191,14 +192,15 @@ export function createListSectionImagesExecutor(options: ContentSectionImageTool
 }
 
 /** 读取回填任务文件（与桌面版 readTaskFile 相同的校验；过大与不是 JSON 时为固定说明，见文件头差异第 2 项）。 */
-async function readApplyTask(run: Pick<AgentRun, 'readFiles'>): Promise<ImageReferenceItem[]> {
-  const file = (await run.readFiles([APPLY_TASK_FILE], { maxFileBytes: CONTENT_IMAGE_TASK_MAX_BYTES, maxTotalBytes: CONTENT_IMAGE_TASK_MAX_BYTES })).get(APPLY_TASK_FILE);
-  if (file && file.data === null) throw new AgentToolRequestRejection(`${APPLY_TASK_FILE} 过大，请分批写入回填项后再次提交`);
+async function readApplyTask(run: Pick<AgentRun, 'readFiles'>, taskDir: string): Promise<ImageReferenceItem[]> {
+  const path = taskFilePath('applyImages', taskDir);
+  const file = (await run.readFiles([path], { maxFileBytes: CONTENT_IMAGE_TASK_MAX_BYTES, maxTotalBytes: CONTENT_IMAGE_TASK_MAX_BYTES })).get(path);
+  if (file && file.data === null) throw new AgentToolRequestRejection(`${path} 过大，请分批写入回填项后再次提交`);
   try {
-    return readContentImageTask('applyImages', file ? file.data!.toString('utf8') : null);
+    return readContentImageTask('applyImages', file ? file.data!.toString('utf8') : null, taskDir);
   } catch (error) {
     if (!(error instanceof ContentImageError)) throw error;
-    if (error.message.startsWith(`${APPLY_TASK_FILE} 不是有效 JSON`)) throw new AgentToolRequestRejection(`${APPLY_TASK_FILE} 不是有效 JSON，请修正后再次提交`);
+    if (error.message.startsWith(`${path} 不是有效 JSON`)) throw new AgentToolRequestRejection(`${path} 不是有效 JSON，请修正后再次提交`);
     throw new AgentToolRequestRejection(error.message);
   }
 }
@@ -223,11 +225,11 @@ export function itemSections(items: readonly Pick<ImageReferenceItem, 'image_id'
 
 /** apply-section-images 的执行函数（见文件头）。 */
 export function createApplySectionImagesExecutor(options: ContentSectionImageToolOptions): AgentLongToolExecutor {
-  const { run, targets, protection } = options;
+  const { run, targets, protection, dirs = CONTENT_IMAGE_TASK_DIRS } = options;
   const byId = new Map(targets.map((target) => [target.id, target]));
   return async () => {
     protection.assertToolAllowed(APPLY_SECTION_IMAGES_TOOL);
-    const items = await readApplyTask(run);
+    const items = await readApplyTask(run, dirs.taskDir);
     if (new Set(items.map((item) => item.image_id)).size !== items.length) throw new AgentToolRequestRejection('同一任务文件中回填的 image_id 不能重复');
     const sections = itemSections(items, byId);
     const { files, existingImages } = await readContentSectionFiles(run, sections, imageReferenceItemPaths(items).filter(isAgentReadablePath));

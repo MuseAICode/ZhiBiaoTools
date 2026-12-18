@@ -116,8 +116,7 @@ export async function runContentWordConversionStage(input: ContentWordConversion
   if (input.conversion?.saved) return input.conversion;
   const { context, projectId, signature } = input;
   const { db, tenant } = context;
-  const objectStore = context.objectStore;
-  if (!objectStore) throw new JobError('EXPORT_UNAVAILABLE', '导出服务暂不可用，请稍后重试');
+  if (!context.objectStore) throw new JobError('EXPORT_UNAVAILABLE', '导出服务暂不可用，请稍后重试');
   const leafById = new Map(input.leaves.map((leaf) => [leaf.item.id, leaf]));
   // 本轮目标按目录顺序（与桌面版正文编排决策中的 targets 相同）。
   const targetSet = new Set(input.targetIds);
@@ -147,19 +146,7 @@ export async function runContentWordConversionStage(input: ContentWordConversion
     if (done.has(item.id)) continue;
     if (context.signal.aborted) throw new JobInterruptedError();
     const section = { number: item.number, title: item.title };
-    let logs: string[];
-    try {
-      const body = await readForJob(() => getSectionBody(db, tenant, projectId, item.id));
-      if (!body) throw new JobError('TECHNICAL_PLAN_CONTENT_INVALID', '正文不存在');
-      const copy = convertibleHtml(body.html);
-      const assets = await readForJob(() => listTechnicalPlanExportImages(db, tenant, projectId, body.imageArtifactIds));
-      const output = await renderContentSectionDocx(context, objectStore, { html: copy.html, exportFormat, assets });
-      logs = contentWordConversionLogs(section, copy, sectionImageWarnings(output.imageWarnings, assets));
-    } catch (error) {
-      // 与桌面版相同：本节失败即任务失败，说明带上小节；中止与暂停类错误原样抛出。
-      if (error instanceof JobError) throw new JobError(error.code, `小节 ${section.number} ${section.title} 转 Word 失败：${error.message}`, { cause: error });
-      throw error;
-    }
+    const logs = await convertContentSection({ context, projectId, exportFormat, nodeId: item.id, section });
     if (context.signal.aborted) throw new JobInterruptedError();
     for (const line of logs) await context.log(line);
     converted = [...converted, item.id];
@@ -175,6 +162,35 @@ export async function runContentWordConversionStage(input: ContentWordConversion
   const finished: ContentWordConversionState = { converted, saved: true };
   await input.checkpoint(finished, CONVERSION_DONE_PROGRESS);
   return finished;
+}
+
+/**
+ * 转换一节入库正文（只检查能否转换、不保存 docx；章节重写的 Word 转换共用，8.11d1）：返回结构修复与图片跳过的日志。失败时说明带上小节
+ * （与桌面版相同），中止与暂停类错误原样抛出。
+ */
+export async function convertContentSection(input: {
+  readonly context: JobContext<unknown>;
+  readonly projectId: string;
+  readonly exportFormat: NonNullable<Awaited<ReturnType<typeof readContentExportFormat>>>;
+  readonly nodeId: string;
+  readonly section: { readonly number: string; readonly title: string };
+}): Promise<string[]> {
+  const { context, projectId, exportFormat, section } = input;
+  const { db, tenant } = context;
+  const objectStore = context.objectStore;
+  if (!objectStore) throw new JobError('EXPORT_UNAVAILABLE', '导出服务暂不可用，请稍后重试');
+  try {
+    const body = await readForJob(() => getSectionBody(db, tenant, projectId, input.nodeId));
+    if (!body) throw new JobError('TECHNICAL_PLAN_CONTENT_INVALID', '正文不存在');
+    const copy = convertibleHtml(body.html);
+    const assets = await readForJob(() => listTechnicalPlanExportImages(db, tenant, projectId, body.imageArtifactIds));
+    const output = await renderContentSectionDocx(context, objectStore, { html: copy.html, exportFormat, assets });
+    return contentWordConversionLogs(section, copy, sectionImageWarnings(output.imageWarnings, assets));
+  } catch (error) {
+    // 与桌面版相同：本节失败即任务失败，说明带上小节；中止与暂停类错误原样抛出。
+    if (error instanceof JobError) throw new JobError(error.code, `小节 ${section.number} ${section.title} 转 Word 失败：${error.message}`, { cause: error });
+    throw error;
+  }
 }
 
 /** 读取材料失败（项目被删除等）时按任务失败处理（与 contentGenerationJob.ts 的 readForJob 相同）。 */

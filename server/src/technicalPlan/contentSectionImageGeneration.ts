@@ -75,6 +75,7 @@ import {
   type SectionImageJob,
 } from './contentSectionImages.ts';
 import { ContentSectionOutputError, extractAiSource } from './contentSectionWriting.ts';
+import { CONTENT_IMAGE_TASK_DIRS } from './contentWriting.ts';
 
 export { GENERATE_SECTION_IMAGES_TOOL };
 
@@ -243,7 +244,7 @@ export function createGenerateSectionImagesExecutor(options: GenerateSectionImag
 
   async function execute(request: AgentToolRequestExecution): Promise<unknown> {
     options.protection.assertToolAllowed(GENERATE_SECTION_IMAGES_TOOL);
-    const jobs = await readSectionImageTask(run, 'images');
+    const jobs = await readSectionImageTask(run, 'images', (options.dirs ?? CONTENT_IMAGE_TASK_DIRS).taskDir);
     const tripped: { error: JobError | null } = { error: null };
     const output = await runSectionImageBatch(options, jobs, request, async (pending, accept) => {
       const keys = new Map(pending.map(({ job }) => [job, contentImageStepKey(job.image_id)]));

@@ -29,8 +29,8 @@ import { migrateToLatest } from '../../src/db/migrator.ts';
 import type { Database, MemberRole } from '../../src/db/schema.ts';
 import type { TenantContext } from '../../src/db/tenant.ts';
 import type { ObjectStore } from '../../src/files/objectStore.ts';
-import { JobError, JobStorageQuotaError, type JobContext } from '../../src/jobs/definitions.ts';
-import { claimJob, finishRun, renewRun, type RunRef } from '../../src/jobs/store.ts';
+import { JobError, JobInterruptedError, JobStorageQuotaError, type JobContext, type JobTypeDefinition } from '../../src/jobs/definitions.ts';
+import { claimJob, finishRun, insertJob, renewRun, type RunOutcome, type RunRef } from '../../src/jobs/store.ts';
 import { CONTENT_GENERATION_JOB_TYPE, createTechnicalPlanJobs } from '../../src/technicalPlan/jobs.ts';
 import { duplicateTemplate, updateTemplate } from '../../src/templates/store.ts';
 import { syncSystemTemplates } from '../../src/templates/system.ts';
@@ -54,9 +54,13 @@ import {
   saveGeneratedOutline,
   saveGenerationConfig,
   saveGlobalFacts,
+  SECTION_REWRITE_JOB_TYPE,
   setOriginalPlan,
+  technicalPlanLockKey,
   updateStep,
 } from '../../src/technicalPlan/store.ts';
+import { createSectionRewritePrompt, SECTION_REWRITE_DEFAULT_REQUIREMENT, SECTION_REWRITE_TASK_ARTIFACT_FILES, SECTION_REWRITE_TOOLS } from '../../src/technicalPlan/contentSectionRewriteJob.ts';
+import { contentSectionFile, taskFilePath } from '../../src/technicalPlan/contentWriting.ts';
 import { fastHasher, sameSiteHeaders, testConfig } from '../helpers.ts';
 import { connect, createTestDatabase, type TestDatabase } from './harness.ts';
 import { testLogger } from './jobFixtures.ts';
@@ -314,6 +318,14 @@ interface AgentOptions {
   restoration?: (workspace: Map<string, string>) => unknown;
   /** 还原的会话已建立、要求还没有记为已发出时失败（8.11c：执行失败）。 */
   failRestoringUnprompted?: boolean;
+  /** 章节重写（8.11d1）的 section-modification 阶段改写工作区（省略时把本节改写为 rewrittenHtml）。 */
+  rewrite?: (workspace: Map<string, string>, file: string) => void;
+  /** 暂停或 worker 失联后续跑（8.11d1）：执行者放入本任务自己的现场；resumedPromptedStage 为其中已发出的阶段。 */
+  resuming?: boolean;
+  resumedPromptedStage?: string;
+  /** 任务的中止信号（8.11d1：章节重写中途中止后续跑）；abortOnClose 时在关闭沙箱时中止。 */
+  abort?: AbortController;
+  abortOnClose?: boolean;
 }
 
 /** 还原的候选小节（restore-targets.md 中的 node_id，按顺序）。 */
@@ -333,6 +345,9 @@ function defaultRestoration(workspace: Map<string, string>) {
   return { assignments, unassigned: [{ start_line: 1, end_line: 1, reason: '文档标题' }] };
 }
 
+/** 章节重写（8.11d1）改写后的本节正文。 */
+const rewrittenHtml = '<!-- app:block -->\n<p id="s_p001">改写后的本节说明，突出施工组织安排。</p>';
+
 /** 写作阶段写出的一节正文（第 n 节）。 */
 const sectionHtml = (n: number) => `<!-- app:block -->\n<p id="s_p001" style="color:red">第 ${n} 节说明<a href="https://example.com">施工组织</a>安排。</p>`;
 
@@ -351,7 +366,7 @@ function scriptedAgent(output: string, save: (checkpoint: Record<string, unknown
     openOptions: [] as unknown[],
     prompts: [] as string[],
     /** 各条提示词的阶段、会话与启用的工具（8.11c）。 */
-    stages: [] as { stage: string; session: string | null; tools: readonly string[]; prompt: string }[],
+    stages: [] as { stage: string; session: string | null; tools: readonly string[]; prompt: string; sectionModification: boolean; outputFile: string; jsonSchemas: string[] }[],
     released: [] as { group: string; paths: string[] }[],
     workspace,
   };
@@ -361,7 +376,7 @@ function scriptedAgent(output: string, save: (checkpoint: Record<string, unknown
   const stateWithSessions = () => (named.size ? { ...agentState, sessions: Object.fromEntries([...named].map(([name, value]) => [name, { ...value }])) } : agentState);
   const run = {
     sandbox: { id: 'sandbox-1' },
-    resumed: false,
+    resumed: options.resuming === true,
     continued: false,
     unavailableProtectedFiles: [],
     taskCheckpoint: null,
@@ -414,7 +429,15 @@ function scriptedAgent(output: string, save: (checkpoint: Record<string, unknown
     },
     async runStage(stage: AgentStageOptions<unknown>) {
       record.prompts.push(stage.prompt);
-      record.stages.push({ stage: stage.stage, session: stage.session ?? null, tools: stage.tools, prompt: stage.prompt });
+      record.stages.push({
+        stage: stage.stage,
+        session: stage.session ?? null,
+        tools: stage.tools,
+        prompt: stage.prompt,
+        sectionModification: stage.sectionModification === true,
+        outputFile: stage.outputFile,
+        jsonSchemas: Object.keys(stage.jsonSchemas ?? {}),
+      });
       if (stage.session !== undefined) {
         named.set(stage.session, { session: named.get(stage.session)?.session ?? `2026-12-15T00-00-00-000Z_${randomUUID()}.jsonl`, stage: stage.stage, stageIndex: stage.stageIndex ?? 0, promptedStage: stage.stage, compactionPending: null });
       } else {
@@ -427,6 +450,9 @@ function scriptedAgent(output: string, save: (checkpoint: Record<string, unknown
       }
       if (stage.stage === 'restoring' && options.fail !== 'restoring-before-output') {
         workspace.set('original-restore-result.json', JSON.stringify((options.restoration ?? defaultRestoration)(workspace)));
+      }
+      if (stage.stage === 'section-modification' && options.fail !== 'section-modification') {
+        (options.rewrite ?? ((files, file) => files.set(file, rewrittenHtml)))(workspace, stage.outputFile);
       }
       if (stage.stage === 'generating') {
         const targets = (JSON.parse(workspace.get('正文编排决策.json')!) as { targets: { id: string; file: string }[] }).targets;
@@ -450,11 +476,13 @@ function scriptedAgent(output: string, save: (checkpoint: Record<string, unknown
     async checkpoint(task: Record<string, unknown> | null) {
       await save({ agent: stateWithSessions(), task });
     },
-    async close() {},
+    async close() {
+      if (options.abortOnClose) options.abort!.abort();
+    },
   };
   const agent: JobAgent = {
     template: 'agent',
-    resuming: false,
+    resuming: options.resuming === true,
     open: async (openOptions?: unknown) => {
       record.opened += 1;
       // 与执行者相同：快照在打开之后（全文重新生成先丢弃旧快照）写下。
@@ -466,7 +494,7 @@ function scriptedAgent(output: string, save: (checkpoint: Record<string, unknown
         retainStages?: boolean;
       };
       run.continued = continueFrom !== undefined;
-      run.promptedStage = continueFrom && retainStages ? continueFrom.promptedStage : null;
+      run.promptedStage = continueFrom && retainStages ? continueFrom.promptedStage : (options.resumedPromptedStage ?? null);
       // 与执行者相同（8.11c）：跨任务续用只续接主会话，失败后重试（retainStages）时命名会话保留。
       named.clear();
       if (continueFrom && retainStages) for (const [name, value] of Object.entries(continueFrom.sessions ?? {})) named.set(name, { ...value });
@@ -498,7 +526,7 @@ async function jobRow(jobId: string) {
 }
 
 /** 认领并执行一次（假 Agent），按结果结束本次执行。 */
-async function execute(member: Member, projectId: string, jobId: string, output: string, agentOptions: AgentOptions = {}) {
+async function execute(member: Member, projectId: string, jobId: string, output: string, agentOptions: AgentOptions = {}, job: JobTypeDefinition<any> = definition) {
   const run = await claim(member, jobId);
   const row = await jobRow(jobId);
   const saveCheckpoint = async (checkpoint: Record<string, unknown>) => {
@@ -509,13 +537,13 @@ async function execute(member: Member, projectId: string, jobId: string, output:
   const context: JobContext<any> = {
     jobId,
     projectId,
-    type: CONTENT_GENERATION_JOB_TYPE,
+    type: job.type,
     attempt: row.attempt,
-    params: definition.parseParams(row.params),
+    params: job.parseParams(row.params),
     checkpoint: row.checkpoint,
     tenant: member.context,
     db: appDb,
-    signal: new AbortController().signal,
+    signal: (agentOptions.abort ?? new AbortController()).signal,
     async setProgress() {},
     saveCheckpoint,
     async log(message) {
@@ -529,11 +557,12 @@ async function execute(member: Member, projectId: string, jobId: string, output:
   };
   let error: unknown = null;
   try {
-    await definition.run(context);
+    await job.run(context);
   } catch (caught) {
     error = caught;
   }
-  const outcome = error === null ? ({ kind: 'succeeded' } as const) : ({ kind: 'failed', code: (error as { code?: string }).code ?? 'JOB_FAILED', message: (error as Error).message } as const);
+  const outcome: RunOutcome =
+    error === null ? { kind: 'succeeded' } : error instanceof JobInterruptedError ? { kind: 'interrupted' } : ({ kind: 'failed', code: (error as { code?: string }).code ?? 'JOB_FAILED', message: (error as Error).message } as const);
   const status = await finishRun(appDb, run, outcome, true);
   return { status, error, record, logs };
 }
@@ -1963,5 +1992,253 @@ describe('原方案还原（8.11c）', () => {
     expect(second.error).toBeNull();
     expect(second.record.stages[0]).toMatchObject({ stage: 'restoring', session: 'restore' });
     expect(second.record.stages[0]!.prompt).toMatch(/^继续同一次原方案还原任务。/);
+  });
+});
+
+describe('章节重写（8.11d1）', () => {
+  const rewriteJob = createTechnicalPlanJobs().find((job) => job.type === SECTION_REWRITE_JOB_TYPE)!;
+
+  /** 正文生成成功的项目（有快照，会话可以续用）；返回正文生成任务与它结束时的工作区。 */
+  async function generated(member: Member) {
+    const projectId = await fixture(member);
+    const snapshot = await insertSnapshot(member, projectId);
+    const started = await call(member, 'POST', planUrl(projectId, '/content-generation'));
+    expect(started.statusCode, started.body).toBe(202);
+    const jobId = started.json().job.id as string;
+    const result = await execute(member, projectId, jobId, planningOutput(LEAVES), { snapshot });
+    expect(result.status).toBe('succeeded');
+    return { projectId, jobId, workspace: result.record.workspace };
+  }
+
+  /** 章节重写的任务（接口随 8.11d2：这里直接入队，互斥键与上限同接口）。 */
+  async function enqueueRewrite(member: Member, projectId: string, nodeId: string, requirement = '') {
+    return (await insertJob(appDb, member.context, { type: SECTION_REWRITE_JOB_TYPE, projectId, lockKey: technicalPlanLockKey(projectId), params: { nodeId, requirement }, agentLimits: AGENT_TASK_LIMITS.sectionRewrite })).id;
+  }
+
+  const rewrite = (member: Member, projectId: string, jobId: string, options: AgentOptions) =>
+    execute(member, projectId, jobId, '', { snapshot: () => insertSnapshot(member, projectId), ...options }, rewriteJob);
+
+  it('接着正文会话修改本节：提示词与工具、子目录的任务文件、本节以外的正文登记保护；只替换本节正文入库，转换本节 Word，运行进度与成功状态；之后的章节重写与正文生成接着它的会话', async () => {
+    const owner = await newOrg();
+    const { projectId, jobId: generationId, workspace } = await generated(owner);
+    const before = await loadTechnicalPlan(appDb, owner.context, projectId);
+    const others = await Promise.all(LEAVES.slice(1).map((id) => getSectionBody(appDb, owner.context, projectId, id)));
+    const file = contentSectionFile(LEAVES[0]!);
+    // 上一次章节重写遗留的任务文件与清单：首次执行清空。
+    for (const path of SECTION_REWRITE_TASK_ARTIFACT_FILES) workspace.set(path, '{}');
+    const jobId = await enqueueRewrite(owner, projectId, LEAVES[0]!, '  精简表述  ');
+    expect(await superuser.selectFrom('agent_job_budgets').select(['cost_limit', 'turn_limit']).where('job_id', '=', jobId).executeTakeFirstOrThrow()).toEqual({
+      cost_limit: String(AGENT_TASK_LIMITS.sectionRewrite.costLimit),
+      turn_limit: AGENT_TASK_LIMITS.sectionRewrite.turnLimit,
+    });
+    conversion.rendered = [];
+    const { status, error, record, logs } = await rewrite(owner, projectId, jobId, {
+      workspace: new Map(workspace),
+      // Agent 同时改动了别的小节：不入库（本节以外的正文登记为受保护文件，执行者在提交校验前还原）。
+      rewrite: (files, output) => {
+        files.set(output, rewrittenHtml);
+        files.set(contentSectionFile(LEAVES[1]!), '<!-- app:block -->\n<p id="s_p001">被改动的其他小节。</p>');
+      },
+    });
+    expect(error).toBeNull();
+    expect(status).toBe('succeeded');
+    // 接着正文生成的会话（跨任务续用，不保留阶段）。
+    const generation = (await jobRow(generationId)).checkpoint as { agent: Record<string, unknown> };
+    expect(record.openOptions).toEqual([{ continueFrom: generation.agent }]);
+    // 阶段、提示词（与桌面版 modificationPrompt 逐字相同，修改要求去掉首尾空白）与工具；配图的任务文件在 单节修改 子目录。
+    const number = /^开始修改小节：(\S+) 总体设计。$/.exec(logs[0]!)![1]!;
+    expect(record.stages).toEqual([
+      {
+        stage: 'section-modification',
+        session: null,
+        tools: SECTION_REWRITE_TOOLS,
+        prompt: createSectionRewritePrompt({ id: LEAVES[0]!, number, title: '总体设计' }, file, '精简表述'),
+        sectionModification: true,
+        outputFile: file,
+        jsonSchemas: (['images', 'renderHtml', 'renderMermaid', 'applyImages'] as const).map((key) => taskFilePath(key, '任务/单节修改')),
+      },
+    ]);
+    expect(SECTION_REWRITE_TASK_ARTIFACT_FILES.some((path) => record.workspace.has(path))).toBe(false);
+    // 本节以外的 AI 小节正文整组登记保护，本节解除。
+    expect(record.groups.get('content-sections')).toEqual(LEAVES.slice(1).map((id) => contentSectionFile(id)));
+    expect(record.released).toContainEqual({ group: 'content-sections', paths: [file] });
+    // 只替换本节正文；其他小节不变。
+    expect((await getSectionBody(appDb, owner.context, projectId, LEAVES[0]!))!.html).toBe(rewrittenHtml);
+    expect(await Promise.all(LEAVES.slice(1).map((id) => getSectionBody(appDb, owner.context, projectId, id)))).toEqual(others);
+    // 本节 Word 转换（入库正文）、成功状态与运行进度（与桌面版相同的字段）。
+    expect(conversion.rendered.map((item) => item.html)).toEqual([rewrittenHtml]);
+    const state = await loadTechnicalPlan(appDb, owner.context, projectId);
+    expect(LEAVES.map((id) => state.contentGenerationSections[id]?.status)).toEqual(['success', 'success', 'success']);
+    const previousWords = before.contentGenerationRuntime!.section_words as Record<string, number>;
+    expect(state.contentGenerationRuntime).toMatchObject({
+      generation_started: true,
+      target_item_id: LEAVES[0],
+      regenerate_requirement: '精简表述',
+      phase: 'word-completed',
+      section_words: { ...previousWords, [LEAVES[0]!]: countReadableWords(rewrittenHtml) },
+      html_output: { word_sections: [...LEAVES.slice(1), LEAVES[0]].map((id) => ({ section_id: id })) },
+    });
+    expect(logs).toEqual([`开始修改小节：${number} 总体设计。`, '小节 HTML 修改完成，准备转换 Word。', '小节 Word 已更新。']);
+    const own = (await jobRow(jobId)).checkpoint as { agent: { snapshot: string }; task: Record<string, unknown> };
+    expect(own.task).toMatchObject({ signature: expect.any(String), nodeId: LEAVES[0], saved: true });
+
+    // 它的快照成为正文会话的当前快照：之后的章节重写接着它（而不是正文生成）。
+    const secondId = await enqueueRewrite(owner, projectId, LEAVES[1]!);
+    const second = await rewrite(owner, projectId, secondId, { workspace: new Map(record.workspace) });
+    expect(second.status).toBe('succeeded');
+    expect(second.record.openOptions).toEqual([{ continueFrom: own.agent }]);
+    // 修改要求为空：用桌面版的默认要求，运行进度中为空。
+    expect(second.record.prompts[0]!.endsWith(`用户修改要求：\n${SECTION_REWRITE_DEFAULT_REQUIREMENT}`)).toBe(true);
+    expect((await loadTechnicalPlan(appDb, owner.context, projectId)).contentGenerationRuntime).toMatchObject({ target_item_id: LEAVES[1], regenerate_requirement: '' });
+    // 之后的正文生成也接着最近一次章节重写的会话。
+    await saveContentSections(appDb, owner.context, projectId, null);
+    const again = await call(owner, 'POST', planUrl(projectId, '/content-generation'), { regenerate: false });
+    expect(again.statusCode, again.body).toBe(202);
+    const latest = (await jobRow(secondId)).checkpoint as { agent: Record<string, unknown> };
+    const next = await execute(owner, projectId, again.json().job.id, planningOutput(LEAVES), { snapshot: () => insertSnapshot(owner, projectId) });
+    expect(next.status).toBe('succeeded');
+    expect(next.record.openOptions).toEqual([{ continueFrom: latest.agent }]);
+  });
+
+  it('与正文生成互斥（同一互斥键）；不能修改：没有正文会话、不是 AI 小节或不在目录中、工作区中没有本节正文（文案与桌面版相同），失败时本节状态不变', async () => {
+    const owner = await newOrg();
+    // 没有正文会话（没有正文生成过）。
+    const fresh = await fixture(owner);
+    const noSession = await rewrite(owner, fresh, await enqueueRewrite(owner, fresh, LEAVES[0]!), {});
+    expect(noSession.status).toBe('failed');
+    expect(noSession.error).toMatchObject({ code: 'TECHNICAL_PLAN_SECTION_REWRITE_SESSION_MISSING', message: '原正文 Agent 会话不存在，无法修改小节' });
+    expect(noSession.record.opened).toBe(0);
+
+    const { projectId, workspace } = await generated(owner);
+    // 正文生成排队中：章节重写入队被互斥键拒绝。
+    const queued = await call(owner, 'POST', planUrl(projectId, '/content-generation'), { regenerate: false });
+    expect(queued.statusCode, queued.body).toBe(202);
+    await expect(enqueueRewrite(owner, projectId, LEAVES[0]!)).rejects.toMatchObject({ code: 'JOB_LOCKED' });
+    await superuser.updateTable('jobs').set({ status: 'cancelled', finished_at: new Date() }).where('id', '=', queued.json().job.id).execute();
+
+    for (const nodeId of [MANUAL, randomUUID()]) {
+      const missing = await rewrite(owner, projectId, await enqueueRewrite(owner, projectId, nodeId), { workspace: new Map(workspace) });
+      expect(missing.error).toMatchObject({ code: 'TECHNICAL_PLAN_SECTION_REWRITE_TARGET_MISSING', message: '未找到要修改的 AI 正文小节' });
+      expect(missing.record.opened).toBe(0);
+    }
+    const withoutFile = new Map(workspace);
+    withoutFile.delete(contentSectionFile(LEAVES[2]!));
+    const noHtml = await rewrite(owner, projectId, await enqueueRewrite(owner, projectId, LEAVES[2]!), { workspace: withoutFile });
+    expect(noHtml.status).toBe('failed');
+    expect(noHtml.error).toMatchObject({ code: 'TECHNICAL_PLAN_SECTION_REWRITE_HTML_MISSING', message: expect.stringMatching(/^小节 \S+ 售后服务 的正文 HTML 不存在，无法修改$/) });
+    expect(noHtml.record.prompts).toEqual([]);
+    // 阶段中失败：正文与本节状态不变（与 Web 版正文生成相同，失败记在任务上）。
+    const body = await getSectionBody(appDb, owner.context, projectId, LEAVES[2]!);
+    const failed = await rewrite(owner, projectId, await enqueueRewrite(owner, projectId, LEAVES[2]!), { workspace: new Map(workspace), fail: 'section-modification' });
+    expect(failed.status).toBe('failed');
+    expect(await getSectionBody(appDb, owner.context, projectId, LEAVES[2]!)).toEqual(body);
+    expect((await loadTechnicalPlan(appDb, owner.context, projectId)).contentGenerationSections[LEAVES[2]!]?.status).toBe('success');
+  });
+
+  it('配图：按已保存的正文恢复本节引用的配图，入库时换成产物 id；本任务创建、未被引用的配图作废', async () => {
+    const owner = await newOrg();
+    const { projectId, workspace } = await generated(owner);
+    const image = async (content: string, jobId: string | null) =>
+      (await writeArtifact(appDb, owner.context, memoryStore, { kind: 'image', name: 'content-image-001.png', mime: 'image/png', projectId, jobId }, Buffer.from(content, 'utf8'))).id;
+    const figure = (ref: string) =>
+      `<!-- app:block -->\n<figure id="s_f001" data-app-generation="aiImage" data-app-size="wide" data-app-fit="contain"><template data-app-role="prompt">提示</template><img alt="图" data-app-asset-ref="${ref}"><figcaption>图 1</figcaption></figure>`;
+    const kept = await image('已保存的配图', null);
+    const signature = await contentGenerationInputSignature(appDb, owner.context, projectId);
+    const runtime = (await loadTechnicalPlan(appDb, owner.context, projectId)).contentGenerationRuntime!;
+    expect(await saveContentWritingResult(appDb, owner.context, projectId, { bodies: [{ nodeId: LEAVES[0]!, html: figure(kept) }], runtime }, signature)).toEqual({ supersededImages: 0 });
+    // 工作区：本节引用的配图与已保存的产物内容相同。
+    const path = `图片/${randomUUID()}.png`;
+    const file = contentSectionFile(LEAVES[0]!);
+    workspace.set(file, figure(path));
+    workspace.set(path, '已保存的配图');
+    const jobId = await enqueueRewrite(owner, projectId, LEAVES[0]!);
+    const orphan = await image('本任务生成、未被引用的配图', jobId);
+    const html = `${figure(path)}\n\n<!-- app:block -->\n<p id="s_p001">配图说明。</p>`;
+    const { status, error, logs } = await rewrite(owner, projectId, jobId, { workspace: new Map(workspace), rewrite: (files, output) => files.set(output, html) });
+    expect(error).toBeNull();
+    expect(status).toBe('succeeded');
+    const body = (await getSectionBody(appDb, owner.context, projectId, LEAVES[0]!))!;
+    expect(body.imageArtifactIds).toEqual([kept]);
+    expect(body.html).toBe(html.replace(path, kept));
+    const rows = await superuser.selectFrom('artifacts').select(['id', 'superseded_at']).where('id', 'in', [kept, orphan]).execute();
+    expect(Object.fromEntries(rows.map((row) => [row.id, row.superseded_at !== null]))).toEqual({ [kept]: false, [orphan]: true });
+    expect(logs).toContain('本次生成、未被正文引用的 1 张配图已作废。');
+  });
+
+  it('续跑：修改要求已发出后中止，续跑接着本任务的会话只发“继续之前的任务”、不再清空与登记；正文入库后中止，续跑不再打开沙箱，直接转换 Word', async () => {
+    const owner = await newOrg();
+    const { projectId, workspace } = await generated(owner);
+    const file = contentSectionFile(LEAVES[0]!);
+    const jobId = await enqueueRewrite(owner, projectId, LEAVES[0]!, '补充');
+    const abort = new AbortController();
+    const first = await rewrite(owner, projectId, jobId, { workspace: new Map(workspace), abort, rewrite: (files, output) => (files.set(output, rewrittenHtml), abort.abort()) });
+    expect(first.error).toBeInstanceOf(JobInterruptedError);
+    expect(first.status).toBe('queued');
+    const paused = (await jobRow(jobId)).checkpoint as { agent: Record<string, unknown>; task: Record<string, unknown> };
+    expect(paused.task).toMatchObject({ nodeId: LEAVES[0] });
+    expect(paused.task.saved).toBeUndefined();
+    expect((await getSectionBody(appDb, owner.context, projectId, LEAVES[0]!))!.html).not.toBe(rewrittenHtml);
+
+    // 续跑：本任务的现场（修改要求已发出），接着改写后入库；中止于关闭沙箱之后。
+    const stopAfterSave = new AbortController();
+    const second = await rewrite(owner, projectId, jobId, {
+      workspace: new Map([...first.record.workspace, [SECTION_REWRITE_TASK_ARTIFACT_FILES[0]!, '{}']]),
+      resuming: true,
+      resumedPromptedStage: 'section-modification',
+      abort: stopAfterSave,
+      abortOnClose: true,
+    });
+    expect(second.error).toBeInstanceOf(JobInterruptedError);
+    expect(second.record.openOptions).toEqual([{}]);
+    expect(second.record.prompts).toEqual(['继续之前的任务']);
+    expect(second.logs).toEqual([`继续修改小节：${/^开始修改小节：(\S+ 总体设计)。$/.exec(first.logs[0]!)![1]}。`, '小节 HTML 修改完成，准备转换 Word。']);
+    // 续跑不再清空任务文件、不再登记保护。
+    expect(second.record.workspace.has(SECTION_REWRITE_TASK_ARTIFACT_FILES[0]!)).toBe(true);
+    expect(second.record.groups.size).toBe(0);
+    expect((await getSectionBody(appDb, owner.context, projectId, LEAVES[0]!))!.html).toBe(rewrittenHtml);
+    expect(((await jobRow(jobId)).checkpoint as { task: Record<string, unknown> }).task).toMatchObject({ saved: true });
+    expect((await loadTechnicalPlan(appDb, owner.context, projectId)).contentGenerationRuntime).toMatchObject({ phase: 'sections-completed' });
+
+    // 正文已入库：不再打开沙箱，只转换本节。
+    conversion.rendered = [];
+    const third = await rewrite(owner, projectId, jobId, { workspace: new Map(), resuming: true });
+    expect(third.error).toBeNull();
+    expect(third.status).toBe('succeeded');
+    expect(third.record.opened).toBe(0);
+    expect(conversion.rendered.map((item) => item.html)).toEqual([rewrittenHtml]);
+    expect(third.logs.at(-1)).toBe('小节 Word 已更新。');
+    expect(file).toBe(contentSectionFile(LEAVES[0]!));
+    expect((await loadTechnicalPlan(appDb, owner.context, projectId)).contentGenerationRuntime).toMatchObject({ phase: 'word-completed' });
+  });
+
+  it('正文生成在 Word 转换中失败、可以重试：修改失败的小节后入库与转换，正文生成不再可以重试（最近的会话已是章节重写的）；输入变化后续跑失败', async () => {
+    const owner = await newOrg();
+    const projectId = await fixture(owner);
+    const snapshot = await insertSnapshot(owner, projectId);
+    const started = await call(owner, 'POST', planUrl(projectId, '/content-generation'));
+    conversion.fail = '第 2 节说明';
+    let failed;
+    try {
+      failed = await execute(owner, projectId, started.json().job.id, planningOutput(LEAVES), { snapshot });
+    } finally {
+      conversion.fail = null;
+    }
+    expect(failed.status).toBe('failed');
+    expect((await loadTechnicalPlan(appDb, owner.context, projectId)).contentGenerationRetryable).toBe(true);
+    const fixed = await rewrite(owner, projectId, await enqueueRewrite(owner, projectId, LEAVES[1]!), { workspace: new Map(failed.record.workspace) });
+    expect(fixed.status).toBe('succeeded');
+    const state = await loadTechnicalPlan(appDb, owner.context, projectId);
+    expect(state.contentGenerationSections[LEAVES[1]!]?.status).toBe('success');
+    expect(state.contentGenerationRetryable).toBe(false);
+
+    // 修改要求已发出后中止，其间全局事实变化：续跑失败，正文不入库。
+    const jobId = await enqueueRewrite(owner, projectId, LEAVES[0]!);
+    const abort = new AbortController();
+    await rewrite(owner, projectId, jobId, { workspace: new Map(fixed.record.workspace), abort, rewrite: () => abort.abort() });
+    await saveGlobalFacts(appDb, owner.context, projectId, [{ id: 'g1', title: '工期', content: '200 天' }]);
+    const resumed = await rewrite(owner, projectId, jobId, { workspace: new Map(fixed.record.workspace), resuming: true, resumedPromptedStage: 'section-modification' });
+    expect(resumed.status).toBe('failed');
+    expect(resumed.error).toMatchObject({ code: 'TECHNICAL_PLAN_INPUT_CHANGED' });
+    expect(resumed.record.opened).toBe(0);
   });
 });

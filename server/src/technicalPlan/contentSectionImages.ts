@@ -23,7 +23,7 @@ import { parseFragment, type DefaultTreeAdapterTypes } from 'parse5';
 import { AI_IMAGE_STYLES, buildImageStylePrompt } from './aiImageStyles.ts';
 import { compactResults } from './contentSectionWriting.ts';
 import { contentImageWorkspacePath } from './contentSubmission.ts';
-import { CONTENT_TASK_FILE_SCHEMAS, TASK_FILE_WRITING, taskFilePath, type ContentTaskFileKey } from './contentWriting.ts';
+import { CONTENT_IMAGE_TASK_DIRS, CONTENT_TASK_FILE_SCHEMAS, TASK_FILE_WRITING, taskFilePath, type ContentImageTaskDirs, type ContentTaskFileKey } from './contentWriting.ts';
 import { attribute, childrenOf, closest, descendants, isElement } from './htmlStructure.ts';
 
 type Element = DefaultTreeAdapterTypes.Element;
@@ -32,6 +32,11 @@ type ElementLocation = NonNullable<Element['sourceCodeLocation']>;
 
 /** 正文图片清单（与桌面版 LIST_FILES.images 相同）。 */
 export const CONTENT_IMAGES_LIST_FILE = '程序清单/正文图片清单.json';
+
+/** 清单目录下的正文图片清单（章节重写在 程序清单/单节修改 下，与桌面版 `${listDir}/正文图片清单.json` 相同，8.11d1）。 */
+export function contentImagesListFile(dirs: ContentImageTaskDirs = CONTENT_IMAGE_TASK_DIRS): string {
+  return `${dirs.listDir}/正文图片清单.json`;
+}
 
 /** 配图的业务工具名（与桌面版相同）。 */
 export const LIST_SECTION_IMAGES_TOOL = 'list-section-images';
@@ -278,7 +283,9 @@ export function listSectionImages(
   files: ReadonlyMap<string, string | null>,
   existingFiles: ReadonlySet<string>,
   tooLarge: ReadonlySet<string> = new Set(),
+  dirs: ContentImageTaskDirs = CONTENT_IMAGE_TASK_DIRS,
 ): SectionImagesListOutput {
+  const listFile = contentImagesListFile(dirs);
   const parsed: SectionImage[] = [];
   const results = (sectionIds ?? [...targets.keys()]).map((id): SectionImagesListResult => {
     try {
@@ -314,11 +321,11 @@ export function listSectionImages(
   const errors = results.filter((result) => result.status !== 'success');
   return {
     text: {
-      file: CONTENT_IMAGES_LIST_FILE,
+      file: listFile,
       summary: { ...counts, missing_caption_count: missing_caption.length, missing_fit_count: missing_fit.length, missing_asset_count: missing_asset.length },
       ...(errors.length ? { errors } : {}),
     },
-    listFile: { path: CONTENT_IMAGES_LIST_FILE, content: JSON.stringify({ summary, results: shown }, null, 2) },
+    listFile: { path: listFile, content: JSON.stringify({ summary, results: shown }, null, 2) },
     summary,
     results,
   };
@@ -607,11 +614,14 @@ const validators = {
   applyImages: ajv.compile(CONTENT_TASK_FILE_SCHEMAS.applyImages),
 } as const;
 
-/** 读取配图的任务文件（与桌面版 readTaskFile 相同）：content 为文件内容，不存在时为 null；结构错误交回 Agent 修正。 */
-export function readContentImageTask(key: 'applyImages', content: string | null): ImageReferenceItem[];
-export function readContentImageTask(key: Exclude<ContentImageTaskKey, 'applyImages'>, content: string | null): SectionImageJob[];
-export function readContentImageTask(key: ContentImageTaskKey, content: string | null): ImageReferenceItem[] | SectionImageJob[] {
-  const file = taskFilePath(key);
+/**
+ * 读取配图的任务文件（与桌面版 readTaskFile 相同）：content 为文件内容，不存在时为 null；结构错误交回 Agent 修正。taskDir 为任务文件目录
+ * （章节重写为 任务/单节修改，8.11d1）。
+ */
+export function readContentImageTask(key: 'applyImages', content: string | null, taskDir?: string): ImageReferenceItem[];
+export function readContentImageTask(key: Exclude<ContentImageTaskKey, 'applyImages'>, content: string | null, taskDir?: string): SectionImageJob[];
+export function readContentImageTask(key: ContentImageTaskKey, content: string | null, taskDir: string = CONTENT_IMAGE_TASK_DIRS.taskDir): ImageReferenceItem[] | SectionImageJob[] {
+  const file = taskFilePath(key, taskDir);
   if (content === null) throw new ContentImageError(`请先将任务写入 ${file}，再调用本工具提交`);
   let value: unknown;
   try {
@@ -642,13 +652,16 @@ export const SECTION_IMAGE_TOOL_LABELS: Readonly<Record<string, string>> = Objec
   [RENDER_MERMAID_IMAGE_TOOL]: '批量 Mermaid 转图片',
 });
 
-/** 五个配图工具的说明（与桌面版相同；htmlImageOptimization 为生成配置中的“HTML 配图版式优化”）。 */
-export function sectionImageToolDescriptions(htmlImageOptimization: boolean): Readonly<Record<string, string>> {
-  const taskFile = taskFilePath;
+/**
+ * 五个配图工具的说明（与桌面版相同；htmlImageOptimization 为生成配置中的“HTML 配图版式优化”，dirs 为任务文件与清单的目录，章节重写为
+ * 单节修改 子目录，8.11d1）。
+ */
+export function sectionImageToolDescriptions(htmlImageOptimization: boolean, dirs: ContentImageTaskDirs = CONTENT_IMAGE_TASK_DIRS): Readonly<Record<string, string>> {
+  const taskFile = (key: ContentTaskFileKey) => taskFilePath(key, dirs.taskDir);
   const render = (kind: 'html' | 'mermaid') =>
     `读取 ${taskFile(kind === 'html' ? 'renderHtml' : 'renderMermaid')} 中的全部转图任务并提交，格式为 {"images":[{"image_id":"沿用源码生成时的 image_id","source_file":"当前工作区内的源码相对路径，如 图片/实施流程.${kind === 'html' ? 'html' : 'mmd'}"${kind === 'html' ? ',"frame_size":"与正文 figure 的 data-app-size 一致"' : ''}}]}，源码使用 UTF-8，不带 Markdown 围栏。${kind === 'html' ? 'frame_size 设计尺寸：square=1240×1240，wide=1240×827，tall=1240×1653，panorama=1240×698，尺寸包含四周40px内边距；按此尺寸编写 HTML，程序以 body 为固定画布截图并以2倍像素输出。' : ''}${SKIP_NOTE}${TASK_FILE_WRITING}由现有本地渲染队列控制并发并转为 PNG。每张成功后程序立即回填正文图片引用。返回 total、applied、skipped 和 unresolved，unresolved 只列未成功或回填失败的项及其 status、源码路径、error 或 apply_error。${kind === 'html' && htmlImageOptimization ? '返回 needs_repair 时，按 layout_issues 修改源码后重新渲染，直到成功。' : ''}只对失败或需要修正的项修改源码后重新提交，保留其他结果。`;
   return {
-    [LIST_SECTION_IMAGES_TOOL]: `读取本轮目标小节的最新 HTML，整理每张图片的 image_id、生成方式、比例、适配方式、提示词、图注、当前引用及文件存在状态；没有图片的小节不列出。不传 section_ids 时读取全部目标，完整清单写入 ${CONTENT_IMAGES_LIST_FILE}，返回 summary：本轮新增图片数、生成方式分布、各布局组数，以及缺少图注、data-app-fit 或有效引用的图片数量；具体 image_id 见清单文件中的 summary，布局核对和分布统计直接使用 summary。传 section_ids 时只读取这些小节，直接返回其图片明细，不改写清单文件。image_id 原样传给图片工具及回填工具，不自行拼接。reused_original 为原方案图片，只复用、不重新生成。`,
+    [LIST_SECTION_IMAGES_TOOL]: `读取本轮目标小节的最新 HTML，整理每张图片的 image_id、生成方式、比例、适配方式、提示词、图注、当前引用及文件存在状态；没有图片的小节不列出。不传 section_ids 时读取全部目标，完整清单写入 ${contentImagesListFile(dirs)}，返回 summary：本轮新增图片数、生成方式分布、各布局组数，以及缺少图注、data-app-fit 或有效引用的图片数量；具体 image_id 见清单文件中的 summary，布局核对和分布统计直接使用 summary。传 section_ids 时只读取这些小节，直接返回其图片明细，不改写清单文件。image_id 原样传给图片工具及回填工具，不自行拼接。reused_original 为原方案图片，只复用、不重新生成。`,
     [APPLY_SECTION_IMAGES_TOOL]: `图片工具已自动回填成功图片，本工具只用于重试 applied=false 的项或修复原图引用。读取 ${taskFile('applyImages')} 中的全部回填项并提交，格式为 {"images":[{"image_id":"清单标识","asset_ref":"图片工具返回的 asset_ref","previous_asset_ref":"图片工具返回的 previous_asset_ref 或清单中的原引用，未填写时为空字符串"}]}。${TASK_FILE_WRITING}按小节合并保存，只修改 img 的 data-app-asset-ref。引用已变化则先刷新清单；同一地址重复提交不会重复修改。未成功的项不要写入，原图直接复用。返回 total、success 和 unresolved（回填失败的项及原因），只在本次所需回填全部成功后标记任务完成。`,
     [GENERATE_SECTION_IMAGES_TOOL]: `读取 ${taskFile('images')} 中的全部图片任务并提交生成，格式为 {"images":[{"image_id":"清单标识","kind":"ai/html/mermaid","prompt":"…"}]}。image_id 原样使用正文图片清单标识，文件内唯一；kind 为 ai、html 或 mermaid。AI 项 prompt 按主体、可见元素、视角景别与构图、环境光线依次正向描述画面，写出区分本图的具体视觉元素，保留与正文画框一致的宽高比例及构图方向；画面形式由 style 决定，不写冲突的风格描述，品牌、水印和无关文字的限制由程序统一追加，无须重复罗列。AI 项必填 size：逐图依据正文 data-app-size 选择对应比例的具体尺寸，square=1:1、wide=3:2、tall=3:4、panorama=16:9，gpt-image-2-1k 模型的 tall 使用 768x1024，不得传画框名称或省略尺寸；必填 style，按该图 template 中注明的画面形式选择：${AI_IMAGE_STYLE_OPTIONS}；可选 title 为简短图名。HTML/Mermaid 项 prompt 写明图片表达目的、准确内容和数据，保留与正文画框一致的宽高比例及构图方向，不只给文件路径或要求模型检索；HTML 项必填 frame_size，与正文 figure 的 data-app-size 一致。${SKIP_NOTE}${TASK_FILE_WRITING}AI 使用生图队列，HTML/Mermaid 使用文本队列生成源码，每张源码完成后立即进入对应本地渲染队列；超限自动排队。每张成功后程序立即回填正文图片引用，无须再调用回填工具。返回 total、applied（本次成功并回填的数量）、skipped（已有图片跳过的数量）和 unresolved；unresolved 只列未成功或回填失败的项，含 status、stage、asset_ref、source_file、error，回填失败另有 apply_error 与 previous_asset_ref，可刷新清单后用回填工具重试。${htmlImageOptimization ? 'HTML 返回 needs_repair 时，按 layout_issues 修改源码后转图，直到成功。' : ''}有 source_file 的失败项直接修复并调用 render 工具，不重新生成源码；无源码的失败项才重试生成。暂停结果保留已完成产物，恢复仅补未完成项。`,
     [RENDER_HTML_IMAGE_TOOL]: render('html'),
