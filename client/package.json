@@ -196,7 +196,7 @@
     "jsdom": "29.1.1",
     "patch-package": "^8.0.1",
     "typescript": "^5.9.2",
-    "vite": "^7.1.7",
+    "vite": "^7.3.8",
     "vitest": "4.1.11",
     "wait-on": "^8.0.4"
   },
