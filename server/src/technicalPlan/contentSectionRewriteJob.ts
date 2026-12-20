@@ -1,10 +1,10 @@
 // 技术方案的章节重写任务（路线图第 8 步 8.11d1；docs/SERVER_DESIGN.md 第 7.79 节），取代桌面版 contentSectionRegenerationTask.cjs 的
-// runContentSectionRegenerationTask（页面上的“修改小节”，接口随 8.11d2）：
+// runContentSectionRegenerationTask（页面上的“修改小节”，接口与重试见 8.11d2）：
 // - 任务形态（#168 决定 3）：单独的任务类型 content-section-rewrite，agent 队列、agent-content 沙箱，上限按 AGENT_TASK_LIMITS.sectionRewrite；
 //   快照类别与正文生成相同，首次执行接着正文会话（正文生成或上一次章节重写写下的、与当前快照同一对的现场，store.ts 的
 //   contentGenerationSessionTarget），完成后它的快照成为正文会话的当前快照（之后的正文生成与章节重写接着它）。正文会话不存在时失败
 //   （“原正文 Agent 会话不存在，无法修改小节”，与桌面版相同）。与本项目的正文生成互斥：技术方案的任务共用同一个互斥键
-//   （technicalPlanLockKey，入队随 8.11d2）；
+//   （technicalPlanLockKey，入队见 8.11d2 的 startSectionRewrite）；
 // - 目标：参数中的小节须是当前目录中的 AI 生成叶子（“未找到要修改的 AI 正文小节”），工作区中须有它的正文 HTML（“小节 编号 标题 的正文
 //   HTML 不存在，无法修改”），文案与桌面版相同；
 // - 阶段 section-modification（与桌面版相同）：提示词与桌面版 modificationPrompt 逐字相同（修改要求为空时用桌面版的默认要求），工具为
@@ -24,6 +24,10 @@
 //   正文入库后本节字数与阶段 sections-completed，转换中 word-converting，转换后 Word 输出加上本节、阶段 word-completed；
 // - 可续跑：每条提示词之后保存检查点（签名、小节、对应关系、生成次数；正文入库后另有 saved），暂停或 worker 失联后续接本任务的会话，修改
 //   要求已发出时只发“继续之前的任务”；正文已入库后续跑不再打开沙箱，直接转换 Word。
+// - 失败后重试（8.11d2，docs/SERVER_DESIGN.md 第 7.80 节；桌面版 retryFailedSections 的“继续修改小节”）：参数带 retryOf 的新任务
+//   首次执行时核对失败任务仍是正文会话当前的现场、签名不变（sectionRewriteRetrySource；否则 RETRY_UNAVAILABLE 失败、不打开沙箱），
+//   沿用它的小节、修改要求与任务状态：修改要求已发出时接着它的会话（retainStages，保留阶段与受保护文件的登记），只发“继续之前的任务”；
+//   正文已入库的（Word 转换失败）不打开沙箱，检查点带上失败任务的 Agent 现场后只转换本节。
 //
 // 与桌面版的差异：
 // 1. 失败时本节的生成状态不改为失败（与 Web 版正文生成相同，失败记在任务上）；桌面版把本节写为 error；
@@ -92,6 +96,7 @@ import {
   saveContentWordConversion,
   saveContentWritingResult,
   SECTION_REWRITE_JOB_TYPE,
+  sectionRewriteRetrySource,
   type TechnicalPlanState,
 } from './store.ts';
 
@@ -140,6 +145,10 @@ const SECTION_REWRITE_BUSINESS_TOOLS = [
 export const SECTION_REWRITE_TARGET_MISSING = { code: 'TECHNICAL_PLAN_SECTION_REWRITE_TARGET_MISSING', message: '未找到要修改的 AI 正文小节' } as const;
 export const SECTION_REWRITE_SESSION_MISSING = { code: 'TECHNICAL_PLAN_SECTION_REWRITE_SESSION_MISSING', message: '原正文 Agent 会话不存在，无法修改小节' } as const;
 export const SECTION_REWRITE_HTML_MISSING_CODE = 'TECHNICAL_PLAN_SECTION_REWRITE_HTML_MISSING';
+export const SECTION_REWRITE_RETRY_UNAVAILABLE = {
+  code: 'TECHNICAL_PLAN_SECTION_REWRITE_RETRY_UNAVAILABLE',
+  message: '没有可以重试的小节修改任务（原正文会话不存在或输入已变化），请重新修改小节',
+} as const;
 const INPUT_CHANGED_MESSAGE = '招标文件、解析结果、原方案、目录、生成配置或全局事实已变化，本次结果已丢弃，请重新开始';
 const CHECKPOINT_INVALID_MESSAGE = '章节重写的检查点不可用，请重新开始';
 
@@ -151,14 +160,18 @@ export interface ContentSectionRewriteParams {
   nodeId: string;
   /** 用户的修改要求（纯文本，可以为空：用默认要求）。 */
   requirement: string;
+  /** 失败后重试（8.11d2）：要重试的失败任务；小节与修改要求沿用它的。 */
+  retryOf?: string;
 }
 
 export function parseContentSectionRewriteParams(raw: unknown): ContentSectionRewriteParams {
   if (!isPlainRecord(raw)) throw new TypeError('章节重写任务参数不合法');
-  const { nodeId, requirement, ...rest } = raw;
+  const { nodeId, requirement, retryOf, ...rest } = raw;
   if (Object.keys(rest).length > 0 || typeof nodeId !== 'string' || !UUID_PATTERN.test(nodeId)) throw new TypeError('章节重写任务参数不合法');
-  if (typeof requirement !== 'string' || requirement.length > SECTION_REWRITE_REQUIREMENT_MAX) throw new TypeError('章节重写任务参数不合法');
-  return { nodeId, requirement };
+  // 长度按字符（码点）计，与接口相同。
+  if (typeof requirement !== 'string' || [...requirement].length > SECTION_REWRITE_REQUIREMENT_MAX) throw new TypeError('章节重写任务参数不合法');
+  if (retryOf !== undefined && (typeof retryOf !== 'string' || !UUID_PATTERN.test(retryOf))) throw new TypeError('章节重写任务参数不合法');
+  return { nodeId, requirement, ...(retryOf !== undefined ? { retryOf } : {}) };
 }
 
 /** 章节重写的提示词（与桌面版 modificationPrompt 逐字相同）。 */
@@ -184,6 +197,10 @@ export interface SectionRewriteTaskState {
 
 function invalidCheckpoint(): JobError {
   return new JobError('TECHNICAL_PLAN_FAILED', CHECKPOINT_INVALID_MESSAGE);
+}
+
+function retryUnavailable(): JobError {
+  return new JobError(SECTION_REWRITE_RETRY_UNAVAILABLE.code, SECTION_REWRITE_RETRY_UNAVAILABLE.message);
 }
 
 function inputChanged(): JobError {
@@ -313,31 +330,52 @@ export function createContentSectionRewriteJob(options: { readonly imageServices
       const current = await readForJob(() => contentGenerationInputSignature(db, tenant, projectId));
       const state = await readForJob(() => loadTechnicalPlan(db, tenant, projectId));
       const own = parseSectionRewriteTaskState(context.checkpoint?.task);
-      if (own && own.nodeId !== params.nodeId) throw invalidCheckpoint();
-      if (own && own.signature !== current) throw inputChanged();
-      const signature = own?.signature ?? current;
+      // 失败后重试的首次执行（8.11d2）：接着失败任务的会话（保留阶段与受保护文件的登记）与它的状态；之后的续跑用本任务自己的 checkpoint。
+      let retryFrom: AgentRunState | undefined;
+      let inherited: SectionRewriteTaskState | null = null;
+      if (params.retryOf !== undefined && !own && !context.agent?.resuming) {
+        // 入队后到执行之前情况可能已变化（快照被替换、输入变化、又有任务结束）：再核对一次。
+        const source = await readForJob(() => sectionRewriteRetrySource(db, tenant, projectId, context.jobId));
+        if (!source || source.jobId !== params.retryOf || source.nodeId !== params.nodeId || source.requirement !== params.requirement) throw retryUnavailable();
+        try {
+          inherited = parseSectionRewriteTaskState(source.task);
+        } catch (error) {
+          if (error instanceof JobError) throw retryUnavailable();
+          throw error;
+        }
+        retryFrom = source.state;
+      }
+      const saved = own ?? inherited;
+      if (saved && saved.nodeId !== params.nodeId) throw invalidCheckpoint();
+      if (saved && saved.signature !== current) throw inputChanged();
+      const signature = saved?.signature ?? current;
       const leaf = collectAiLeaves(state.outlineData?.outline ?? []).find(({ item }) => item.id === params.nodeId);
       if (!leaf) throw new JobError(SECTION_REWRITE_TARGET_MISSING.code, SECTION_REWRITE_TARGET_MISSING.message);
       const section = { id: leaf.item.id, number: leaf.item.number, title: leaf.item.title };
       const file = contentSectionFile(section.id);
 
-      if (!own?.saved) {
-        // 首次执行：接着正文会话（正文生成或上一次章节重写）；续跑：本任务自己的现场。
-        let continueFrom: AgentRunState | undefined;
-        let inherited: ContentImageAssetsState | null = null;
-        if (context.agent && !context.agent.resuming) {
+      if (!saved?.saved) {
+        // 首次执行：接着正文会话（正文生成或上一次章节重写）；失败后重试：接着失败任务的会话、保留阶段；续跑：本任务自己的现场。
+        let continueFrom: AgentRunState | undefined = retryFrom;
+        let inheritedAssets: ContentImageAssetsState | null = null;
+        if (context.agent && !context.agent.resuming && !retryFrom) {
           const source = await readForJob(() => findContinuableAgentSession(db, tenant, contentGenerationSessionTarget(projectId)));
           if (!source) throw new JobError(SECTION_REWRITE_SESSION_MISSING.code, SECTION_REWRITE_SESSION_MISSING.message);
           continueFrom = source.state;
-          inherited = inheritedImageAssets(source.task);
+          inheritedAssets = inheritedImageAssets(source.task);
         }
-        await context.log(`${own || context.agent?.resuming ? '继续修改' : '开始修改'}小节：${section.number} ${section.title}。`);
+        // 与桌面版相同：续跑与失败后重试（resume）记为“继续修改”。
+        await context.log(`${saved || context.agent?.resuming ? '继续修改' : '开始修改'}小节：${section.number} ${section.title}。`);
         await context.setProgress(10);
         await withAgentRun(
           context.agent,
-          (run) => rewriteSection({ context, run, projectId, signature, state, leaf, section, file, own, inherited, imageServices: options.imageServices }),
-          continueFrom ? { continueFrom } : undefined,
+          (run) => rewriteSection({ context, run, projectId, signature, state, leaf, section, file, own: saved, inherited: inheritedAssets, imageServices: options.imageServices }),
+          continueFrom ? { continueFrom, ...(retryFrom ? { retainStages: true } : {}) } : undefined,
         );
+      } else if (!own) {
+        // Word 转换中失败后的重试：不打开沙箱，检查点带上失败任务的 Agent 现场（之后的正文生成与章节重写据此续用会话）。
+        await context.log(`继续修改小节：${section.number} ${section.title}。`);
+        await context.saveCheckpoint({ agent: retryFrom, task: { ...saved } }, 80);
       }
       // Word 转换：沙箱已关闭（正文已入库后的续跑不再打开）。
       if (context.signal.aborted) throw new JobInterruptedError();
@@ -355,7 +393,7 @@ interface RewriteInput {
   readonly leaf: LeafContext;
   readonly section: { readonly id: string; readonly number: string; readonly title: string };
   readonly file: string;
-  /** 本任务上次的 checkpoint 中的状态（首次执行为 null）。 */
+  /** 本任务上次的 checkpoint 中的状态，失败后重试时为失败任务的（首次执行为 null）。 */
   readonly own: SectionRewriteTaskState | null;
   /** 首次执行时来源任务的对应关系。 */
   readonly inherited: ContentImageAssetsState | null;
