@@ -339,8 +339,8 @@ const validPrompt = {
   maxTurns: 20,
   model: { contextWindow: 128_000, maxOutputTokens: 8_192 },
 };
-/** parseRequest 的结果：没有预置 Schema 时 jsonSchemas 为 {}（8.6c2a），没有给出 HTML 配图版式优化时为 false（8.10d5c）。 */
-const parsedPrompt = (value: Record<string, unknown>) => ({ jsonSchemas: {}, htmlImageOptimization: false, ...value });
+/** parseRequest 的结果：没有预置 Schema 时 jsonSchemas 为 {}（8.6c2a），没有给出 HTML 配图版式优化（8.10d5c）、章节重写（8.11d1）时为 false。 */
+const parsedPrompt = (value: Record<string, unknown>) => ({ jsonSchemas: {}, htmlImageOptimization: false, sectionModification: false, ...value });
 const promptOk = (fields: Record<string, unknown> = {}) => `${JSON.stringify({ version: 1, ok: true, action: 'prompt', session: SESSION, turns: 3, stopReason: 'stop', ...fields })}\n`;
 
 describe('prompt 请求（8.6b）', () => {
@@ -390,6 +390,15 @@ describe('prompt 请求（8.6b）', () => {
     expect(parseRequest(request(validPrompt))).toMatchObject({ htmlImageOptimization: false });
     expect(parseRequest(request({ ...validPrompt, htmlImageOptimization: true }))).toEqual(parsedPrompt({ ...validPrompt, htmlImageOptimization: true }));
     expect(parseRequest(request({ ...validPrompt, htmlImageOptimization: false }))).toEqual(parsedPrompt(validPrompt));
+  });
+
+  it('章节重写（8.11d1）：可以省略（为 false），给出时必须是布尔值', () => {
+    expect(parseRequest(request(validPrompt))).toMatchObject({ sectionModification: false });
+    expect(parseRequest(request({ ...validPrompt, sectionModification: true }))).toEqual(parsedPrompt({ ...validPrompt, sectionModification: true }));
+    expect(parseRequest(request({ ...validPrompt, sectionModification: false }))).toEqual(parsedPrompt(validPrompt));
+    expect(parseRequest(request({ ...validPrompt, htmlImageOptimization: true, sectionModification: true }))).toEqual(
+      parsedPrompt({ ...validPrompt, htmlImageOptimization: true, sectionModification: true }),
+    );
   });
 
   it('本地工具 json-validation 与预置 Schema（8.6c2a）', () => {
@@ -447,6 +456,9 @@ describe('prompt 请求（8.6b）', () => {
     ['模型不是对象', { model: [128_000, 8_192] }],
     ['HTML 配图版式优化不是布尔值', { htmlImageOptimization: 'true' }],
     ['HTML 配图版式优化为 null', { htmlImageOptimization: null }],
+    ['章节重写不是布尔值', { sectionModification: 'true' }],
+    ['章节重写为 null', { sectionModification: null }],
+    ['章节重写为数字', { sectionModification: 1 }],
     ['预置 Schema 而没有启用 json-validation', { jsonSchemas: { 'a.json': true } }],
     ['预置 Schema 为空对象而没有启用 json-validation', { jsonSchemas: {} }],
     ['预置 Schema 不是对象', { tools: ['json-validation'], jsonSchemas: [['a.json', true]] }],
@@ -515,6 +527,9 @@ describe('prompt 请求（8.6b）', () => {
       // HTML 配图版式优化（8.10d5c）：只在为 true 时编码，入口解析出相同的值。
       expect(parseRequest(encodeAgentEntryRequest({ ...promptRequest, htmlImageOptimization: true }))).toMatchObject({ htmlImageOptimization: true });
       expect(JSON.parse(encodeAgentEntryRequest({ ...promptRequest, htmlImageOptimization: false }).toString('utf8'))).not.toHaveProperty('htmlImageOptimization');
+      // 章节重写（8.11d1）：只在为 true 时编码，入口解析出相同的值。
+      expect(parseRequest(encodeAgentEntryRequest({ ...promptRequest, sectionModification: true }))).toMatchObject({ sectionModification: true });
+      expect(JSON.parse(encodeAgentEntryRequest({ ...promptRequest, sectionModification: false }).toString('utf8'))).not.toHaveProperty('sectionModification');
       const calls: unknown[] = [];
       const sandbox: SandboxRef = { id: 'sandbox', template: 'agent', jobId: 'job', expiresAt: new Date() };
       const driver = {

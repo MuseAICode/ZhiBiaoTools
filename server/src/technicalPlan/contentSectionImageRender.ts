@@ -74,7 +74,7 @@ import {
   type SectionImageJobResult,
 } from './contentSectionImages.ts';
 import { readContentSectionFiles } from './contentWordCount.ts';
-import { taskFilePath } from './contentWriting.ts';
+import { CONTENT_IMAGE_TASK_DIRS, taskFilePath, type ContentImageTaskDirs } from './contentWriting.ts';
 import { isOriginalImageAssetPath } from './originalMaterial.ts';
 
 export { RENDER_HTML_IMAGE_TOOL, RENDER_MERMAID_IMAGE_TOOL };
@@ -273,6 +273,8 @@ export interface SectionImageBatchOptions {
   /** 本任务的配图产物对应关系（与生成工具共用，随 checkpoint 保存）。 */
   readonly assets: ContentImageAssets;
   readonly services: ContentImageServices;
+  /** 任务文件与清单的目录（省略为正文生成的；章节重写为 单节修改 子目录，8.11d1）。 */
+  readonly dirs?: ContentImageTaskDirs;
 }
 
 /** 本批的处理：给出需要处理的各项（已跳过与已失败的不在其中），成功的项调用 accept 交回 PNG。 */
@@ -413,12 +415,16 @@ async function applyOne(
 // ---- 两个转图工具 ----
 
 /** 读取转图与生成的任务文件（与桌面版 readTaskFile 相同的校验；过大与不是 JSON 时为固定说明，同 8.10d2）。 */
-export async function readSectionImageTask(run: Pick<AgentRun, 'readFiles'>, key: 'images' | 'renderHtml' | 'renderMermaid'): Promise<SectionImageJob[]> {
-  const path = taskFilePath(key);
+export async function readSectionImageTask(
+  run: Pick<AgentRun, 'readFiles'>,
+  key: 'images' | 'renderHtml' | 'renderMermaid',
+  taskDir: string = CONTENT_IMAGE_TASK_DIRS.taskDir,
+): Promise<SectionImageJob[]> {
+  const path = taskFilePath(key, taskDir);
   const file = (await run.readFiles([path], { maxFileBytes: CONTENT_IMAGE_TASK_MAX_BYTES, maxTotalBytes: CONTENT_IMAGE_TASK_MAX_BYTES })).get(path);
   if (file && file.data === null) throw new AgentToolRequestRejection(`${path} 过大，请分批写入${key === 'images' ? '图片' : '转图'}任务后再次提交`);
   try {
-    return readContentImageTask(key, file ? file.data!.toString('utf8') : null);
+    return readContentImageTask(key, file ? file.data!.toString('utf8') : null, taskDir);
   } catch (error) {
     if (!(error instanceof ContentImageError)) throw error;
     if (error.message.startsWith(`${path} 不是有效 JSON`)) throw new AgentToolRequestRejection(`${path} 不是有效 JSON，请修正后再次提交`);
@@ -503,7 +509,7 @@ export function createRenderSectionImagesExecutor(options: SectionImageBatchOpti
   const tool = kind === 'html' ? RENDER_HTML_IMAGE_TOOL : RENDER_MERMAID_IMAGE_TOOL;
   return async (request) => {
     options.protection.assertToolAllowed(tool);
-    const jobs = await readSectionImageTask(run, kind === 'html' ? 'renderHtml' : 'renderMermaid');
+    const jobs = await readSectionImageTask(run, kind === 'html' ? 'renderHtml' : 'renderMermaid', (options.dirs ?? CONTENT_IMAGE_TASK_DIRS).taskDir);
     return runSectionImageBatch(options, jobs, request, async (pending, accept) => {
       const maxBytes = CONTENT_IMAGE_SOURCE_MAX_BYTES[kind];
       const sources = await readImageSources(run, pending.map((item) => item.job.source_file!), maxBytes);

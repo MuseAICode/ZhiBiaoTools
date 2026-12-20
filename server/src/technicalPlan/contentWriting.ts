@@ -57,7 +57,21 @@ export const CONTENT_RESULT_JSON_SCHEMA = {
 
 // ---- 任务文件（与桌面版 contentGenerationTaskFiles.cjs 相同） ----
 
-const TASK_DIR = '任务';
+/** Agent 写入、批量工具读取的任务文件目录与程序清单目录（与桌面版 TASK_DIR、LIST_DIR 相同）。 */
+export const CONTENT_TASK_DIR = '任务';
+export const CONTENT_LIST_DIR = '程序清单';
+/** 章节重写的任务文件与清单放在这两个目录下的独立子目录（与桌面版 SECTION_MODIFICATION_SUBDIR 相同，8.11d1）。 */
+export const SECTION_MODIFICATION_SUBDIR = '单节修改';
+/** 配图工具读取任务文件、写入图片清单的目录（正文生成为默认的两个目录，章节重写为其中的 单节修改 子目录）。 */
+export interface ContentImageTaskDirs {
+  readonly taskDir: string;
+  readonly listDir: string;
+}
+export const CONTENT_IMAGE_TASK_DIRS: ContentImageTaskDirs = Object.freeze({ taskDir: CONTENT_TASK_DIR, listDir: CONTENT_LIST_DIR });
+export const SECTION_MODIFICATION_IMAGE_TASK_DIRS: ContentImageTaskDirs = Object.freeze({
+  taskDir: `${CONTENT_TASK_DIR}/${SECTION_MODIFICATION_SUBDIR}`,
+  listDir: `${CONTENT_LIST_DIR}/${SECTION_MODIFICATION_SUBDIR}`,
+});
 const TASK_FILES = {
   sections: '正文生成.json',
   images: '配图生成.json',
@@ -72,8 +86,9 @@ export const TASK_FILE_WRITING = '写完再调用对应工具提交。';
 export const SUBMISSION_FIX_TOOL = 'fix-submission-issues';
 export const SUBMISSION_FIX_PARALLEL_THRESHOLD = 5;
 
-export function taskFilePath(key: ContentTaskFileKey): string {
-  return `${TASK_DIR}/${TASK_FILES[key]}`;
+/** 任务文件的路径（dir 为任务文件目录，默认 任务；与桌面版 taskFilePath(key, dir) 相同）。 */
+export function taskFilePath(key: ContentTaskFileKey, dir: string = CONTENT_TASK_DIR): string {
+  return `${dir}/${TASK_FILES[key]}`;
 }
 
 const text = { type: 'string' };
@@ -112,9 +127,12 @@ export const CONTENT_TASK_FILE_SCHEMAS: Readonly<Record<ContentTaskFileKey, Reco
   repair: object({ sections: list('sections', object({ section_id: id, instructions: text })).properties.sections }, { rules: text }),
 };
 
-/** 供 Agent 用 json-validation 自查（与桌面版 taskFileSchemas() 相同：主任务登记全部任务文件）。 */
-export function contentTaskFileSchemas(): Record<string, Record<string, unknown>> {
-  return Object.fromEntries((Object.keys(TASK_FILES) as ContentTaskFileKey[]).map((key) => [taskFilePath(key), CONTENT_TASK_FILE_SCHEMAS[key]]));
+/** 供 Agent 用 json-validation 自查（与桌面版 taskFileSchemas(dir, keys) 相同：主任务登记全部任务文件，章节重写只登记图片任务）。 */
+export function contentTaskFileSchemas(
+  dir: string = CONTENT_TASK_DIR,
+  keys: readonly ContentTaskFileKey[] = Object.keys(TASK_FILES) as ContentTaskFileKey[],
+): Record<string, Record<string, unknown>> {
+  return Object.fromEntries(keys.map((key) => [taskFilePath(key, dir), CONTENT_TASK_FILE_SCHEMAS[key]]));
 }
 
 // ---- 写作要求（与桌面版相同） ----

@@ -60,7 +60,7 @@ import { supplementLayoutSectionsTool } from '../../src/technicalPlan/contentLay
 import { CONTENT_IMAGES_LIST_FILE as SERVER_IMAGES_LIST_FILE, SECTION_IMAGE_TOOL_LABELS, sectionImageToolDescriptions } from '../../src/technicalPlan/contentSectionImages.ts';
 import { CONTENT_SUBMISSION_ISSUES_FILE as SERVER_ISSUES_FILE } from '../../src/technicalPlan/contentSubmission.ts';
 import { CONTENT_SECTIONS_TASK_FILE as SERVER_TASK_FILE } from '../../src/technicalPlan/contentSectionWriting.ts';
-import { CONTENT_WRITING_KNOWLEDGE_INDEX_FILE, taskFilePath } from '../../src/technicalPlan/contentWriting.ts';
+import { CONTENT_WRITING_KNOWLEDGE_INDEX_FILE, SECTION_MODIFICATION_IMAGE_TASK_DIRS, taskFilePath } from '../../src/technicalPlan/contentWriting.ts';
 import { BUSINESS_TOOLS } from '../../sandbox/agent/protocol.mjs';
 import {
   callBusinessTool,
@@ -330,6 +330,29 @@ describe('桩的定义', () => {
     }
     // 生图风格的选项（沙箱中单独写出）与服务端相同；版式优化开启时说明不同。
     expect(sectionImageToolDescriptions(true)['generate-section-images']).not.toBe(sectionImageToolDescriptions(false)['generate-section-images']);
+  });
+
+  it('章节重写（8.11d1，sectionModification）：五个配图工具的说明与 worker 一侧的单节修改子目录相同（与桌面版的对照见 contentSectionImages.test.ts）', () => {
+    const dir = workspace({});
+    const names = ['list-section-images', 'apply-section-images', 'generate-section-images', 'render-html-image', 'render-mermaid-image'] as const;
+    const taskKey = { 'apply-section-images': 'applyImages', 'generate-section-images': 'images', 'render-html-image': 'renderHtml', 'render-mermaid-image': 'renderMermaid' } as const;
+    for (const htmlImageOptimization of [false, true]) {
+      const stubs = createBusinessToolStubs({ Type, names: [...names], call: noop, end: () => {}, workspaceDir: dir, htmlImageOptimization, sectionModification: true });
+      const plain = createBusinessToolStubs({ Type, names: [...names], call: noop, end: () => {}, workspaceDir: dir, htmlImageOptimization });
+      for (const stub of stubs) {
+        expect(stub.description).toBe(sectionImageToolDescriptions(htmlImageOptimization, SECTION_MODIFICATION_IMAGE_TASK_DIRS)[stub.name]);
+        // 对照组：不是章节重写时为正文生成的目录，两者不同。
+        expect(plain.find((tool) => tool.name === stub.name)!.description).toBe(sectionImageToolDescriptions(htmlImageOptimization)[stub.name]);
+        expect(stub.description).not.toBe(plain.find((tool) => tool.name === stub.name)!.description);
+        if (stub.name in taskKey) {
+          const key = taskKey[stub.name as keyof typeof taskKey];
+          expect(stub.description).toContain(taskFilePath(key, SECTION_MODIFICATION_IMAGE_TASK_DIRS.taskDir));
+          expect(stub.description).not.toContain(taskFilePath(key));
+        } else {
+          expect(stub.description).toContain('程序清单/单节修改/正文图片清单.json');
+        }
+      }
+    }
   });
 });
 
