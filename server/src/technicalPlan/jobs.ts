@@ -159,9 +159,12 @@ import {
   saveGlobalFactsResult,
   saveOutlineAdjustmentResult,
   saveOutlineGenerationResult,
+  SECTION_REWRITE_JOB_TYPE,
+  sectionRewriteRetrySource,
   technicalPlanLockKey,
   type TechnicalPlanState,
 } from './store.ts';
+import { collectAiLeaves } from './contentPlanning.ts';
 import { BID_ANALYSIS_TASKS, bidItemLabel, isBidItemId } from './tender.ts';
 import {
   contentGenerationProblem,
@@ -169,7 +172,13 @@ import {
   CONTENT_RETRY_UNAVAILABLE_CODE,
   CONTENT_RETRY_UNAVAILABLE_MESSAGE,
 } from './contentGenerationJob.ts';
-import { createContentSectionRewriteJob } from './contentSectionRewriteJob.ts';
+import {
+  createContentSectionRewriteJob,
+  SECTION_REWRITE_REQUIREMENT_MAX,
+  SECTION_REWRITE_RETRY_UNAVAILABLE,
+  SECTION_REWRITE_SESSION_MISSING,
+  SECTION_REWRITE_TARGET_MISSING,
+} from './contentSectionRewriteJob.ts';
 
 export {
   BID_ANALYSIS_JOB_TYPE,
@@ -1686,6 +1695,8 @@ export async function cancelTechnicalPlanJobs(jobs: JobServiceDependencies, cont
     OUTLINE_GENERATION_JOB_TYPE,
     OUTLINE_ADJUSTMENT_JOB_TYPE,
     CONTENT_GENERATION_JOB_TYPE,
+    // 章节重写（8.11d2；桌面版的单节修改与正文生成同是 content-generation 任务，一并取消）。
+    SECTION_REWRITE_JOB_TYPE,
   ];
   const active = await listJobs(jobs.db, context, { projectId, active: true, limit: 20 });
   for (const job of active) {
@@ -1832,5 +1843,51 @@ export async function startContentGenerationRetry(jobs: JobServiceDependencies, 
     projectId,
     lockKey: technicalPlanLockKey(projectId),
     params: { regenerate: source.regenerate, retryOf: source.jobId },
+  });
+}
+
+/**
+ * 开始修改小节（取代桌面版 tasks.startContentGeneration({ targetItemId, requirement }) 的单节修改，8.11d2）：修改要求是用户输入的纯文本，
+ * 去掉首尾空白与 NUL 后至多 2000 字（400），可以为空（任务用桌面版的默认要求）；它只作为提示词的一部分交给 Agent，结果经提交校验与白名单
+ * 入库（见 contentSectionRewriteJob.ts）。前置条件与正文生成相同（409，见 contentGenerationProblem；小节 Word 转换要用选用的模板）；小节
+ * 不是当前目录中的 AI 生成叶子时 409（“未找到要修改的 AI 正文小节”）；正文会话不能续用时 409（“原正文 Agent 会话不存在，无法修改
+ * 小节”，文案与桌面版相同）；已有进行中的技术方案任务（含正文生成）时 409 JOB_LOCKED（桌面版“当前正文任务正在执行，请等待完成后再修改
+ * 小节”）。权限与正文生成相同：组织内成员都可以发起（技术方案组织内共享），费用记在组织上。入 agent 队列。
+ */
+export async function startSectionRewrite(
+  jobs: JobServiceDependencies,
+  context: TenantContext,
+  projectId: string,
+  input: { nodeId: string; requirement?: string },
+): Promise<JobRecord> {
+  const raw = input.requirement ?? '';
+  const requirement = raw.replace(/\0/g, '').trim();
+  if ([...requirement].length > SECTION_REWRITE_REQUIREMENT_MAX) throw new AppError(400, 'TECHNICAL_PLAN_INVALID', `修改要求超过 ${SECTION_REWRITE_REQUIREMENT_MAX} 字`);
+  const nodeId = input.nodeId.toLowerCase();
+  const state = await loadTechnicalPlan(jobs.db, context, projectId);
+  const problem = contentGenerationProblem(state);
+  if (problem) throw conflict(problem);
+  if (!collectAiLeaves(state.outlineData!.outline).some(({ item }) => item.id === nodeId)) throw conflict(SECTION_REWRITE_TARGET_MISSING);
+  if (!state.sectionRewritable) throw conflict(SECTION_REWRITE_SESSION_MISSING);
+  return enqueueJob(jobs, context, { type: SECTION_REWRITE_JOB_TYPE, projectId, lockKey: technicalPlanLockKey(projectId), params: { nodeId, requirement } });
+}
+
+/**
+ * 重试失败的小节修改（桌面版 retryFailedSections 在运行进度有 target_item_id 时续接单节修改，8.11d2）：新任务接着最近一次失败的章节重写
+ * 任务的会话（保留阶段与受保护文件的登记），沿用它的小节、修改要求、配图对应关系与生成次数；正文已入库、Word 转换中失败时只转换。前置
+ * 条件同开始；没有可以重试的任务（见 store.ts 的 sectionRewriteRetrySourceIn）时 409；已有进行中的技术方案任务时 409 JOB_LOCKED。
+ */
+export async function startSectionRewriteRetry(jobs: JobServiceDependencies, context: TenantContext, projectId: string): Promise<JobRecord> {
+  const state = await loadTechnicalPlan(jobs.db, context, projectId);
+  const problem = contentGenerationProblem(state);
+  if (problem) throw conflict(problem);
+  const source = await sectionRewriteRetrySource(jobs.db, context, projectId);
+  if (!source) throw conflict(SECTION_REWRITE_RETRY_UNAVAILABLE);
+  if (!collectAiLeaves(state.outlineData!.outline).some(({ item }) => item.id === source.nodeId)) throw conflict(SECTION_REWRITE_TARGET_MISSING);
+  return enqueueJob(jobs, context, {
+    type: SECTION_REWRITE_JOB_TYPE,
+    projectId,
+    lockKey: technicalPlanLockKey(projectId),
+    params: { nodeId: source.nodeId, requirement: source.requirement, retryOf: source.jobId },
   });
 }

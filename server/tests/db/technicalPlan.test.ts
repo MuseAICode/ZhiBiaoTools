@@ -919,6 +919,9 @@ describe('Store', () => {
       contentGenerationRuntime: null,
       contentGenerationTask: null,
       contentGenerationRetryable: false,
+      sectionRewriteTask: null,
+      sectionRewritable: false,
+      sectionRewriteRetryable: false,
     });
     expect(await adminCounts(projectId)).toEqual(zeroCounts());
   });
