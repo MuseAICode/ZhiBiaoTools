@@ -240,6 +240,43 @@ export function contentGenerationRetrySource(
   return withTenant(db, context, (trx) => contentGenerationRetrySourceIn(trx, projectId, excludeJobId));
 }
 
+/** 失败后可以重试的章节重写任务（8.11d2，见 sectionRewriteRetrySourceIn）。 */
+export interface SectionRewriteRetrySource {
+  /** 要重试的失败任务。 */
+  readonly jobId: string;
+  /** 它的小节与修改要求（重试沿用）。 */
+  readonly nodeId: string;
+  readonly requirement: string;
+  /** 它的 Agent 现场（交给 open({ continueFrom, retainStages })）与任务自己的状态（签名、小节、对应关系、生成次数、是否已入库）。 */
+  readonly state: AgentRunState;
+  readonly task: Record<string, unknown>;
+}
+
+/**
+ * 章节重写失败后能否重试（8.11d2，桌面版 retryFailedSections 且运行进度中有 target_item_id 时走 runContentSectionRegenerationTask 的
+ * resume；在调用方的事务中）：本项目最近一次章节重写任务失败，正文会话最近的现场正是它的（与当前快照同一对；之后又有正文生成或章节
+ * 重写结束时不再是），它保存过任务状态（修改要求已经发出，或正文已入库、Word 转换中失败），且输入签名与它相同。不满足时返回 null。
+ * excludeJobId：重试任务执行时再核对，最近一次不算它自己。
+ */
+export async function sectionRewriteRetrySourceIn(trx: Trx, projectId: string, excludeJobId?: string): Promise<SectionRewriteRetrySource | null> {
+  let query = trx.selectFrom('jobs').select(['id', 'status', 'params']).where('project_id', '=', projectId).where('type', '=', SECTION_REWRITE_JOB_TYPE);
+  if (excludeJobId !== undefined) query = query.where('id', '!=', excludeJobId);
+  const latest = await query.orderBy('created_at', 'desc').orderBy('id', 'desc').limit(1).executeTakeFirst();
+  if (!latest || latest.status !== 'failed') return null;
+  const source = await findContinuableAgentSessionIn(trx, contentGenerationSessionTarget(projectId));
+  if (!source || source.jobId !== latest.id) return null;
+  const task = source.task;
+  const params = latest.params as Record<string, unknown> | null;
+  if (!task || typeof task.signature !== 'string' || task.signature === '' || typeof params?.nodeId !== 'string' || typeof params.requirement !== 'string') return null;
+  if (task.nodeId !== params.nodeId) return null;
+  if (task.signature !== (await readContentGenerationSignature(trx, projectId))) return null;
+  return { jobId: latest.id, nodeId: params.nodeId, requirement: params.requirement, state: source.state, task };
+}
+
+export function sectionRewriteRetrySource(db: Kysely<Database>, context: TenantContext, projectId: string, excludeJobId?: string): Promise<SectionRewriteRetrySource | null> {
+  return withTenant(db, context, (trx) => sectionRewriteRetrySourceIn(trx, projectId, excludeJobId));
+}
+
 /**
  * 技术方案的任务互斥（与桌面版 technical-plan 组的 group-exclusive 相同）：同一项目同时只有一个技术方案任务。第 8 步的目录、
  * 全局事实、正文生成任务使用同一个键。
@@ -410,6 +447,12 @@ export interface TechnicalPlanState extends TechnicalPlanGenerationConfig {
   contentGenerationTask: JobBody | null;
   /** 能否重试失败的正文生成（8.10b2，见 contentGenerationRetrySourceIn）：页面据此把开始按钮换成重试（桌面版 retryFailedSections）。 */
   contentGenerationRetryable: boolean;
+  /** 本项目最近一次的章节重写任务（8.11d2），没有时为 null。 */
+  sectionRewriteTask: JobBody | null;
+  /** 能否修改小节：有目录，且正文会话可以续用（正文生成或章节重写写下的，见 contentGenerationSessionTarget；桌面版“原正文 Agent 会话不存在”）。 */
+  sectionRewritable: boolean;
+  /** 能否重试失败的章节重写（8.11d2，见 sectionRewriteRetrySourceIn）。 */
+  sectionRewriteRetryable: boolean;
 }
 
 // ---- 错误 ----
@@ -855,8 +898,10 @@ export async function readState(trx: Trx, projectId: string): Promise<TechnicalP
     OUTLINE_GENERATION_JOB_TYPE,
     OUTLINE_ADJUSTMENT_JOB_TYPE,
     CONTENT_GENERATION_JOB_TYPE,
+    SECTION_REWRITE_JOB_TYPE,
   ]);
   const contentGenerationTask = jobs.get(CONTENT_GENERATION_JOB_TYPE);
+  const sectionRewriteTask = jobs.get(SECTION_REWRITE_JOB_TYPE);
   const extractionTask = jobs.get(BID_SECTION_EXTRACTION_JOB_TYPE);
   const analysisTask = jobs.get(BID_ANALYSIS_JOB_TYPE);
   const globalFactsTask = jobs.get(GLOBAL_FACTS_JOB_TYPE);
@@ -911,6 +956,9 @@ export async function readState(trx: Trx, projectId: string): Promise<TechnicalP
     contentGenerationRuntime: meta?.content_generation_runtime ?? null,
     contentGenerationTask: contentGenerationTask ? jobBody(contentGenerationTask) : null,
     contentGenerationRetryable: contentGenerationTask?.status === 'failed' && (await contentGenerationRetrySourceIn(trx, projectId)) !== null,
+    sectionRewriteTask: sectionRewriteTask ? jobBody(sectionRewriteTask) : null,
+    sectionRewritable: outline !== null && (await findContinuableAgentSessionIn(trx, contentGenerationSessionTarget(projectId))) !== null,
+    sectionRewriteRetryable: sectionRewriteTask?.status === 'failed' && (await sectionRewriteRetrySourceIn(trx, projectId)) !== null,
   };
 }
 

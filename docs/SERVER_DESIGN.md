@@ -1375,7 +1375,23 @@ Agent 在写作阶段写完全部正文与配图后调用 `check-word-count` 统
 - **运行进度**（与桌面版相同的字段）：开始时 `generation_started`、`target_item_id`、`regenerate_requirement`、阶段 `generating`，Word 输出去掉本节；入库后本节字数与 `sections-completed`；转换中 `word-converting`；转换后 Word 输出加上本节、`word-completed`。日志与桌面版相同（“开始修改小节：…”/“继续修改小节：…”、“小节 HTML 修改完成，准备转换 Word。”、“小节 Word 已更新。”），不写修改要求、正文与模型输出。
 - **续跑**：每条提示词之后保存检查点（签名、小节、对应关系、生成次数；入库后另有 `saved`）；暂停或 worker 失联后接着本任务的会话，修改要求已发出时只发“继续之前的任务”；正文已入库后续跑不再打开沙箱，直接转换 Word。输入签名变化时失败。
 - **与桌面版的差异**：失败时不把本节标为失败（失败记在任务上，同 Web 版正文生成）；输入签名检查；本节文件不存在时提交校验的说明为“小节 HTML 文件不存在”；另加原图与入库规则的检查；没有开发者模式的阶段闸门与 30 分钟的单次时限。
-- **已知事项（8.11d2 处理）**：清理任务作废遗留任务图片时（迁移 0049，#141 决定 1）只把正文生成当作可续用的重试，章节重写失败后遗留的图片 7 天后可能被作废；章节重写的重试随 8.11d2，届时一并决定（涉及清理策略，需用户确认）。
+- **已知事项**：清理任务作废遗留任务图片时（迁移 0049，#141 决定 1）只把正文生成当作可续用的重试，章节重写失败后遗留的图片 7 天后可能被作废；8.11d2 加入章节重写的重试后，方案见第 7.80 节，待用户决定。
+
+### 7.80 实现（路线图 8.11d2）：章节重写的接口、互斥与重试
+
+接口在 `server/src/routes/technicalPlan.ts`，服务在 `server/src/technicalPlan/jobs.ts`（`startSectionRewrite`、`startSectionRewriteRetry`），重试的来源在 `server/src/technicalPlan/store.ts`（`sectionRewriteRetrySource`），任务一侧在 `contentSectionRewriteJob.ts`（取代桌面版 `regenerateContentSection` 与 `retryFailedSections` 的单节修改分支）。
+
+- **开始**：`POST /api/projects/:projectId/technical-plan/section-rewrite`，请求体 `{ nodeId, requirement? }`（`nodeId` 为 UUID；`requirement` 为字符串、不超过 2000 字；不允许其他字段），202 返回任务。服务端去掉修改要求中的 NUL 与首尾空白，按字符（码点）再检查一次上限（超出时 400 `TECHNICAL_PLAN_INVALID`“修改要求超过 2000 字”），小节 id 转为小写。前置条件与正文生成相同（`contentGenerationProblem`：字数控制快照、目录、全局事实、原方案已解析、有 AI 生成小节、已选模板，409 及相同文案）；小节须是当前目录中的 AI 生成叶子（409 `TECHNICAL_PLAN_SECTION_REWRITE_TARGET_MISSING`“未找到要修改的 AI 正文小节”）；须有可续用的正文会话（409 `TECHNICAL_PLAN_SECTION_REWRITE_SESSION_MISSING`“原正文 Agent 会话不存在，无法修改小节”，与桌面版相同）。
+- **与正文生成互斥**：入队用技术方案共用的互斥键 `technicalPlanLockKey(projectId)`（数据库唯一约束），本项目任一技术方案任务（正文生成、章节重写、正文生成的重试等）排队、执行中、暂停中时另一方 409 `JOB_LOCKED`；同时发起时只有一个入队（唯一约束在数据库中裁决，不是先查后写）。招标文件变化或清空技术方案时取消进行中的技术方案任务（`cancelTechnicalPlanJobs`），章节重写一并取消。
+- **发起权限**：与正文生成相同——组织内成员（owner、admin、member）都可以查看和编辑技术方案，都可以发起修改小节与重试；费用记在组织上，受组织的 Agent 并发数与余额限制，本任务的上限 `AGENT_TASK_LIMITS.sectionRewrite`（入队时写入 `agent_job_budgets`）。其他组织的项目 404（RLS 与 `requireProject`）。
+- **失败后重试**：`POST /api/projects/:projectId/technical-plan/section-rewrite/retry`（空请求体），202 返回新任务，参数 `{ nodeId, requirement, retryOf }` 沿用失败的任务。可以重试的条件（状态中的 `sectionRewriteRetryable`）：本项目最近一次章节重写失败，且它就是正文会话当前的现场（之后没有其他正文会话任务结束、checkpoint 与当前快照是一对），其中的签名与当前输入签名相同；否则 409 `TECHNICAL_PLAN_SECTION_REWRITE_RETRY_UNAVAILABLE`“没有可以重试的小节修改任务（原正文会话不存在或输入已变化），请重新修改小节”。新任务执行时再核对一次（入队后输入变化时以同一代码失败、不打开沙箱）。续接按阶段（桌面版 `retryFailedSections` 的“继续修改小节”）：修改要求已发出时接着失败任务的会话（`retainStages`，保留已发出的阶段与受保护文件的登记），只发“继续之前的任务”，沿用失败任务的配图对应关系与生成次数，不再清空任务文件、不再登记；正文已入库、Word 转换失败的，不打开沙箱，只转换本节（检查点带上失败任务的 Agent 现场，之后的正文会话接着它）。在修改要求发出之前失败的（没有现场）不能重试，正文会话不受影响，重新修改即可。
+- **状态**：`GET technical-plan` 增加 `sectionRewritable`（有目录且有可续用的正文会话）、`sectionRewriteTask`（最近一次章节重写任务）与 `sectionRewriteRetryable`。
+- **修改要求按不可信内容处理**：修改要求只作为提示词末尾“用户修改要求：”之后的数据（其余部分与桌面版逐字相同），不改变工具清单（`generate-sections` 等其他阶段的工具不在请求清单中，以本次执行的身份计入也被拒）、受保护文件与提交校验；它对模型的诱导最多产生不合规的正文，由提交校验退回（远程图片、不支持的块标签、危险标签）与入库白名单清除（链接、事件属性、内联样式与 hidden、注释、属性中的标记；藏起来的文字成为普通文字，同 8.10c3c3），其他小节被改动的由程序还原，入库只替换本节。修改要求原样记进运行进度的 `regenerate_requirement`（纯文本，页面按文本显示），不写日志。
+- **注入样本**：数据库测试“修改要求按不可信内容处理”（假模型完全听从注入：带注入的正文、改动其他小节与 `正文生成结果.json`；对照组为干净的要求与正文）；Docker 端到端样本 10（`tests/sandbox/docker/agentInjection.test.ts`，真实的沙箱与 Pi：诱导调用写作工具被拒、提交校验退回、入库清除、其他小节还原，对照组接着同一会话修改另一节，原样入库）。
+- **修改失败时任务期间生成的配图（待用户决定）**：迁移 0049 的清理把“未被引用、创建它的任务结束超过 7 天、项目中没有进行中的正文生成、最近一次正文生成没有失败”的任务图片作废，只看正文生成。章节重写失败后：可以重试期间它生成的图片 7 天后可能被作废，之后的重试引用作废的产物、入库失败；章节重写执行中继承来的图片不受“进行中”的保护；正文生成失败后又有章节重写成功时，正文生成遗留的图片永远保留（重试已不可能）。方案：
+  - **A（建议）**：新迁移替换 `artifacts_cleanup_supersede` 策略与 `cleanup_supersede_job_images` 函数，“可续用的重试”的判断扩到正文会话的两类任务——项目中没有进行中的正文生成或章节重写，且两类任务中最近的一个没有失败。失败的章节重写的图片保留到之后有正文会话任务成功为止，同时修正上面第三种情形。涉及已有的 RLS 策略，需确认。
+  - **B**：章节重写失败时立即作废本任务生成、未被引用的图片。重试需重新生成（重新扣费），worker 失联等异常结束时不执行，仍靠 7 天清理。
+  - **C**：保持策略不变，重试时对应关系中已作废的产物去掉、需要时重新生成；7 天后的重试丢失图片。
 
 ## 8. 部署架构
 

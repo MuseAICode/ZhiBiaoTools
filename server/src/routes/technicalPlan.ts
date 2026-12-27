@@ -30,6 +30,8 @@
 // POST   /api/projects/:projectId/technical-plan/outline-generation                 开始生成目录（入队 outline-generation，{ noTechnicalScoreMode? }，8.7e1）
 // POST   /api/projects/:projectId/technical-plan/outline-selection                  确认一级目录（{ jobId, selectedIds, changes? }，目录生成随即继续，8.7e1）
 // POST   /api/projects/:projectId/technical-plan/outline-adjustment                 AI 调整目录（入队 outline-adjustment，{ requirement }，8.7d）
+// POST   /api/projects/:projectId/technical-plan/section-rewrite                    修改小节（入队 content-section-rewrite，{ nodeId, requirement? }，8.11d2）
+// POST   /api/projects/:projectId/technical-plan/section-rewrite/retry              重试失败的小节修改（8.11d2）
 // POST   /api/projects/:projectId/technical-plan/export                             整本导出 Word（入队 technical-plan-export，7.4h）
 // GET    /api/projects/:projectId/technical-plan/export/:requestId                  整本导出的状态（pending / ready / expired）、提示与消息
 // GET    /api/projects/:projectId/technical-plan/export/:requestId/content          导出的 docx（附件下载）
@@ -74,6 +76,7 @@ import { DOCX_MIME } from '../db/migrations/0027_template_preview.ts';
 import type { Database, TechnicalPlanBidItemId, TechnicalPlanStep } from '../db/schema.ts';
 import { AppError } from '../errors.ts';
 import { enqueueTechnicalPlanExport } from '../export/documentJob.ts';
+import { SECTION_REWRITE_REQUIREMENT_MAX } from '../technicalPlan/contentSectionRewriteJob.ts';
 import { findTechnicalPlanExportRequest, type TechnicalPlanExportRequestRecord } from '../export/documentRequestStore.ts';
 import { attachmentDisposition, sanitizeDisplayName } from '../files/filename.ts';
 import { fileTimestamp } from '../xlsx/displayTime.ts';
@@ -99,6 +102,8 @@ import {
   confirmOutlineSelection,
   startContentGeneration,
   startContentGenerationRetry,
+  startSectionRewrite,
+  startSectionRewriteRetry,
   startOutlineAdjustment,
   startOutlineGeneration,
 } from '../technicalPlan/jobs.ts';
@@ -168,6 +173,14 @@ const OUTLINE_GENERATION_SCHEMA = {
 const CONTENT_GENERATION_SCHEMA = {
   type: 'object',
   properties: { regenerate: { type: 'boolean' } },
+  additionalProperties: false,
+} as const;
+
+/** 修改小节（8.11d2）：小节 id 与修改要求（可以省略或为空，至多 2000 字，业务代码去掉首尾空白后再检查）。 */
+const SECTION_REWRITE_SCHEMA = {
+  type: 'object',
+  properties: { nodeId: UUID, requirement: { type: 'string', maxLength: SECTION_REWRITE_REQUIREMENT_MAX } },
+  required: ['nodeId'],
   additionalProperties: false,
 } as const;
 
@@ -650,6 +663,31 @@ export async function registerTechnicalPlanRoutes(app: FastifyInstance, deps: Te
     },
     async (request, reply) => {
       const job = await startContentGenerationRetry(deps.jobs, tenantOf(request), await project(request));
+      return reply.code(202).send({ job: jobBody(job) });
+    },
+  );
+
+  // 修改小节（8.11d2，桌面版 startContentGeneration({ targetItemId, requirement })）：章节重写任务，接着正文会话。
+  app.post<ProjectParams & { Body: { nodeId: string; requirement?: string } }>(
+    '/:projectId/technical-plan/section-rewrite',
+    { schema: { params: PROJECT_ID_PARAMS, body: SECTION_REWRITE_SCHEMA } },
+    async (request, reply) => {
+      const job = await startSectionRewrite(deps.jobs, tenantOf(request), await project(request), request.body);
+      return reply.code(202).send({ job: jobBody(job) });
+    },
+  );
+
+  // 失败后重试小节修改（8.11d2）：没有参数，小节与修改要求沿用失败的任务。
+  app.post<ProjectParams & { Body: Record<string, never> }>(
+    '/:projectId/technical-plan/section-rewrite/retry',
+    {
+      schema: { params: PROJECT_ID_PARAMS, body: EMPTY_BODY_SCHEMA },
+      preValidation: async (request) => {
+        request.body ??= {};
+      },
+    },
+    async (request, reply) => {
+      const job = await startSectionRewriteRetry(deps.jobs, tenantOf(request), await project(request));
       return reply.code(202).send({ job: jobBody(job) });
     },
   );
