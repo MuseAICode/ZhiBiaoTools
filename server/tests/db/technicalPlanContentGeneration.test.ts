@@ -19,6 +19,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { AGENT_TASK_LIMITS } from '../../src/agent/budget.ts';
 import type { AgentRun, AgentStageOptions, JobAgent } from '../../src/agent/execution.ts';
 import { buildApp } from '../../src/app.ts';
+import { CONTENT_SESSION_JOB_TYPES_0051, SECTION_REWRITE_JOB_TYPE_0051 } from '../../src/db/migrations/0051_section_rewrite_image_cleanup.ts';
 import { createCleaner } from '../../src/cleanup/cleanup.ts';
 import { withTenant } from '../../src/db/tenant.ts';
 import { writeArtifact } from '../../src/artifacts/store.ts';
@@ -1105,6 +1106,82 @@ describe('Store', () => {
     });
     await cleaner.runBatch();
     expect(await usage()).toBe(before - 4n * 64n);
+  });
+
+  it('清理任务把章节重写也当作可续用的重试（迁移 0051，8.11d3）：可以重试的失败修改的图片不作废；修改执行中继承的图片受保护；修改成功后正文生成失败遗留的图片按条件作废（各有对照）', async () => {
+    expect(SECTION_REWRITE_JOB_TYPE_0051).toBe(SECTION_REWRITE_JOB_TYPE);
+    expect(CONTENT_SESSION_JOB_TYPES_0051).toEqual([CONTENT_GENERATION_JOB_TYPE, SECTION_REWRITE_JOB_TYPE]);
+    const member = await newOrg();
+    const DAY = 24 * 3600 * 1000;
+    let created = Date.now() - 100 * DAY;
+    // 任务按创建顺序登记（两类任务中最近的一个决定能否重试）。
+    const job = async (project: string, type: string, status: 'queued' | 'running' | 'succeeded' | 'failed', finishedDaysAgo = 10) => {
+      const id = randomUUID();
+      created += DAY;
+      await superuser
+        .insertInto('jobs')
+        .values({
+          id, org_id: member.orgId, project_id: project, user_id: member.userId, type, status, created_at: new Date(created),
+          ...(status === 'queued' || status === 'running' ? {} : { finished_at: new Date(Date.now() - finishedDaysAgo * DAY) }),
+          ...(status === 'running' ? { run_id: randomUUID(), started_at: new Date(), lease_expires_at: new Date(Date.now() + 60_000), attempt: 1 } : {}),
+          ...(status === 'failed' ? { error_code: 'X', error_message: 'x' } : {}),
+        } as never)
+        .execute();
+      return id;
+    };
+    const finish = (id: string, status: 'succeeded' | 'failed', finishedDaysAgo = 10) =>
+      superuser.updateTable('jobs').set({ status, finished_at: new Date(Date.now() - finishedDaysAgo * DAY), run_id: null, lease_expires_at: null, ...(status === 'failed' ? { error_code: 'X', error_message: 'x' } : {}) } as never).where('id', '=', id).execute();
+    const image = async (jobId: string, project: string) =>
+      (await writeArtifact(appDb, member.context, memoryStore, { kind: 'image', name: 'content-image-001.png', mime: 'image/png', projectId: project, jobId }, Buffer.alloc(64, 3))).id;
+    const supersededOf = async (ids: string[]) =>
+      new Set((await superuser.selectFrom('artifacts').select(['id', 'superseded_at']).where('id', 'in', ids).execute()).filter((row) => row.superseded_at).map((row) => row.id));
+    const store = { ...memoryStore, list: async () => ({ objects: [], truncated: false }) };
+    const cleaner = createCleaner({ db: appDb, objectStore: store, log: testLogger().log });
+
+    // 问题 1：正文生成成功之后，章节重写失败（结束超过 7 天、可以重试）：它与正文生成遗留的图片都保留。
+    const p1 = await fixture(member);
+    const p1Generation = await job(p1, CONTENT_GENERATION_JOB_TYPE, 'succeeded', 20);
+    const p1GenerationImage = await image(p1Generation, p1);
+    const p1Failed = await job(p1, SECTION_REWRITE_JOB_TYPE, 'failed', 10);
+    const p1FailedImage = await image(p1Failed, p1);
+    // 问题 2：正文生成成功（结束超过 7 天），章节重写执行中：继承来的图片受保护。
+    const p2 = await fixture(member);
+    const p2Generation = await job(p2, CONTENT_GENERATION_JOB_TYPE, 'succeeded', 20);
+    const p2GenerationImage = await image(p2Generation, p2);
+    const p2Running = await job(p2, SECTION_REWRITE_JOB_TYPE, 'running');
+    // 问题 3：正文生成失败之后，章节重写成功（正文生成已不能重试）：正文生成遗留的、结束超过 7 天的图片作废；对照：同样失败、
+    // 之后没有章节重写的项目全部保留。
+    const p3 = await fixture(member);
+    const p3Generation = await job(p3, CONTENT_GENERATION_JOB_TYPE, 'failed', 20);
+    const p3GenerationImage = await image(p3Generation, p3);
+    const p3Rewrite = await job(p3, SECTION_REWRITE_JOB_TYPE, 'succeeded', 2);
+    const p3RewriteImage = await image(p3Rewrite, p3);
+    const p3Control = await fixture(member);
+    const p3ControlImage = await image(await job(p3Control, CONTENT_GENERATION_JOB_TYPE, 'failed', 20), p3Control);
+
+    await cleaner.runBatch();
+    expect(await supersededOf([p1GenerationImage, p1FailedImage, p2GenerationImage, p3GenerationImage, p3RewriteImage, p3ControlImage])).toEqual(
+      // 问题 3 中创建章节重写图片的任务结束不满 7 天：保留。
+      new Set([p3GenerationImage]),
+    );
+
+    // 对照（问题 1）：之后重新修改成功，失败的那次不能再重试，两类任务的遗留图片满足条件即作废。
+    const p1Retry = await job(p1, SECTION_REWRITE_JOB_TYPE, 'succeeded', 1);
+    // 对照（问题 2）：修改结束（成功）后，继承来的、未被引用的图片作废。
+    await finish(p2Running, 'succeeded', 1);
+    await cleaner.runBatch();
+    expect(await supersededOf([p1GenerationImage, p1FailedImage, p2GenerationImage, p3ControlImage])).toEqual(new Set([p1GenerationImage, p1FailedImage, p2GenerationImage]));
+    expect(p1Retry).toBeTruthy();
+
+    // 排队中的修改同样保护继承来的图片；修改失败后（可能可以重试）仍保留。
+    const p4 = await fixture(member);
+    const p4Image = await image(await job(p4, CONTENT_GENERATION_JOB_TYPE, 'succeeded', 20), p4);
+    const p4Rewrite = await job(p4, SECTION_REWRITE_JOB_TYPE, 'queued');
+    await cleaner.runBatch();
+    expect(await supersededOf([p4Image])).toEqual(new Set());
+    await finish(p4Rewrite, 'failed', 1);
+    await cleaner.runBatch();
+    expect(await supersededOf([p4Image])).toEqual(new Set());
   });
 
   it('产物记下的任务（迁移 0049）：须是同一组织、同一项目的任务（AR006），必须属于项目，写入后不能改', async () => {
