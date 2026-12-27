@@ -4,7 +4,7 @@ import { sql, type Kysely } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { migrations } from '../../src/db/migrations/index.ts';
 import { migrateDown, migrateDownAll, migrateToLatest } from '../../src/db/migrator.ts';
-import { OWNER_ROLE } from '../../src/db/roles.ts';
+import { APP_ROLE, CLEANUP_ROLE, OWNER_ROLE } from '../../src/db/roles.ts';
 import { SYSTEM_EXPORT_TEMPLATES } from '../../src/templates/systemTemplates.ts';
 import { connect, createTestDatabase, type TestDatabase } from './harness.ts';
 
@@ -268,11 +268,43 @@ describe('迁移升级与回滚', () => {
     expect(await applicationTables()).toEqual([]);
   });
 
+  it('0051：清理遗留任务图片的策略与函数把章节重写也当作可续用的重试；回滚恢复 0049 的条件，函数的属主、SECURITY DEFINER、search_path 与执行授权不变', async () => {
+    const state = async () => {
+      const fn = (
+        await sql<{ prosrc: string; owner: string; secdef: boolean; config: string[] | null; app_exec: boolean; public_exec: boolean }>`
+          SELECT prosrc, pg_get_userbyid(proowner) AS owner, prosecdef AS secdef, proconfig AS config,
+                 has_function_privilege(${APP_ROLE}, oid, 'EXECUTE') AS app_exec, has_function_privilege('public', oid, 'EXECUTE') AS public_exec
+          FROM pg_proc WHERE proname = 'cleanup_supersede_job_images'`.execute(testDb.admin)
+      ).rows;
+      const policy = (
+        await sql<{ qual: string; roles: string[]; cmd: string }>`
+          SELECT qual, roles::text[] AS roles, cmd FROM pg_policies WHERE tablename = 'artifacts' AND policyname = 'artifacts_cleanup_supersede'`.execute(testDb.admin)
+      ).rows;
+      expect(fn).toHaveLength(1);
+      expect(policy).toHaveLength(1);
+      expect(fn[0]).toMatchObject({ owner: CLEANUP_ROLE, secdef: true, config: ['search_path=pg_catalog, pg_temp'], app_exec: true, public_exec: false });
+      expect(policy[0]).toMatchObject({ roles: [CLEANUP_ROLE], cmd: 'UPDATE' });
+      return { fn: fn[0]!.prosrc, policy: policy[0]!.qual };
+    };
+    expectSuccess(await migrateToLatest(owner));
+    const latest = await state();
+    expect(latest.fn).toContain("'content-section-rewrite'");
+    expect(latest.policy).toContain("'content-section-rewrite'");
+    expect(expectSuccess(await migrateDown(owner))).toEqual(['Down:0051_section_rewrite_image_cleanup']);
+    const before = await state();
+    expect(before.fn).not.toContain('content-section-rewrite');
+    expect(before.policy).not.toContain('content-section-rewrite');
+    expect(before.fn).toContain("'content-generation'");
+    expect(expectSuccess(await migrateToLatest(owner))).toEqual(['Up:0051_section_rewrite_image_cleanup']);
+    expect(await state()).toEqual(latest);
+  });
+
   it('回滚 0005_platform_models 时恢复 0004 的 ai_usage_begin（不再引用白名单）', async () => {
     const source = async () =>
       (await sql<{ prosrc: string }>`SELECT prosrc FROM pg_proc WHERE proname = 'ai_usage_begin'`.execute(testDb.admin)).rows.map((row) => row.prosrc);
     expectSuccess(await migrateToLatest(owner));
     expect((await source())[0]).toContain('ai_model_price');
+    expect(expectSuccess(await migrateDown(owner))).toEqual(['Down:0051_section_rewrite_image_cleanup']);
     expect(expectSuccess(await migrateDown(owner))).toEqual(['Down:0050_agent_job_run_clock']);
     expect(expectSuccess(await migrateDown(owner))).toEqual(['Down:0049_artifact_job']);
     expect(expectSuccess(await migrateDown(owner))).toEqual(['Down:0048_default_image_model']);
