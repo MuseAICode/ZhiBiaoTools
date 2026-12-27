@@ -71,6 +71,13 @@ e) **许可证合规**：本项目为闭源商业授权。新增第三方依赖�
 
 ## 已接受风险（CI 审计豁免）
 
-- CI 中以下四处的审计门由 `server/scripts/ci-audit-high.mjs` 执行（取代裸 `npm audit --audit-level=...`，因为后者无法按编号放行单个公告），以 `--scope` 指明审计位置、`--level` 保持原来的拦截级别：`Server typecheck / test / audit` 的 server 根依赖（`--scope=server`，high）、agent 沙箱（`--scope=server/sandbox/agent`，high）与 render-mermaid 沙箱（`--scope=server/sandbox/render-mermaid`，high），`Client build / syntax / audit` 的 client（`--scope=client --level=critical`）。该脚本的 `AUDIT_ALLOWLIST` 对**个别公告**给出**带到期日、限定位置**的临时豁免：只放行白名单中、列出本位置、且未到期的公告，其余达到拦截级别的一律使 CI 失败；到期后该项自动失效、恢复拦截。逻辑由 `server/tests/ci/auditHigh.test.ts` 验证。
-- 新增豁免须同时满足：确属开发期 / 测试期风险、不进入生产运行时与安装包；只写明具体公告编号（不放行整包或整类）；限定审计位置；带到期日；并在本节登记理由、范围与到期日。**例外**：进入生产或沙箱运行时的依赖，只有在用户逐项确认、且逐个 lockfile 说明运行时是否会走到受影响的代码之后，才能临时豁免，到期日不超过修复版本满两周之日。其他 lockfile 的审计步骤（parse / export / export-desktop / render-layout 沙箱）不走该豁免，仍是裸 `npm audit --audit-level=high`。
-- **当前豁免**：无。曾经的 cross-spawn 三项（GHSA-ghv9-86vm-4v8m、GHSA-m6qr-m48x-3xhh、GHSA-w3gc-668g-rf8f，#142、#156，用户确认的例外）已于 2026-12-12 在 client 与 agent 沙箱用 `overrides` 把 `cross-spawn` 精确固定到 `7.1.1` 修复并移除。
+- CI 中以下六处的审计门由 `server/scripts/ci-audit-high.mjs` 执行（取代裸 `npm audit --audit-level=...`，因为后者无法按编号放行单个公告），以 `--scope` 指明审计位置、`--level` 保持原来的拦截级别：`Server typecheck / test / audit` 的 server 根依赖（`--scope=server`，high）、agent 沙箱（`--scope=server/sandbox/agent`，high）、render-mermaid 沙箱（`--scope=server/sandbox/render-mermaid`，high）、parse 沙箱（`--scope=server/sandbox/parse`，high）与 export-desktop 沙箱（`--scope=server/sandbox/export/desktop`，high；这两处 2026-12-27 起），`Client build / syntax / audit` 的 client（`--scope=client --level=critical`）。该脚本的 `AUDIT_ALLOWLIST` 对**个别公告**给出**带到期日、限定位置**的临时豁免：只放行白名单中、列出本位置、且未到期的公告，其余达到拦截级别的一律使 CI 失败；到期后该项自动失效、恢复拦截。逻辑由 `server/tests/ci/auditHigh.test.ts` 验证。
+- 新增豁免须同时满足：确属开发期 / 测试期风险、不进入生产运行时与安装包；只写明具体公告编号（不放行整包或整类）；限定审计位置；带到期日；并在本节登记理由、范围与到期日。**例外**：进入生产或沙箱运行时的依赖，只有在用户逐项确认、且逐个 lockfile 说明运行时是否会走到受影响的代码之后，才能临时豁免，到期日不超过修复版本满两周之日。其他 lockfile 的审计步骤（export / render-layout 沙箱）不走该豁免，仍是裸 `npm audit --audit-level=high`。
+- **当前豁免**：cheerio 1.2.0 依赖链的三项 high，用户 2026-12-27 逐项确认的例外（进入沙箱运行时），位置限定 `server/sandbox/parse` 与 `server/sandbox/export/desktop`，**固定到期日 2027-01-23**（到期重新评估，届时视上游情况决定是否替换 cheerio、改写 parse 沙箱的 HTML 白名单清洗）：
+  - GHSA-42h4-gpjh-8xhf（domutils `removeSubsets()` 处理深层嵌套或很宽的文档时 CPU 耗尽，CWE-407，CVSS A:H）；
+  - GHSA-67qx-9g9r-35qr（domutils `getFeed()` 中嵌套 feed 项使媒体对象成倍增加，CWE-770，A:H；本项目不调用 `getFeed`）；
+  - GHSA-wp8c-jm64-5g84（parse5 低代理项配对错误导致未捕获异常，CWE-248，A:H）。
+  - **理由**：三项都只影响可用性（C:N/I:N，资源耗尽或异常），不改变解析结果，不能绕过 parse 沙箱的 HTML 白名单清洗；清洗出错时整体失败、不回退到原文；选择器都是代码中的常量（css-what 的 moderate 公告 GHSA-4x64-245j-54h4 需要攻击者控制选择器，不适用，也不在拦截级别）。修复只在 domutils 4.1.x 与 parse5 8.1.1 中，cheerio 最新版 1.2.0 仍依赖 domutils ^3 / parse5 ^7，用 `overrides` 强制换成新版本时选择器调用报错（#181）。两个沙箱都在 gVisor 中断网运行、有时间与内存上限，最坏情况是一次解析或导出任务失败。
+  - **逐个 lockfile 的运行时影响**：parse 沙箱用 cheerio 做 HTML 白名单清洗、表格抽取与 HTML 转换（会走到 domutils 的查找与 parse5 的解析，可能触发资源耗尽或异常，任务失败）；export-desktop 沙箱用 cheerio 处理导出的 HTML（同样只可能使导出失败）。桌面客户端的同一依赖链由 client 的 critical 审计门覆盖（不拦截 high），不在豁免中。
+  - **跟进**：每周定时检查 cheerio 是否发布兼容 domutils ≥4.1 与 parse5 ≥8.1.1 的版本，发布满两周后单独开 PR 升级并移除本条与这三项豁免。
+- 曾经的豁免：曾经的 cross-spawn 三项（GHSA-ghv9-86vm-4v8m、GHSA-m6qr-m48x-3xhh、GHSA-w3gc-668g-rf8f，#142、#156，用户确认的例外）已于 2026-12-12 在 client 与 agent 沙箱用 `overrides` 把 `cross-spawn` 精确固定到 `7.1.1` 修复并移除。

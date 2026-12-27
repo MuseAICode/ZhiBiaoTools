@@ -49,9 +49,39 @@ const fileOf = (content: string): ContentSubmissionFile => {
   return { size: data.length, data };
 };
 
+/**
+ * 与桌面版的已知差异：parse5 8.1.1（GHSA-wp8c-jm64-5g84 的修复版本）起序列化把属性值中的 < 与 > 转义为 &lt; / &gt;，桌面版的
+ * cheerio 1.2.0（parse5 7）不转义；解析后相同。只有“属性顺序与特殊字符”一例的属性值含 <：桌面版的原文与现在的输出。
+ */
+const PARSE5_ATTRIBUTE_ESCAPE: Record<string, readonly [string, string]> = {
+  属性顺序与特殊字符: ['data-a="&quot;x&amp;y<"', 'data-a="&quot;x&amp;y&lt;"'],
+};
+/** 期望值按已知差异换成现在的输出：结构是 JSON 字符串（引号带反斜杠），图片块是 HTML。 */
+function currentOutput(name: string, expected: { structure: string; blocks: string[] }) {
+  const escape = PARSE5_ATTRIBUTE_ESCAPE[name];
+  if (!escape) return expected;
+  const json = (text: string) => JSON.stringify(text).slice(1, -1);
+  return { structure: expected.structure.replace(json(escape[0]), json(escape[1])), blocks: expected.blocks.map((block) => block.replace(escape[0], escape[1])) };
+}
+/** 桌面版结构与图片块中属性值含 < 或 > 的情形（按 HTML 解析后取属性值）。 */
+function desktopAttributeAngles(expected: { structure: string; blocks: string[] }): boolean {
+  const htmls = [...(JSON.parse(expected.structure) as { images: { html: string }[] }).images.map((image) => image.html), ...expected.blocks];
+  return htmls.some((html) => /\s[\w:-]+="[^"]*[<>][^"]*"/.test(html));
+}
+
 describe('图片结构与原始图片块与桌面版逐字相同', () => {
+  it('属性值转义的已知差异只涉及登记的一例，登记的原文确实出现在桌面版的输出中', () => {
+    const angled = Object.entries(FIXTURE.expected.structure).filter(([, expected]) => desktopAttributeAngles(expected)).map(([name]) => name);
+    expect(angled).toEqual(Object.keys(PARSE5_ATTRIBUTE_ESCAPE));
+    for (const [name, [desktop]] of Object.entries(PARSE5_ATTRIBUTE_ESCAPE)) {
+      const expected = FIXTURE.expected.structure[name]!;
+      expect(expected.blocks.join('')).toContain(desktop);
+      expect(currentOutput(name, expected).structure).not.toBe(expected.structure);
+    }
+  });
+
   it.each(FIXTURE.structure.map((item) => [item.name, item] as const))('%s', (name, item) => {
-    const expected = FIXTURE.expected.structure[name]!;
+    const expected = currentOutput(name, FIXTURE.expected.structure[name]!);
     expect(imageStructure(item.html)).toBe(expected.structure);
     expect(imageBlocks(item.html)).toEqual(expected.blocks);
   });
