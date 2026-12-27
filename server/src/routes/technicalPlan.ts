@@ -33,7 +33,7 @@
 // POST   /api/projects/:projectId/technical-plan/section-rewrite                    修改小节（入队 content-section-rewrite，{ nodeId, requirement? }，8.11d2）
 // POST   /api/projects/:projectId/technical-plan/section-rewrite/retry              重试失败的小节修改（8.11d2）
 // POST   /api/projects/:projectId/technical-plan/export                             整本导出 Word（入队 technical-plan-export，7.4h）
-// GET    /api/projects/:projectId/technical-plan/export/:requestId                  整本导出的状态（pending / ready / expired）、提示与消息
+// GET    /api/projects/:projectId/technical-plan/export/:requestId                  整本导出的状态（pending / ready / expired）、提示、消息与缺失配图的小节清单
 // GET    /api/projects/:projectId/technical-plan/export/:requestId/content          导出的 docx（附件下载）
 //
 // 导入招标文件、上传原方案后自动入队文档解析（6.6，src/parse/）。多标段识别与招标解析是任务（6.11，src/technicalPlan/jobs.ts），结果由任务
@@ -742,6 +742,8 @@ export async function registerTechnicalPlanRoutes(app: FastifyInstance, deps: Te
       size: artifact?.size ?? null,
       warnings: record.result?.warnings ?? [],
       message: record.result?.message ?? null,
+      // 有图片没能导出的小节清单（8.12a）：前端在导出完成时醒目提示，标题与图注按纯文本显示。
+      missingImages: record.result?.missingImages ?? [],
       createdAt: record.createdAt.toISOString(),
       completedAt: record.completedAt?.toISOString() ?? null,
     };

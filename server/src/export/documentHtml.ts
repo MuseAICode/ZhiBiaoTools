@@ -8,7 +8,9 @@
 //   地址），data-app-asset-ref 统一为产物 id（小写 uuid，也是 export 沙箱 assets/ 下的文件名，同一产物只放一次）；
 //   远程地址、data:、本机路径等一律不读取（服务端不能按用户给的地址发请求或读文件），原位改为“图片无法导出”的提示，
 //   与桌面版读取失败时相同。产物是否属于本项目、是否可见，由整本导出任务（7.4e）在 RLS 下解析，这里只收集引用；
-// - ai-generate 小节：正文在 Agent 工作区（第 8 步），之前一律按桌面版“正文未生成”处理（仅保留标题并提示）；
+// - ai-generate 小节（8.12a）：正文是调用方核对过的已入库正文（src/export/aiSection.ts），没有正文时按桌面版“正文未生成”处理（仅保留
+//   标题并提示），不合规时同样不导出并提示修改或重新生成；配图不可用时保留正文、原位提示（桌面版整节不导出，#183 用户决定 3）；
+// - 缺失配图的小节清单（imagePlacements → summarizeDocumentExport 的 missingImages，#183 用户要求）：桌面版只有文字提示；
 // - 格式自检（layoutCheck，8.10h2）：与桌面版 build({ layoutCheck: true }) 相同，AI 小节读调用方给出的工作区当前正文（严格校验：
 //   文件不存在、为空、图片缺少引用或没有对应的图片产物、结构不完整时整本失败），逐个顶层元素与每个标题前写
 //   <p>APPMARKLAYOUT:app_layout_<序号></p> 定位标记，来源（LayoutSource）随结果返回；配图引用换成图片产物 id。结果由
@@ -22,6 +24,7 @@ import type { TechnicalPlanExportTemplateScope } from '../db/schema.ts';
 import type { LayoutSource } from '../technicalPlan/contentLayoutCheck.ts';
 import { childrenOf, descendants, findHtmlStructureIssues } from '../technicalPlan/htmlStructure.ts';
 import type { TechnicalPlanOutlineItem } from '../technicalPlan/outline.ts';
+import type { DocumentAiSection, SectionImage } from './aiSection.ts';
 
 type Node = DefaultTreeAdapterTypes.Node;
 type ParentNode = DefaultTreeAdapterTypes.ParentNode;
@@ -36,8 +39,15 @@ export const DOCUMENT_HEADING_LEVEL_MAX = 6;
 const ARTIFACT_IMAGE_SRC = /^\/api\/artifacts\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/content$/i;
 /** 人工正文中不是产物地址的图片的原因（桌面版能读本机路径、data: 与远程地址，服务端一律不读）。 */
 export const UNSUPPORTED_IMAGE_REASON = '图片不是本系统中已上传或解析出的图片，无法读取';
-/** 桌面版 readAiSection 在没有正文时的原因；第 8 步之前所有 ai-generate 小节都是这种情况。 */
+/** 桌面版 readAiSection 在没有正文时的原因。 */
 const AI_SECTION_PENDING_REASON = '正文未生成';
+/** 已入库的正文不合规（见 aiSection.ts，正常情况下不会出现）。 */
+export const AI_SECTION_INVALID_REASON = '正文不符合规范，请修改该小节或重新生成';
+/** AI 小节中没有引用的配图。 */
+export const AI_IMAGE_PENDING_REASON = '图片尚未生成';
+/** 缺失配图清单中图片明细的条数上限（整本合计；每节的张数 count 始终准确），标题、图注与原因的字数上限。 */
+export const MISSING_IMAGE_DETAILS_MAX = 2000;
+const MISSING_IMAGE_TEXT_MAX = 200;
 /** 没有提示时桌面版 exportService 的成功消息。 */
 export const EXPORT_DONE_MESSAGE = 'Word 已导出，请打开文档核对图片、表格和版式。';
 
@@ -63,7 +73,7 @@ export interface DocumentHtml {
   html: string;
   /** 目录节点数（含父节点）。 */
   sectionCount: number;
-  /** 未导出正文的 AI 小节数。 */
+  /** 未导出正文的 AI 小节数（没有正文或不合规）。 */
   skippedCount: number;
   /** 组装阶段的提示（未导出正文的小节），按目录顺序。 */
   warnings: string[];
@@ -76,6 +86,8 @@ export interface DocumentHtml {
   imageSections: Map<string, string[]>;
   /** 小节 → 组装阶段就无法导出的图片原因（每张一条）。 */
   imageFailures: Map<string, string[]>;
+  /** 全部图片的位置（按文档顺序；格式自检时不含 AI 小节的），用于缺失配图的清单。 */
+  imagePlacements: ImagePlacement[];
   /** 格式自检的定位标记来源（按序号；不是格式自检时为空）。 */
   layoutSources: LayoutSource[];
   /** 格式自检时 AI 小节引用的产物 id（按首次出现的顺序、不重复；不是格式自检时为空），必须全部可见。 */
@@ -93,6 +105,28 @@ export interface DocumentLayoutCheck {
    * undefined（按桌面版“图片文件不存在”处理）。
    */
   imageArtifactId(reference: string): string | undefined;
+}
+
+/** 整本中的一处图片。 */
+export interface ImagePlacement extends SectionImage {
+  nodeId: string;
+  number: string;
+  title: string;
+  /** 本小节中的第几张图片（从 1 起，按文档顺序，含能导出的）。 */
+  position: number;
+  /** 组装阶段就无法导出的原因；能否导出由转换器决定时为 null。 */
+  failure: string | null;
+}
+
+/** 有图片没能导出的一个小节（按目录顺序）。标题、图注是不可信文字，按纯文本显示。 */
+export interface MissingImageSection {
+  nodeId: string;
+  number: string;
+  title: string;
+  /** 缺失的图片张数。 */
+  count: number;
+  /** 缺失的图片：第几张、图注（没有时为空）与原因；整本合计至多 MISSING_IMAGE_DETAILS_MAX 条，超出的只计入 count。 */
+  images: { position: number; caption: string; reason: string }[];
 }
 
 export interface ExportImageWarning {
@@ -213,7 +247,7 @@ function replaceImage(img: Element, replacement: Element, wrapInParagraph: boole
  * 与桌面版 renderMarkdownForRestrictedHtml 相同：人工正文按 Markdown（允许原始 HTML）渲染，每张图片改为
  * figure（wide、contain，有 alt 时作为图注），无法导出的图片原位改为文字提示并记下原因；图片的全部原有属性都不保留。
  */
-function renderManualSection(content: string, refs: string[], failures: string[]): string {
+function renderManualSection(content: string, refs: string[], failures: string[], images: (SectionImage & { failure: string | null })[]): string {
   const fragment = parseFragment(renderMarkdown(content));
   for (const img of collectImages(fragment)) {
     const source = getAttribute(img, 'src') || '';
@@ -221,6 +255,7 @@ function renderManualSection(content: string, refs: string[], failures: string[]
     const match = ARTIFACT_IMAGE_SRC.exec(source.trim());
     if (!match) {
       failures.push(UNSUPPORTED_IMAGE_REASON);
+      images.push({ assetRef: null, caption: alt, failure: UNSUPPORTED_IMAGE_REASON });
       const notice = createElement('em');
       appendText(notice, alt ? `[图片无法导出：${alt}]` : '[图片无法导出]');
       replaceImage(img, notice, true);
@@ -228,6 +263,7 @@ function renderManualSection(content: string, refs: string[], failures: string[]
     }
     const ref = (match[1] ?? '').toLowerCase();
     refs.push(ref);
+    images.push({ assetRef: ref, caption: alt, failure: null });
     const figure = createElement('figure', { 'data-app-size': 'wide', 'data-app-fit': 'contain' });
     appendChild(figure, createElement('img', { 'data-app-asset-ref': ref }));
     if (alt) {
@@ -304,6 +340,13 @@ function layoutCheckSection(
   return { body, refs };
 }
 
+export interface DocumentAssembleOptions {
+  /** 整本导出：核对过的已入库 AI 正文。 */
+  readonly aiSections?: ReadonlyMap<string, DocumentAiSection>;
+  /** 格式自检：AI 小节读工作区的当前正文（只由 contentLayoutInspection.ts 使用，整本导出不使用）。 */
+  readonly layoutCheck?: DocumentLayoutCheck;
+}
+
 interface Range {
   html: string;
   useTemplate: boolean;
@@ -314,11 +357,12 @@ interface Range {
  * 按目录顺序组装整本 HTML（桌面版 technicalPlanExport.build 的组装部分）：封面两行、每节一个带目录编号
  * （data-app-outline-number）的标题加正文，相邻同样式的节合并为一个 section（data-app-export-template /
  * data-app-export-page-template）。目录为空或标题超过六级时抛 DocumentHtmlError。
+ * aiSections 是核对过的已入库 AI 正文（8.12a，节点 id → 结果），没有的小节按“正文未生成”处理。
  * 给出 layoutCheck 时为格式自检的组装（见文件头）：AI 小节有问题时抛 DocumentHtmlError（LAYOUT_SECTION_INVALID_CODE，
  * 说明与桌面版相同）。
  */
-export function assembleDocumentHtml(snapshot: DocumentSnapshot, options: { layoutCheck?: DocumentLayoutCheck } = {}): DocumentHtml {
-  const { layoutCheck } = options;
+export function assembleDocumentHtml(snapshot: DocumentSnapshot, options: DocumentAssembleOptions = {}): DocumentHtml {
+  const { layoutCheck, aiSections } = options;
   const aiOnly = snapshot.exportTemplateScope === 'ai-only';
   const entries = collectOutlineExportEntries(snapshot.outline, aiOnly);
   const first = entries[0];
@@ -328,6 +372,7 @@ export function assembleDocumentHtml(snapshot: DocumentSnapshot, options: { layo
   const assetRefs = new Set<string>();
   const imageSections = new Map<string, string[]>();
   const imageFailures = new Map<string, string[]>();
+  const imagePlacements: ImagePlacement[] = [];
   const layoutSources: LayoutSource[] = [];
   const layoutAssetRefs = new Set<string>();
   let skippedCount = 0;
@@ -336,6 +381,9 @@ export function assembleDocumentHtml(snapshot: DocumentSnapshot, options: { layo
     const name = `app_layout_${layoutSources.length}`;
     layoutSources.push({ name, ...source });
     return `<p>APPMARKLAYOUT:${name}</p>\n${html}`;
+  };
+  const place = (item: TechnicalPlanOutlineItem, images: readonly (SectionImage & { failure: string | null })[]) => {
+    images.forEach((image, index) => imagePlacements.push({ ...image, nodeId: item.id, number: item.number, title: item.title, position: index + 1 }));
   };
   const append = (html: string, useTemplate: boolean, sectionTemplate: boolean) => {
     const previous = ranges.at(-1);
@@ -362,13 +410,34 @@ export function assembleDocumentHtml(snapshot: DocumentSnapshot, options: { layo
             imageSections.set(ref, [...(imageSections.get(ref) ?? []), label]);
           }
         } else if (item.content_mode === 'ai-generate') {
-          skippedCount += 1;
-          warnings.push(`小节 ${label} 未导出正文：${AI_SECTION_PENDING_REASON}`);
-          body = '<p><em>[本小节未完成，未导出正文]</em></p>';
+          const section = aiSections?.get(item.id);
+          if (section?.valid) {
+            body = section.html;
+            place(item, section.images.map((image) => ({ ...image, failure: image.assetRef === null ? AI_IMAGE_PENDING_REASON : null })));
+            const failures: string[] = [];
+            for (const { assetRef } of section.images) {
+              if (assetRef === null) {
+                failures.push(AI_IMAGE_PENDING_REASON);
+                continue;
+              }
+              assetRefs.add(assetRef);
+              // 就地追加：不可信的正文可以把同一张图引用上万次，每次复制数组会是平方级的开销。
+              const labels = imageSections.get(assetRef);
+              if (labels) labels.push(label);
+              else imageSections.set(assetRef, [label]);
+            }
+            if (failures.length) imageFailures.set(label, failures);
+          } else {
+            skippedCount += 1;
+            warnings.push(`小节 ${label} 未导出正文：${section ? AI_SECTION_INVALID_REASON : AI_SECTION_PENDING_REASON}`);
+            body = '<p><em>[本小节未完成，未导出正文]</em></p>';
+          }
         } else if (String(item.content || '').trim()) {
           const refs: string[] = [];
           const failures: string[] = [];
-          body = renderManualSection(String(item.content), refs, failures);
+          const images: (SectionImage & { failure: string | null })[] = [];
+          body = renderManualSection(String(item.content), refs, failures, images);
+          place(item, images);
           for (const ref of refs) {
             assetRefs.add(ref);
             imageSections.set(ref, [...(imageSections.get(ref) ?? []), label]);
@@ -397,6 +466,7 @@ export function assembleDocumentHtml(snapshot: DocumentSnapshot, options: { layo
     assetRefs: [...assetRefs],
     imageSections,
     imageFailures,
+    imagePlacements,
     layoutSources,
     layoutAssetRefs: [...layoutAssetRefs],
   };
@@ -405,11 +475,13 @@ export function assembleDocumentHtml(snapshot: DocumentSnapshot, options: { layo
 /**
  * 转换完成后的提示与消息（桌面版 technicalPlanExport.build 的收尾与 exportService 的成功消息）：转换器返回的 imageWarnings
  * 按引用逐处归到小节（同一产物的第 k 条归到它第 k 处引用；不在本次引用中或多出的忽略），每个小节一条“有 N 张图片无法导出”的提示，排在组装阶段的提示之后。
+ * missingImages 是同一批图片按小节的清单（#183 用户要求），前端据此提醒用户在提交投标文件前处理。
  */
 export function summarizeDocumentExport(
-  document: Pick<DocumentHtml, 'warnings' | 'skippedCount' | 'imageSections' | 'imageFailures'>,
+  document: Pick<DocumentHtml, 'warnings' | 'skippedCount' | 'imageSections' | 'imageFailures' | 'imagePlacements'>,
   imageWarnings: readonly ExportImageWarning[],
-): { warnings: string[]; message: string } {
+): { warnings: string[]; message: string; missingImages: MissingImageSection[] } {
+  const missingImages = collectMissingImages(document.imagePlacements, imageWarnings);
   const failures = new Map<string, string[]>();
   for (const [label, reasons] of document.imageFailures) failures.set(label, [...reasons]);
   const seen = new Map<string, number>();
@@ -425,10 +497,45 @@ export function summarizeDocumentExport(
     failedImageCount += reasons.length;
     warnings.push(`小节 ${label} 有 ${reasons.length} 张图片无法导出，已在原位置用文字标出：${[...new Set(reasons)].join('；')}`);
   }
-  if (!warnings.length) return { warnings, message: EXPORT_DONE_MESSAGE };
+  if (!warnings.length) return { warnings, message: EXPORT_DONE_MESSAGE, missingImages };
   const parts = [
     document.skippedCount ? `其中 ${document.skippedCount} 个 AI 小节未完成，仅保留标题，请完成后重新导出` : '',
     failedImageCount ? `${failedImageCount} 张图片无法导出，已在原位置用文字标出，请打开文档核对` : '',
   ].filter(Boolean);
-  return { warnings, message: `Word 已导出，${parts.join('；')}。` };
+  return { warnings, message: `Word 已导出，${parts.join('；')}。`, missingImages };
+}
+
+/** 清单中的文字：空白与控制字符合并为一个空格，过长时截短（按字符）。 */
+function listText(text: string): string {
+  const characters = [...text.replace(/[\s\p{Cc}]+/gu, ' ').trim()];
+  return characters.length > MISSING_IMAGE_TEXT_MAX ? `${characters.slice(0, MISSING_IMAGE_TEXT_MAX - 1).join('')}…` : characters.join('');
+}
+
+/** 没能导出的图片按小节归类：组装阶段就无法导出的，加上转换器的提示（同一产物的第 k 条对应它第 k 处引用，与文字提示的归属相同）。 */
+function collectMissingImages(placements: readonly ImagePlacement[], imageWarnings: readonly ExportImageWarning[]): MissingImageSection[] {
+  const reasons = new Map<string, string[]>();
+  for (const { assetRef, reason } of imageWarnings) {
+    const list = reasons.get(assetRef);
+    if (list) list.push(reason);
+    else reasons.set(assetRef, [reason]);
+  }
+  const used = new Map<string, number>();
+  const sections = new Map<string, MissingImageSection>();
+  let details = 0;
+  for (const { nodeId, number, title, position, caption, assetRef, failure } of placements) {
+    let reason = failure;
+    if (assetRef !== null) {
+      const index = used.get(assetRef) ?? 0;
+      used.set(assetRef, index + 1);
+      reason = reasons.get(assetRef)?.[index] ?? null;
+    }
+    if (reason === null) continue;
+    let section = sections.get(nodeId);
+    if (!section) sections.set(nodeId, (section = { nodeId, number, title: listText(title), count: 0, images: [] }));
+    section.count += 1;
+    if (details >= MISSING_IMAGE_DETAILS_MAX) continue;
+    details += 1;
+    section.images.push({ position, caption: listText(caption), reason: listText(reason) });
+  }
+  return [...sections.values()];
 }

@@ -22,6 +22,7 @@ import { completeTechnicalPlanExportRequest, findTechnicalPlanExportRequest } fr
 import { writeTechnicalPlanExportArtifact } from '../../src/export/documentStore.ts';
 import { attachmentDisposition } from '../../src/files/filename.ts';
 import type { ObjectStore } from '../../src/files/objectStore.ts';
+import type { MissingImageSection } from '../../src/export/documentHtml.ts';
 import { technicalPlanExportFileName } from '../../src/routes/technicalPlan.ts';
 import { saveGenerationConfig, saveOutline } from '../../src/technicalPlan/store.ts';
 import { defaultExportFormat } from '../../src/templates/exportFormat.ts';
@@ -150,10 +151,10 @@ async function finishJobs(projectId: string) {
 }
 
 /** 模拟任务完成：写入整本导出产物并写回结果（任务本身见 technicalPlanExportJob.test.ts）。 */
-async function complete(member: Member, projectId: string, requestId: string, content: Buffer = DOCX, warnings: string[] = []) {
+async function complete(member: Member, projectId: string, requestId: string, content: Buffer = DOCX, warnings: string[] = [], missingImages: MissingImageSection[] = []) {
   const artifact = await writeTechnicalPlanExportArtifact(appDb, member.context, store, projectId, content);
   const message = warnings.length ? `Word 已导出，但有 ${warnings.length} 处提示。` : 'Word 已导出，请打开文档核对图片、表格和版式。';
-  expect(await completeTechnicalPlanExportRequest(appDb, member.context, requestId, { artifactId: artifact.id, warnings, message })).not.toBeNull();
+  expect(await completeTechnicalPlanExportRequest(appDb, member.context, requestId, { artifactId: artifact.id, warnings, message, missingImages })).not.toBeNull();
   await finishJobs(projectId);
   return { artifact, message };
 }
@@ -283,7 +284,7 @@ describe('GET /api/projects/:projectId/technical-plan/export/:requestId', () => 
     const status = await call(member, 'GET', `/${projectId}/technical-plan/export/${requestId}`);
     expect(status.statusCode, status.body).toBe(200);
     expect(status.headers['cache-control']).toBe('no-store');
-    expect(status.json()).toMatchObject({ id: requestId, status: 'pending', fileName: null, size: null, warnings: [], message: null, completedAt: null });
+    expect(status.json()).toMatchObject({ id: requestId, status: 'pending', fileName: null, size: null, warnings: [], message: null, missingImages: [], completedAt: null });
     await expectError(await call(member, 'GET', `/${projectId}/technical-plan/export/${requestId}/content`), 409, 'EXPORT_NOT_READY');
   });
 
@@ -293,7 +294,8 @@ describe('GET /api/projects/:projectId/technical-plan/export/:requestId', () => 
     const projectId = await newProject(member);
     await fillOutline(member, projectId, '园区/一期:技术方案');
     const { requestId } = await enqueue(member, projectId);
-    const { artifact, message } = await complete(member, projectId, requestId, DOCX, ['“人工小节”中有 1 张图片无法导出']);
+    const missingImages = [{ nodeId: randomUUID(), number: '1.1', title: '人工小节', count: 1, images: [{ position: 2, caption: '图 2 <b>现场</b>', reason: '图片不存在' }] }];
+    const { artifact, message } = await complete(member, projectId, requestId, DOCX, ['“人工小节”中有 1 张图片无法导出'], missingImages);
     const record = (await findTechnicalPlanExportRequest(appDb, member.context, requestId))!;
     const fileName = technicalPlanExportFileName(record);
     expect(fileName).toMatch(/^园区.一期.技术方案_\d{8}_\d{6}\.docx$/);
@@ -303,7 +305,7 @@ describe('GET /api/projects/:projectId/technical-plan/export/:requestId', () => 
       const status = await call(reader, 'GET', `/${projectId}/technical-plan/export/${requestId.toUpperCase()}`);
       expect(status.statusCode, status.body).toBe(200);
       expect(status.json()).toMatchObject({
-        id: requestId, status: 'ready', fileName, size: DOCX.length, warnings: ['“人工小节”中有 1 张图片无法导出'], message,
+        id: requestId, status: 'ready', fileName, size: DOCX.length, warnings: ['“人工小节”中有 1 张图片无法导出'], message, missingImages,
       });
       expect(status.json().completedAt).not.toBeNull();
 

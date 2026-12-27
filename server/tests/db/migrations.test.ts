@@ -290,12 +290,13 @@ describe('迁移升级与回滚', () => {
     const latest = await state();
     expect(latest.fn).toContain("'content-section-rewrite'");
     expect(latest.policy).toContain("'content-section-rewrite'");
+    expect(expectSuccess(await migrateDown(owner))).toEqual(['Down:0052_technical_plan_export_missing_images']);
     expect(expectSuccess(await migrateDown(owner))).toEqual(['Down:0051_section_rewrite_image_cleanup']);
     const before = await state();
     expect(before.fn).not.toContain('content-section-rewrite');
     expect(before.policy).not.toContain('content-section-rewrite');
     expect(before.fn).toContain("'content-generation'");
-    expect(expectSuccess(await migrateToLatest(owner))).toEqual(['Up:0051_section_rewrite_image_cleanup']);
+    expect(expectSuccess(await migrateToLatest(owner))).toEqual(['Up:0051_section_rewrite_image_cleanup', 'Up:0052_technical_plan_export_missing_images']);
     expect(await state()).toEqual(latest);
   });
 
@@ -304,6 +305,7 @@ describe('迁移升级与回滚', () => {
       (await sql<{ prosrc: string }>`SELECT prosrc FROM pg_proc WHERE proname = 'ai_usage_begin'`.execute(testDb.admin)).rows.map((row) => row.prosrc);
     expectSuccess(await migrateToLatest(owner));
     expect((await source())[0]).toContain('ai_model_price');
+    expect(expectSuccess(await migrateDown(owner))).toEqual(['Down:0052_technical_plan_export_missing_images']);
     expect(expectSuccess(await migrateDown(owner))).toEqual(['Down:0051_section_rewrite_image_cleanup']);
     expect(expectSuccess(await migrateDown(owner))).toEqual(['Down:0050_agent_job_run_clock']);
     expect(expectSuccess(await migrateDown(owner))).toEqual(['Down:0049_artifact_job']);

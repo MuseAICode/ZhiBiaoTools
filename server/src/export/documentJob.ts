@@ -5,7 +5,8 @@
 //   快照过大时直接拒绝，不入队），任务参数只有请求 id（0021 的约定）；lock_key 按项目（project:{id}:technical-plan-export），
 //   同一项目同时只有一个整本导出，已有时 409 JOB_LOCKED。入队成功后删除本项目的其他请求（此时它们的任务都已结束），
 //   入队失败时删除刚保存的请求；
-// - 执行：以发起用户的身份读请求（必须属于任务的项目）→ 用 7.4c 的 assembleDocumentHtml 组装整本 HTML → 只把引用中本项目可见的
+// - 执行：以发起用户的身份读请求（必须属于任务的项目）→ 逐节核对快照中已入库的 AI 正文（8.12a，
+//   src/export/aiSection.ts；不读 agent 沙箱与工作区）→ 用 7.4c 的 assembleDocumentHtml 组装整本 HTML → 只把引用中本项目可见的
 //   图片产物以 assets/<产物 id> 放入（asset_types 取产物表登记的 MIME；不可见的不放，由助手在原位提示）→ 新建沙箱之前按合计大小
 //   拒绝（7.4b）→ 在 export-document 沙箱中生成（src/export/document.ts，配图经 7.4e 的 objectInputFile 流式放入）→ 存为
 //   technical-plan-export 产物（7.4d：计入组织存储配额，同一事务中替换本项目旧的导出）→ 用 summarizeDocumentExport 汇总提示
@@ -21,8 +22,9 @@ import { AppError } from '../errors.ts';
 import { JobError, JobInterruptedError, type JobTypeDefinition } from '../jobs/definitions.ts';
 import { enqueueJob, type JobServiceDependencies } from '../jobs/service.ts';
 import type { JobRecord } from '../jobs/store.ts';
+import { prepareAiSections } from './aiSection.ts';
 import { renderTechnicalPlanDocument } from './document.ts';
-import { assembleDocumentHtml, DocumentHtmlError, summarizeDocumentExport, type ExportImageWarning } from './documentHtml.ts';
+import { assembleDocumentHtml, DocumentHtmlError, summarizeDocumentExport, type ExportImageWarning, type MissingImageSection } from './documentHtml.ts';
 import {
   completeTechnicalPlanExportRequest,
   deleteTechnicalPlanExportRequests,
@@ -85,9 +87,11 @@ export function createTechnicalPlanExportJob(options: TechnicalPlanExportJobOpti
       const objectStore = context.objectStore;
       if (!objectStore) throw new JobError('EXPORT_UNAVAILABLE', '导出服务暂不可用，请稍后重试');
 
+      const aiSections = await prepareAiSections(request.snapshot.aiSections, context.signal);
+      if (context.signal.aborted) throw new JobInterruptedError();
       let document;
       try {
-        document = assembleDocumentHtml(request.snapshot);
+        document = assembleDocumentHtml(request.snapshot, { aiSections });
       } catch (error) {
         if (error instanceof DocumentHtmlError) throw new JobError(error.code, error.message, { cause: error });
         throw error;
@@ -122,10 +126,10 @@ export function createTechnicalPlanExportJob(options: TechnicalPlanExportJobOpti
         const reason = mime === undefined ? IMAGE_NOT_AVAILABLE_REASON : mime === 'image/webp' ? WEBP_CONVERT_FAILED_REASON : IMAGE_NOT_EMBEDDABLE_REASON;
         return { assetRef, reason };
       });
-      const { warnings, message } = summarizeDocumentExport(document, imageWarnings);
-      await context.log('Word 已导出', { blockCount: output.blockCount, warningCount: warnings.length });
+      const { warnings, message, missingImages } = summarizeDocumentExport(document, imageWarnings);
+      await context.log('Word 已导出', { blockCount: output.blockCount, warningCount: warnings.length, missingImageCount: missingImages.reduce((sum, section) => sum + section.count, 0) });
       if (context.signal.aborted) throw new JobInterruptedError();
-      await complete(db, tenant, request, { artifactId, warnings, message });
+      await complete(db, tenant, request, { artifactId, warnings, message, missingImages });
     },
   };
 }
@@ -135,7 +139,7 @@ async function complete(
   db: Kysely<Database>,
   tenant: TenantContext,
   request: TechnicalPlanExportRequestRecord,
-  result: { artifactId: string; warnings: string[]; message: string },
+  result: { artifactId: string; warnings: string[]; message: string; missingImages: MissingImageSection[] },
 ): Promise<void> {
   if (await completeTechnicalPlanExportRequest(db, tenant, request.id, result)) return;
   const current = await findTechnicalPlanExportRequest(db, tenant, request.id);

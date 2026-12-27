@@ -202,7 +202,7 @@ describe('整本导出 HTML：转换器提示与消息', () => {
   });
 
   it('没有提示时是桌面版的成功消息；汇总不改动组装结果', () => {
-    expect(summarizeDocumentExport(document, [])).toEqual({ warnings: [], message: EXPORT_DONE_MESSAGE });
+    expect(summarizeDocumentExport(document, [])).toEqual({ warnings: [], message: EXPORT_DONE_MESSAGE, missingImages: [] });
     summarizeDocumentExport(document, [{ assetRef: ID_A, reason: '原因' }]);
     expect(document.imageFailures.size).toBe(0);
     expect(document.warnings).toEqual([]);
