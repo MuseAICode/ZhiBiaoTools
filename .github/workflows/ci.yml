@@ -325,9 +325,11 @@ jobs:
         run: node scripts/ci-audit-high.mjs --scope=server
 
       # parse 沙箱镜像中的解析依赖（mammoth、pdfjs、SheetJS 等）单独一份 lockfile。
-      - name: npm audit parse sandbox dependencies (fail on high)
+      # 经同一个脚本（2026-12-27 起）：只放行列出 server/sandbox/parse、未到期的公告（cheerio 依赖链的三项，到 2027-01-23），
+      # 其余 high/critical 仍使 CI 失败。
+      - name: npm audit parse sandbox dependencies (fail on high, scoped allowlist)
         working-directory: server/sandbox/parse
-        run: npm audit --audit-level=high
+        run: node ../../scripts/ci-audit-high.mjs --scope=server/sandbox/parse
 
       # agent 沙箱镜像中的 Pi 运行时（@earendil-works/pi-coding-agent、pi-ai，8.6b）与 json-validation 用的 ajv（8.6c2a），版本取自 client/package-lock.json。
       # 经同一个脚本：只放行列出 server/sandbox/agent、未到期的公告（当前没有：cross-spawn 的三项豁免已于 2026-12-12 用 overrides
@@ -354,6 +356,8 @@ jobs:
         run: npm audit --audit-level=high
 
       # export 沙箱镜像中可研导出的依赖（docx、cheerio、markdown-it 等，7.5b），版本取自 client/package-lock.json。
-      - name: npm audit export sandbox desktop export dependencies (fail on high)
+      # 经同一个脚本（2026-12-27 起）：只放行列出 server/sandbox/export/desktop、未到期的公告（cheerio 依赖链的三项，到 2027-01-23），
+      # 其余 high/critical 仍使 CI 失败。
+      - name: npm audit export sandbox desktop export dependencies (fail on high, scoped allowlist)
         working-directory: server/sandbox/export/desktop
-        run: npm audit --audit-level=high
+        run: node ../../../scripts/ci-audit-high.mjs --scope=server/sandbox/export/desktop

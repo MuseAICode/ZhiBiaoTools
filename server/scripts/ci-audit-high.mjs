@@ -10,7 +10,15 @@
 import { execFileSync } from 'node:child_process';
 
 /** 可以使用本脚本的审计位置（CI 中对应的 lockfile 目录）。 */
-export const AUDIT_SCOPES = Object.freeze(['server', 'client', 'server/sandbox/agent', 'server/sandbox/render-mermaid']);
+export const AUDIT_SCOPES = Object.freeze([
+  'server',
+  'client',
+  'server/sandbox/agent',
+  'server/sandbox/render-mermaid',
+  // 2026-12-27 起 parse 与 export-desktop 沙箱也经本脚本（cheerio 依赖链的临时豁免，见 AUDIT_ALLOWLIST）。
+  'server/sandbox/parse',
+  'server/sandbox/export/desktop',
+]);
 
 /** 各拦截级别要拦截的严重级别（与 npm audit 的 --audit-level 一致）。 */
 const LEVELS = Object.freeze({ high: new Set(['high', 'critical']), critical: new Set(['critical']) });
@@ -24,6 +32,28 @@ const LEVELS = Object.freeze({ high: new Set(['high', 'critical']), critical: ne
  * 到期后请删除该项或在修复后一并移除。
  */
 export const AUDIT_ALLOWLIST = Object.freeze([
+  // cheerio 1.2.0（最新版）依赖链中的三项 high（用户 2026-12-27 逐项确认，固定期限到 2027-01-23，到期重新评估）：都只影响可用性
+  // （CVSS C:N/I:N/A:H，资源耗尽或未捕获异常），不影响解析结果；修复只在 domutils 4.1.x / parse5 8.1.1 中，cheerio 尚无兼容版本
+  // （用 overrides 强制换成新版本时选择器调用报错）。两个沙箱都在 gVisor 中断网运行、有时间与内存上限，最坏情况是一次解析或导出
+  // 任务失败；parse 沙箱的 HTML 白名单清洗出错时整体失败、不回退到原文；选择器都是代码中的常量。
+  {
+    id: 'GHSA-42h4-gpjh-8xhf',
+    scopes: ['server/sandbox/parse', 'server/sandbox/export/desktop'],
+    until: '2027-01-23',
+    reason: 'domutils removeSubsets() 处理深层嵌套或很宽的文档时 CPU 耗尽（CWE-407，A:H）；cheerio 1.2.0 依赖 domutils ^3，尚无兼容的修复版本',
+  },
+  {
+    id: 'GHSA-67qx-9g9r-35qr',
+    scopes: ['server/sandbox/parse', 'server/sandbox/export/desktop'],
+    until: '2027-01-23',
+    reason: 'domutils getFeed() 中嵌套的 feed 项使媒体对象成倍增加（CWE-770，A:H）；本项目不调用 getFeed',
+  },
+  {
+    id: 'GHSA-wp8c-jm64-5g84',
+    scopes: ['server/sandbox/parse', 'server/sandbox/export/desktop'],
+    until: '2027-01-23',
+    reason: 'parse5 低代理项配对错误导致未捕获异常（CWE-248，A:H）；cheerio 1.2.0 依赖 parse5 ^7，修复只在 8.1.1',
+  },
   // 曾登记的 cross-spawn 三项（GHSA-ghv9-86vm-4v8m：client 与 agent 沙箱；GHSA-m6qr-m48x-3xhh、GHSA-w3gc-668g-rf8f：agent 沙箱；#142、#156）
   // 已于 2026-12-12 用 overrides 把 cross-spawn 精确固定到 7.1.1 修复，已移除。
   // 曾登记的 GHSA-hrxw-jjj6-2g2j（dompurify，render-mermaid 沙箱，#156）已于 2026-12-06 用 overrides 升级到 3.5.0 修复，已移除。
