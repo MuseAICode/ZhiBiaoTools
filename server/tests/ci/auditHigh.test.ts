@@ -123,7 +123,7 @@ describe('ci-audit-high：cross-spawn 已于 2026-12-12 用 overrides 升级到 
     for (const id of ALL_CROSS_SPAWN()) {
       expect(AUDIT_ALLOWLIST.some((item) => item.id === id), id).toBe(false);
     }
-    expect(AUDIT_ALLOWLIST).toEqual([]);
+    expect(AUDIT_ALLOWLIST.some((item) => item.scopes.includes('client') || item.scopes.includes('server/sandbox/agent'))).toBe(false);
   });
 
   it('回归：若 agent 沙箱的 cross-spawn 退回 7.0.x，--level=high 的审计失败，三个编号都拦截', () => {
@@ -192,7 +192,7 @@ describe('ci-audit-high：审计位置与拦截级别（以曾经的 cross-spawn
     expect(parseArgs(['--scope=client', '--level=critical'])).toEqual({ scope: 'client', level: 'critical' });
     expect(parseArgs(['--scope=server/sandbox/agent'])).toEqual({ scope: 'server/sandbox/agent', level: 'high' });
     expect(parseArgs(['--scope=server/sandbox/render-mermaid'])).toEqual({ scope: 'server/sandbox/render-mermaid', level: 'high' });
-    for (const argv of [[], ['--scope=server/sandbox/parse'], ['--scope=client', '--level=moderate'], ['--scope=client', '--level=toString'], ['--scope=client', 'extra']]) {
+    for (const argv of [[], ['--scope=server/sandbox/export'], ['--scope=server/sandbox/render-layout'], ['--scope=client', '--level=moderate'], ['--scope=client', '--level=toString'], ['--scope=client', 'extra']]) {
       expect(parseArgs(argv), argv.join(' ')).toBeNull();
     }
   });
@@ -250,5 +250,67 @@ describe('ci-audit-high：render-mermaid 沙箱（GHSA-hrxw-jjj6-2g2j 已于 202
 
   it('cross-spawn 的公告在 render-mermaid 沙箱也拦截', () => {
     expect(evaluateAudit(crossSpawnAudit(), new Date('2026-12-06T00:00:00Z'), AUDIT_ALLOWLIST, { scope: MERMAID }).ok).toBe(false);
+  });
+});
+
+// cheerio 1.2.0 依赖链（用户 2026-12-27 逐项确认的临时豁免，固定到期日 2027-01-23）：domutils 两项、parse5 一项，都只影响可用性。
+const CHEERIO_HIGH = ['GHSA-42h4-gpjh-8xhf', 'GHSA-67qx-9g9r-35qr', 'GHSA-wp8c-jm64-5g84'];
+const CHEERIO_SCOPES = ['server/sandbox/parse', 'server/sandbox/export/desktop'];
+/** parse 与 export-desktop 沙箱 npm audit 的真实形状（2026-12-27，节选）：domutils 带两个 high 与 moderate，parse5 一个 high，下游以字符串引用。 */
+function cheerioAudit(): AuditReport {
+  const advisory = (id: string, severity: string) => ({ url: `https://github.com/advisories/${id}`, severity, title: id });
+  return {
+    vulnerabilities: {
+      domutils: { severity: 'high', via: [advisory('GHSA-42h4-gpjh-8xhf', 'high'), advisory('GHSA-qx47-vpjg-465w', 'moderate'), advisory('GHSA-67qx-9g9r-35qr', 'high')] },
+      parse5: { severity: 'high', via: [advisory('GHSA-wp8c-jm64-5g84', 'high')] },
+      'css-what': { severity: 'moderate', via: [advisory('GHSA-4x64-245j-54h4', 'moderate')] },
+      htmlparser2: { severity: 'high', via: ['domutils'] },
+      'parse5-htmlparser2-tree-adapter': { severity: 'high', via: ['parse5'] },
+      cheerio: { severity: 'high', via: ['domutils', 'htmlparser2', 'parse5', 'parse5-htmlparser2-tree-adapter'] },
+    },
+  };
+}
+
+describe('ci-audit-high：cheerio 依赖链的临时豁免（parse 与 export-desktop 沙箱，到 2027-01-23）', () => {
+  const NOW = new Date('2026-12-27T12:00:00Z');
+
+  it('白名单中恰好是这三个编号，只列出两个沙箱、到期日 2027-01-23，两个位置都是登记的审计位置', () => {
+    const cheerio = AUDIT_ALLOWLIST.filter((item) => CHEERIO_HIGH.includes(item.id));
+    expect(cheerio.map((item) => item.id).sort()).toEqual([...CHEERIO_HIGH].sort());
+    for (const item of cheerio) {
+      expect([...item.scopes].sort(), item.id).toEqual([...CHEERIO_SCOPES].sort());
+      expect(item.until, item.id).toBe('2027-01-23');
+      expect(item.reason, item.id).toBeTruthy();
+    }
+    expect(AUDIT_ALLOWLIST).toHaveLength(3);
+    for (const scope of CHEERIO_SCOPES) expect(AUDIT_SCOPES).toContain(scope);
+    expect(parseArgs(['--scope=server/sandbox/parse'])).toEqual({ scope: 'server/sandbox/parse', level: 'high' });
+    expect(parseArgs(['--scope=server/sandbox/export/desktop'])).toEqual({ scope: 'server/sandbox/export/desktop', level: 'high' });
+  });
+
+  it('两个沙箱：到期前放行三项（前一刻仍放行），2027-01-23 起恢复拦截', () => {
+    for (const scope of CHEERIO_SCOPES) {
+      for (const now of [NOW, new Date('2027-01-22T23:59:59Z')]) {
+        const before = evaluateAudit(cheerioAudit(), now, AUDIT_ALLOWLIST, { scope });
+        expect(before.ok, scope).toBe(true);
+        expect(before.active.map((a) => a.id).sort()).toEqual([...CHEERIO_HIGH].sort());
+      }
+      const after = evaluateAudit(cheerioAudit(), new Date('2027-01-23T00:00:00Z'), AUDIT_ALLOWLIST, { scope });
+      expect(after.ok, scope).toBe(false);
+      expect(after.blocking.map((a) => a.id).sort()).toEqual([...CHEERIO_HIGH].sort());
+    }
+  });
+
+  it('不进入其他位置：server、client（--level=high）与其他沙箱照常拦截；两个沙箱中其他新的 high 仍失败', () => {
+    for (const scope of ['server', 'client', 'server/sandbox/agent', 'server/sandbox/render-mermaid']) {
+      expect(evaluateAudit(cheerioAudit(), NOW, AUDIT_ALLOWLIST, { scope, level: 'high' }).blocking.map((a) => a.id).sort(), scope).toEqual([...CHEERIO_HIGH].sort());
+    }
+    const audit = cheerioAudit();
+    audit.vulnerabilities!['mammoth'] = { severity: 'high', via: [{ url: 'https://github.com/advisories/GHSA-zzzz-yyyy-xxxx', severity: 'high', title: 'new' }] };
+    for (const scope of CHEERIO_SCOPES) {
+      const result = evaluateAudit(audit, NOW, AUDIT_ALLOWLIST, { scope });
+      expect(result.ok, scope).toBe(false);
+      expect(result.blocking.map((a) => a.id)).toEqual(['GHSA-zzzz-yyyy-xxxx']);
+    }
   });
 });
