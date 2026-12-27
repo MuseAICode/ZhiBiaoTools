@@ -167,7 +167,7 @@ describe.runIf(sandboxEnv.exportImage)('technical plan document in the export-do
       `<figure id="${id}" data-app-generation="aiImage" data-app-size="wide" data-app-fit="contain"><template data-app-role="prompt">提示词不导出</template><img alt="说明"${ref ? ` data-app-asset-ref="${ref}"` : ''}><figcaption>${caption}</figcaption></figure>`;
     const { html } = prepareSectionBody([
       '<p id="p1">AI 正文的<strong>第一段</strong>。</p>', figure('f1', good.id, '现场布置'), figure('f2', hidden, '不可用的图'), figure('f3', null, '未生成的图'),
-      '<ul id="l1"><li>要点</li></ul>', '<table id="t1"><caption>人员表</caption><thead><tr><th>岗位</th></tr></thead><tbody><tr><td>项目经理</td></tr></tbody></table>',
+      '<ul id="l1"><li>要点</li></ul>', '<table id="t1" data-app-preset="headerRow"><caption>人员表</caption><thead><tr><th scope="col">岗位</th></tr></thead><tbody><tr><td>项目经理</td></tr></tbody></table>',
     ].map((block) => `${RESTRICTED_HTML_BLOCK_MARKER}\n${block}`).join('\n'));
     const aiSections = await prepareAiSections(new Map([[nodeId, html]]));
     expect(aiSections.get(nodeId)?.valid).toBe(true);
