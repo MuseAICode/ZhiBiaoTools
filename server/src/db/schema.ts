@@ -406,6 +406,8 @@ export interface TechnicalPlanExportRequestsTable {
   artifact_id: ColumnType<string | null, never, string>;
   /** jsonb 字符串数组，写入时传 JSON 文本。 */
   warnings: ColumnType<string[] | null, never, string>;
+  /** jsonb 数组（迁移 0052，缺失配图的小节清单），写入时传 JSON 文本；未完成时为 []。 */
+  missing_images: ColumnType<unknown[], never, string>;
   message: ColumnType<string | null, never, string>;
   created_at: ColumnType<Date, never, never>;
   completed_at: ColumnType<Date | null, never, never>;

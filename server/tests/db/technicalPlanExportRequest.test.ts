@@ -12,6 +12,8 @@ import { TECHNICAL_PLAN_EXPORT_OUTLINE_MAX_BYTES } from '../../src/db/migrations
 import { migrateToLatest } from '../../src/db/migrator.ts';
 import type { Database } from '../../src/db/schema.ts';
 import { withTenant, type TenantContext } from '../../src/db/tenant.ts';
+import { TECHNICAL_PLAN_EXPORT_MISSING_IMAGES_MAX_BYTES } from '../../src/db/migrations/0052_technical_plan_export_missing_images.ts';
+import { prepareAiSections } from '../../src/export/aiSection.ts';
 import { assembleDocumentHtml } from '../../src/export/documentHtml.ts';
 import {
   completeTechnicalPlanExportRequest,
@@ -19,8 +21,10 @@ import {
   findTechnicalPlanExportRequest,
   saveTechnicalPlanExportRequest,
 } from '../../src/export/documentRequestStore.ts';
+import { discardSectionBodies, prepareSectionBody, writeSectionBody } from '../../src/technicalPlan/sectionBodies.ts';
 import { DEFAULT_EXPORT_TEMPLATE_KEY, loadTechnicalPlan, saveGenerationConfig, saveOutline } from '../../src/technicalPlan/store.ts';
 import { normalizeExportFormat } from '../../src/templates/exportFormat.ts';
+import { RESTRICTED_HTML_BLOCK_MARKER } from '../../src/templates/restrictedHtml.ts';
 import { syncSystemTemplates } from '../../src/templates/system.ts';
 import { connect, createTestDatabase, type TestDatabase } from './harness.ts';
 import { describeProjectTable } from './projectTable.ts';
@@ -62,6 +66,13 @@ async function setContent(projectId: string, nodeId: string, content: string) {
   await superuser.updateTable('technical_plan_outline_nodes').set({ content }).where('project_id', '=', projectId).where('node_id', '=', nodeId).execute();
 }
 
+/** 经入库规则写入一节 AI 正文（与正文生成、章节重写相同的写入函数）。 */
+async function writeBody(ctx: TenantContext, projectId: string, nodeId: string, text: string): Promise<string> {
+  const prepared = prepareSectionBody(`${RESTRICTED_HTML_BLOCK_MARKER}\n<p id="p1">${text}</p>`);
+  await withTenant(appDb, ctx, (trx) => writeSectionBody(trx, ctx.orgId, projectId, nodeId, prepared));
+  return prepared.html;
+}
+
 const IMAGE = `/api/artifacts/${randomUUID()}/content`;
 
 interface Filled {
@@ -96,7 +107,7 @@ async function fillProject(ctx: TenantContext): Promise<Filled> {
   });
   await setContent(projectId, ids.chapter, '父节点的正文不导出');
   await setContent(projectId, ids.manual, `人工正文 **加粗**\n\n![配图](${IMAGE})\n\n| a | b |\n|---|---|\n| 1 | 2 |`);
-  await setContent(projectId, ids.ai, 'AI 小节的正文在第 8 步之前不导出');
+  await setContent(projectId, ids.ai, 'AI 小节的底稿不导出');
   return { projectId, ids };
 }
 
@@ -198,8 +209,52 @@ describe('取快照', () => {
       expect(fromSnapshot.assetRefs).toHaveLength(1);
       expect(fromSnapshot.skippedCount).toBe(2);
       expect(fromSnapshot.html).not.toContain('父节点的正文');
-      expect(fromSnapshot.html).not.toContain('AI 小节的正文');
+      expect(fromSnapshot.html).not.toContain('AI 小节的底稿');
     }
+  });
+
+  it('AI 小节取已入库的正文，放在单独的 ai_html；之后改写正文、删除正文不影响快照，底稿不进快照', async () => {
+    const ctx = await newOrg();
+    const { projectId, ids } = await fillProject(ctx);
+    const html = await writeBody(ctx, projectId, ids.ai, '第一版 AI 正文');
+    const record = await saveTechnicalPlanExportRequest(appDb, ctx, projectId);
+    expect(record.snapshot!.aiSections).toEqual(new Map([[ids.ai, html]]));
+    const stored = await superuser.selectFrom(TABLE).select('outline').where('id', '=', record.id).executeTakeFirstOrThrow();
+    expect(stored.outline[0].children[1]).toEqual({ id: ids.ai, title: 'AI 小节', content_mode: 'ai-generate', ai_html: html });
+    expect(JSON.stringify(stored.outline)).not.toContain('底稿');
+
+    await writeBody(ctx, projectId, ids.ai, '第二版 AI 正文');
+    expect(await findTechnicalPlanExportRequest(appDb, ctx, record.id)).toEqual(record);
+    await withTenant(appDb, ctx, (trx) => discardSectionBodies(trx, projectId, null));
+    const kept = (await findTechnicalPlanExportRequest(appDb, ctx, record.id))!.snapshot!;
+    const document = assembleDocumentHtml(kept, { aiSections: await prepareAiSections(kept.aiSections) });
+    expect(document.html).toContain('第一版 AI 正文');
+    expect(document.html).not.toContain('第二版');
+    expect(document.skippedCount).toBe(1);
+  });
+
+  it('部署前保存的快照没有 ai_html：按“正文未生成”处理；ai_html 出现在其他小节上时快照不合法', async () => {
+    const ctx = await newOrg();
+    const { projectId } = await fillProject(ctx);
+    const insert = async (outline: unknown) => (await superuser.insertInto(TABLE).values({
+      org_id: ctx.orgId, project_id: projectId, created_by: ctx.userId, export_template_scope: 'ai-only', export_format: '{}', outline: JSON.stringify(outline),
+    }).returning('id').executeTakeFirstOrThrow()).id as string;
+    const old = (await findTechnicalPlanExportRequest(appDb, ctx, await insert([{ id: randomUUID(), title: '一', content_mode: 'ai-generate' }])))!.snapshot!;
+    expect(old.aiSections.size).toBe(0);
+    expect(assembleDocumentHtml(old, { aiSections: await prepareAiSections(old.aiSections) }).skippedCount).toBe(1);
+    const bad = await insert([{ id: randomUUID(), title: '一', content_mode: 'manual-fill', ai_html: '<p>x</p>' }]);
+    await expect(findTechnicalPlanExportRequest(appDb, ctx, bad)).rejects.toThrow(TypeError);
+  });
+
+  it('AI 正文合计超过快照上限：413 且不保存', async () => {
+    const ctx = await newOrg();
+    const projectId = await newProject(ctx);
+    const nodes = Array.from({ length: 33 }, (_, index) => ({ id: randomUUID(), title: `第 ${index + 1} 节`, content_mode: 'ai-generate' }));
+    await saveOutline(appDb, ctx, projectId, { reason: 'replace', outlineData: { outline: nodes } });
+    // 每节 2 MiB（单节上限），33 节 66 MiB。
+    await withTenant(appDb, ctx, (trx) => trx.insertInto('technical_plan_section_bodies').values(nodes.map(({ id }) => ({ org_id: ctx.orgId, project_id: projectId, node_id: id, html: sql<string>`repeat('a', ${2 * 1024 * 1024})` }))).execute());
+    await expectAppError(saveTechnicalPlanExportRequest(appDb, ctx, projectId), 413, 'EXPORT_TOO_LARGE');
+    expect(await requestCount(projectId)).toBe(0);
   });
 
   it('未选择模板时用默认的系统模板；之后修改目录、正文与模板不影响已保存的快照', async () => {
@@ -276,12 +331,12 @@ describe('可见性与写入规则', () => {
     const record = await saveTechnicalPlanExportRequest(appDb, ctx, projectId);
     expect((await findTechnicalPlanExportRequest(appDb, colleague, record.id))?.id).toBe(record.id);
     expect(await findTechnicalPlanExportRequest(appDb, other, record.id)).toBeNull();
-    expect(await completeTechnicalPlanExportRequest(appDb, other, record.id, { artifactId: randomUUID(), warnings: [], message: '完成' })).toBeNull();
+    expect(await completeTechnicalPlanExportRequest(appDb, other, record.id, { artifactId: randomUUID(), warnings: [], message: '完成', missingImages: [] })).toBeNull();
     expect(await deleteTechnicalPlanExportRequests(appDb, other, projectId, { onlyId: record.id })).toBe(0);
 
     await superuser.updateTable('projects').set({ deleted_at: new Date(), deleted_by: ctx.userId }).where('id', '=', projectId).execute();
     expect(await findTechnicalPlanExportRequest(appDb, ctx, record.id)).toBeNull();
-    expect(await completeTechnicalPlanExportRequest(appDb, ctx, record.id, { artifactId: randomUUID(), warnings: [], message: '完成' })).toBeNull();
+    expect(await completeTechnicalPlanExportRequest(appDb, ctx, record.id, { artifactId: randomUUID(), warnings: [], message: '完成', missingImages: [] })).toBeNull();
     expect(await deleteTechnicalPlanExportRequests(appDb, ctx, projectId, { onlyId: record.id })).toBe(0);
     await superuser.updateTable('projects').set({ deleted_at: null, deleted_by: null }).where('id', '=', projectId).execute();
     expect((await findTechnicalPlanExportRequest(appDb, ctx, record.id))?.result).toBeNull();
@@ -324,22 +379,44 @@ describe('可见性与写入规则', () => {
 
     const artifactId = randomUUID();
     const warnings = ['小节 1.1 人工小节 有 1 张图片无法导出，已在原位置用文字标出：图片不存在'];
-    const done = await completeTechnicalPlanExportRequest(appDb, ctx, record.id, { artifactId, warnings, message: 'Word 已导出。' });
+    const done = await completeTechnicalPlanExportRequest(appDb, ctx, record.id, { artifactId, warnings, message: 'Word 已导出。', missingImages: [] });
     expect(done).toMatchObject({ id: record.id, snapshot: null, result: { artifactId, warnings, message: 'Word 已导出。' } });
     expect(done!.completedAt).toBeInstanceOf(Date);
     expect(done!.exportFormat).toEqual(record.exportFormat);
     const row = await superuser.selectFrom(TABLE).select(['outline', 'completed_at']).where('id', '=', record.id).executeTakeFirstOrThrow();
     expect(row.outline).toBeNull();
 
-    expect(await completeTechnicalPlanExportRequest(appDb, ctx, record.id, { artifactId: randomUUID(), warnings: [], message: '再来一次' })).toBeNull();
+    expect(await completeTechnicalPlanExportRequest(appDb, ctx, record.id, { artifactId: randomUUID(), warnings: [], message: '再来一次', missingImages: [] })).toBeNull();
     await expect(update({ outline: null, artifact_id: randomUUID(), warnings: '[]', message: '改结果' })).rejects.toMatchObject({ code: 'TX001' });
-    expect((await findTechnicalPlanExportRequest(appDb, ctx, record.id))!.result).toEqual({ artifactId, warnings, message: 'Word 已导出。' });
+    expect((await findTechnicalPlanExportRequest(appDb, ctx, record.id))!.result).toEqual({ artifactId, warnings, message: 'Word 已导出。', missingImages: [] });
 
     // 参数检查。
     const fresh = await saveTechnicalPlanExportRequest(appDb, ctx, projectId);
-    await expect(completeTechnicalPlanExportRequest(appDb, ctx, fresh.id, { artifactId, warnings: [], message: '' })).rejects.toThrow(TypeError);
-    await expect(completeTechnicalPlanExportRequest(appDb, ctx, fresh.id, { artifactId, warnings: [1 as unknown as string], message: '完成' })).rejects.toThrow(TypeError);
+    await expect(completeTechnicalPlanExportRequest(appDb, ctx, fresh.id, { artifactId, warnings: [], message: '', missingImages: [] })).rejects.toThrow(TypeError);
+    await expect(completeTechnicalPlanExportRequest(appDb, ctx, fresh.id, { artifactId, warnings: [1 as unknown as string], message: '完成', missingImages: [] })).rejects.toThrow(TypeError);
     expect((await findTechnicalPlanExportRequest(appDb, ctx, fresh.id))!.result).toBeNull();
+  });
+
+  it('缺失配图清单：只能随完成写入一次，原样读回；未完成时必须为空，必须是数组且有大小上限，没有 INSERT 授权', async () => {
+    const ctx = await newOrg();
+    const { projectId, ids } = await fillProject(ctx);
+    const record = await saveTechnicalPlanExportRequest(appDb, ctx, projectId);
+    const update = (set: Record<string, unknown>) =>
+      withTenant(appDb, ctx, (trx) => (trx as Kysely<any>).updateTable(TABLE).set(set).where('id', '=', record.id).execute());
+    const done = { outline: null, artifact_id: randomUUID(), warnings: '[]', message: '完成' };
+    await expect(update({ missing_images: '[{}]' })).rejects.toMatchObject({ code: '23514' });
+    await expect(update({ ...done, missing_images: '{}' })).rejects.toMatchObject({ code: '23514' });
+    await expect(update({ ...done, missing_images: sql`jsonb_build_array(repeat('a', ${TECHNICAL_PLAN_EXPORT_MISSING_IMAGES_MAX_BYTES}))` })).rejects.toMatchObject({ code: '23514' });
+    await expect(withTenant(appDb, ctx, (trx) => (trx as Kysely<any>).insertInto(TABLE).values({
+      org_id: ctx.orgId, project_id: projectId, created_by: ctx.userId, export_template_scope: 'ai-only', export_format: '{}',
+      outline: JSON.stringify([{ id: randomUUID(), title: '一' }]), missing_images: '[]',
+    }).execute())).rejects.toThrow(/permission denied/);
+
+    const missingImages = [{ nodeId: ids.ai, number: '1.2', title: 'AI 小节', count: 1, images: [{ position: 3, caption: '图 3', reason: '图片尚未生成' }] }];
+    const result = { artifactId: randomUUID(), warnings: [], message: '完成', missingImages };
+    expect((await completeTechnicalPlanExportRequest(appDb, ctx, record.id, result))!.result).toEqual(result);
+    expect((await findTechnicalPlanExportRequest(appDb, ctx, record.id))!.result).toEqual(result);
+    await expect(update({ missing_images: '[]' })).rejects.toMatchObject({ code: 'TX001' });
   });
 
   it('删除本项目的其他请求或只删一个，不影响其他项目', async () => {
@@ -352,7 +429,7 @@ describe('可见性与写入规则', () => {
       await saveTechnicalPlanExportRequest(appDb, ctx, projectId),
     ];
     const elsewhere = await saveTechnicalPlanExportRequest(appDb, ctx, otherProject);
-    await completeTechnicalPlanExportRequest(appDb, ctx, first!.id, { artifactId: randomUUID(), warnings: [], message: '完成' });
+    await completeTechnicalPlanExportRequest(appDb, ctx, first!.id, { artifactId: randomUUID(), warnings: [], message: '完成', missingImages: [] });
 
     expect(await deleteTechnicalPlanExportRequests(appDb, ctx, projectId, { exceptId: third!.id })).toBe(2);
     expect(await findTechnicalPlanExportRequest(appDb, ctx, first!.id)).toBeNull();

@@ -52,6 +52,7 @@ import * as defaultImageModel from './0048_default_image_model.ts';
 import * as artifactJob from './0049_artifact_job.ts';
 import * as agentJobRunClock from './0050_agent_job_run_clock.ts';
 import * as sectionRewriteImageCleanup from './0051_section_rewrite_image_cleanup.ts';
+import * as technicalPlanExportMissingImages from './0052_technical_plan_export_missing_images.ts';
 
 export const migrations: Readonly<Record<string, Migration>> = Object.freeze({
   '0001_identity': identity,
@@ -105,4 +106,5 @@ export const migrations: Readonly<Record<string, Migration>> = Object.freeze({
   '0049_artifact_job': artifactJob,
   '0050_agent_job_run_clock': agentJobRunClock,
   '0051_section_rewrite_image_cleanup': sectionRewriteImageCleanup,
+  '0052_technical_plan_export_missing_images': technicalPlanExportMissingImages,
 });

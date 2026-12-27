@@ -12,8 +12,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { findArtifact, writeArtifact } from '../../src/artifacts/store.ts';
 import { migrateToLatest } from '../../src/db/migrator.ts';
 import type { Database } from '../../src/db/schema.ts';
-import type { TenantContext } from '../../src/db/tenant.ts';
-import { EXPORT_DONE_MESSAGE } from '../../src/export/documentHtml.ts';
+import { withTenant, type TenantContext } from '../../src/db/tenant.ts';
+import { AI_IMAGE_PENDING_REASON, AI_SECTION_INVALID_REASON, EXPORT_DONE_MESSAGE } from '../../src/export/documentHtml.ts';
 import {
   createTechnicalPlanExportJob,
   enqueueTechnicalPlanExport,
@@ -34,7 +34,9 @@ import type { JobServiceDependencies } from '../../src/jobs/service.ts';
 import { createArchiveStream, readArchive, type SandboxFile, type SandboxInputFile } from '../../src/sandbox/archive.ts';
 import { SandboxError, type SandboxDriver, type SandboxExecResult } from '../../src/sandbox/driver.ts';
 import { SANDBOX_TEMPLATES } from '../../src/sandbox/templates.ts';
+import { prepareSectionBody, writeSectionBody } from '../../src/technicalPlan/sectionBodies.ts';
 import { saveOutline } from '../../src/technicalPlan/store.ts';
+import { RESTRICTED_HTML_BLOCK_MARKER } from '../../src/templates/restrictedHtml.ts';
 import { syncSystemTemplates } from '../../src/templates/system.ts';
 import { buildZip } from '../sandbox/zipFixtures.ts';
 import { connect, createTestDatabase, type TestDatabase } from './harness.ts';
@@ -375,6 +377,62 @@ describe('执行', () => {
       `小节 1 人工小节 有 7 张图片无法导出，已在原位置用文字标出：${IMAGE_NOT_EMBEDDABLE_REASON}；${IMAGE_NOT_AVAILABLE_REASON}；${WEBP_CONVERT_FAILED_REASON}`,
     ]);
     expect(done?.result?.message).toBe('Word 已导出，其中 1 个 AI 小节未完成，仅保留标题，请完成后重新导出；7 张图片无法导出，已在原位置用文字标出，请打开文档核对。');
+    expect(done?.result?.missingImages).toEqual([{
+      nodeId: expect.any(String), number: '1', title: '人工小节', count: 7,
+      images: refs.map((ref, index) => ({
+        position: index + 1, caption: `图 ${index}`,
+        reason: ref === visiblePng ? IMAGE_NOT_EMBEDDABLE_REASON : ref === visibleWebp ? WEBP_CONVERT_FAILED_REASON : IMAGE_NOT_AVAILABLE_REASON,
+      })),
+    }]);
+  });
+
+  it('AI 小节（8.12a）：导出入队时已入库的正文与配图；入队后替换的配图原位提示并列入清单，不合规的小节不导出，其余照常', async () => {
+    const ctx = await newOrg();
+    const projectId = await newProject(ctx);
+    const good = await image(ctx, projectId, Buffer.from('good'));
+    const webp = await image(ctx, projectId, Buffer.from('RIFF\x00\x00\x00\x00WEBPVP8 '), 'image/webp');
+    const replaced = await image(ctx, projectId, Buffer.from('replaced'));
+    const [first, second, broken, draft] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    await saveOutline(appDb, ctx, projectId, {
+      reason: 'replace',
+      outlineData: { project_name: 'x', outline: [[first, '方案'], [second, '措施'], [broken, '损坏'], [draft, '底稿']].map(([id, title]) => ({ id, title, content_mode: 'ai-generate' })) },
+    });
+    const figure = (ref: string | null, caption: string) =>
+      `<figure data-app-generation="aiImage" data-app-size="wide" data-app-fit="contain"><template data-app-role="prompt">示意</template><img alt="说明"${ref ? ` data-app-asset-ref="${ref}"` : ''}><figcaption>${caption}</figcaption></figure>`;
+    const write = (nodeId: string, blocks: string[]) => withTenant(appDb, ctx, (trx) =>
+      writeSectionBody(trx, ctx.orgId, projectId, nodeId, prepareSectionBody(blocks.map((html, index) => `${RESTRICTED_HTML_BLOCK_MARKER}\n${html.replace(/^<(p|figure)/, `<$1 id="b${index + 1}"`)}`).join('\n'))));
+    await write(first, ['<p>方案正文</p>', figure(good, '图甲'), figure(replaced, '图乙'), figure(null, '图丙')]);
+    await write(second, ['<p>措施正文</p>', figure(webp, '图丁')]);
+    // 绕过入库规则写入的正文（直接写表）。
+    await withTenant(appDb, ctx, (trx) => trx.insertInto('technical_plan_section_bodies').values({ org_id: ctx.orgId, project_id: projectId, node_id: broken, html: '<p onclick="x()">不合规正文</p>' }).execute());
+    await superuser.updateTable('technical_plan_outline_nodes').set({ content: '原方案底稿' }).where('project_id', '=', projectId).where('node_id', '=', draft).execute();
+
+    const { request } = await enqueueTechnicalPlanExport(deps(), ctx, projectId);
+    // 入队之后改写第二节、替换一张配图：正文按快照，配图按执行时可见的产物。
+    await write(second, ['<p>改写后的正文</p>', figure(webp, '图丁')]);
+    await superuser.updateTable('artifacts').set({ superseded_at: sql`now()` }).where('id', '=', replaced).execute();
+
+    const sandbox = fakeSandbox({ warn: (referenced) => referenced.filter((id) => id === replaced) });
+    expect((await runExport(ctx, projectId, request.id, { sandbox: sandbox.driver })).error).toBeNull();
+    expect(sandbox.calls[0]).toBe('create:export-document');
+    expect(sandbox.copied().map((file) => file.path)).toEqual(['request.json', `assets/${good}`, `assets/${webp}`]);
+    const { html } = JSON.parse(sandbox.copied()[0]!.data.toString('utf8')) as { html: string };
+    expect(html).toContain('方案正文');
+    expect(html).toContain('措施正文');
+    for (const absent of ['改写后的正文', '不合规正文', '原方案底稿', 'APPMARK']) expect(html).not.toContain(absent);
+    expect([...html.matchAll(/data-app-asset-ref="([^"]+)"/g)].map((match) => match[1])).toEqual([good, replaced, webp]);
+
+    const result = (await findTechnicalPlanExportRequest(appDb, ctx, request.id))!.result!;
+    expect(result.warnings).toContain(`小节 3 损坏 未导出正文：${AI_SECTION_INVALID_REASON}`);
+    expect(result.warnings).toContain('小节 4 底稿 未导出正文：正文未生成');
+    expect(result.message).toContain('2 个 AI 小节未完成');
+    expect(result.missingImages).toEqual([{
+      nodeId: first, number: '1', title: '方案', count: 2,
+      images: [
+        { position: 2, caption: '图乙', reason: IMAGE_NOT_AVAILABLE_REASON },
+        { position: 3, caption: '图丙', reason: AI_IMAGE_PENDING_REASON },
+      ],
+    }]);
   });
 
   it('没有提示时的消息；新的导出替换本项目旧的导出', async () => {

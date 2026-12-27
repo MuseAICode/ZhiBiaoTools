@@ -5,17 +5,21 @@
 // - WebP 配图（7.4i，与桌面版一致）转成 PNG 后嵌入，docx 中没有任何 WebP 部件：无损带透明、有损带透明、有损不透明、
 //   动图（只取第一帧，帧外透明）的尺寸、颜色与透明度逐项核对；转换失败的（内容损坏）由助手原位提示；
 // - 转换后的大小重新计入输入合计（128 MiB）与 docx 上限（100 MiB）：转换之前都在上限内、转换之后超出时以对应的代码失败；
+// - 已入库的 AI 小节正文（8.12a）：段落、列表、表格与 WebP 配图照常，缺失的配图原位提示并列入清单；
 // - 沙箱用完即被销毁；配图在放入时已被删除时失败并销毁沙箱。
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { Readable } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import { renderTechnicalPlanDocument, type DocumentExportAsset, type DocumentExportContext } from '../../../src/export/document.ts';
-import { assembleDocumentHtml } from '../../../src/export/documentHtml.ts';
+import { prepareAiSections } from '../../../src/export/aiSection.ts';
+import { AI_IMAGE_PENDING_REASON, assembleDocumentHtml, summarizeDocumentExport } from '../../../src/export/documentHtml.ts';
 import type { StoredObject } from '../../../src/files/objectStore.ts';
 import type { SandboxDriver } from '../../../src/sandbox/driver.ts';
 import { SANDBOX_TEMPLATES } from '../../../src/sandbox/templates.ts';
+import { prepareSectionBody } from '../../../src/technicalPlan/sectionBodies.ts';
 import { normalizeExportFormat } from '../../../src/templates/exportFormat.ts';
+import { RESTRICTED_HTML_BLOCK_MARKER } from '../../../src/templates/restrictedHtml.ts';
 import { sandboxEnv } from './env.ts';
 import { decodePng, grayPng, noisePng, readZipEntries } from './exportFixtures.ts';
 import { createIsolationHarness } from './isolationSuite.ts';
@@ -152,6 +156,40 @@ describe.runIf(sandboxEnv.exportImage)('technical plan document in the export-do
     });
     expect(run.destroyed).toEqual(run.created);
     console.info(JSON.stringify({ runtime: sandboxEnv.runtime, template: 'export-document', webpConversions: cases.length, elapsedMs: run.elapsedMs }));
+  }, 180_000);
+
+  // 8.12a：已入库的 AI 正文与配图走同一沙箱；没有引用的、没有放入的与 WebP 配图各一张，表格与列表照常。
+  it('exports a stored AI section: WebP converted, missing images noted in place with their captions and listed by section', async () => {
+    const good = image(sample('lossless-alpha'), 'image/webp');
+    const hidden = randomUUID();
+    const nodeId = randomUUID();
+    const figure = (id: string, ref: string | null, caption: string) =>
+      `<figure id="${id}" data-app-generation="aiImage" data-app-size="wide" data-app-fit="contain"><template data-app-role="prompt">提示词不导出</template><img alt="说明"${ref ? ` data-app-asset-ref="${ref}"` : ''}><figcaption>${caption}</figcaption></figure>`;
+    const { html } = prepareSectionBody([
+      '<p id="p1">AI 正文的<strong>第一段</strong>。</p>', figure('f1', good.id, '现场布置'), figure('f2', hidden, '不可用的图'), figure('f3', null, '未生成的图'),
+      '<ul id="l1"><li>要点</li></ul>', '<table id="t1" data-app-preset="headerRow"><caption>人员表</caption><thead><tr><th scope="col">岗位</th></tr></thead><tbody><tr><td>项目经理</td></tr></tbody></table>',
+    ].map((block) => `${RESTRICTED_HTML_BLOCK_MARKER}\n${block}`).join('\n'));
+    const aiSections = await prepareAiSections(new Map([[nodeId, html]]));
+    expect(aiSections.get(nodeId)?.valid).toBe(true);
+    const document = assembleDocumentHtml({
+      projectName: 'AI 小节导出', exportTemplateScope: 'ai-only',
+      outline: [{ id: nodeId, title: '实施方案', description: '', number: '', content_mode: 'ai-generate' }],
+    }, { aiSections });
+    expect(document.assetRefs).toEqual([good.id, hidden]);
+    const { driver, created, destroyed } = trackingDriver();
+    const { store, assets } = documentOf([good]);
+    const output = await renderTechnicalPlanDocument(contextOf(driver), store, { html: document.html, exportFormat: normalizeExportFormat({}), assets });
+    expect(output.imageWarnings).toEqual([hidden]);
+    const docx = readZipEntries(output.docx);
+    const text = docx.get('word/document.xml')!.toString('utf8').replace(/<[^>]+>/g, '');
+    for (const expected of ['实施方案', 'AI 正文的第一段', '现场布置', '[图片无法导出：说明]', '不可用的图', '未生成的图', '要点', '人员表', '项目经理']) expect(text).toContain(expected);
+    for (const absent of ['提示词不导出', 'APPMARK', '本小节未完成']) expect(text).not.toContain(absent);
+    expect(embeddedImages(docx).map((item) => item.name)).toEqual([expect.stringMatching(/\.png$/)]);
+    expect(summarizeDocumentExport(document, [{ assetRef: hidden, reason: '图片不存在' }]).missingImages).toEqual([{
+      nodeId, number: '1', title: '实施方案', count: 2,
+      images: [{ position: 2, caption: '不可用的图', reason: '图片不存在' }, { position: 3, caption: '未生成的图', reason: AI_IMAGE_PENDING_REASON }],
+    }]);
+    expect(destroyed).toEqual(created);
   }, 180_000);
 
   it('reports a WebP whose bitstream is corrupt in place (conversion failed), and still exports the rest', async () => {
