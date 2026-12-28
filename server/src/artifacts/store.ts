@@ -7,13 +7,16 @@
 // 模板样张（template-preview，迁移 0027）不属于项目或来源文件，带样张输入的哈希，创建 24 小时后由清理任务删除。
 // 整本导出（technical-plan-export，迁移 0028）必须属于项目、每个项目只保留最近一个：完成时在同一事务中替换旧的，
 // 被替换的立即过期、未被替换的 7 天后过期，由清理任务删除。
+// 小节 Word 预览（technical-plan-section-preview，迁移 0053）必须属于项目并记下任务，只有创建者可以访问（RLS），每个用户在每个项目中
+// 只保留最近一个：替换方式与整本导出相同，未被替换的 24 小时后过期。
 import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
-import { sql, type Kysely, type Selectable } from 'kysely';
+import { sql, type Kysely, type Selectable, type Transaction } from 'kysely';
 import { ARTIFACT_NAME_PATTERN, MAX_ARTIFACT_BYTES } from '../db/migrations/0008_artifacts.ts';
 import { TEMPLATE_PREVIEW_KIND } from '../db/migrations/0027_template_preview.ts';
 import { TECHNICAL_PLAN_EXPORT_KIND } from '../db/migrations/0028_technical_plan_export.ts';
-import { ARTIFACT_KINDS, ARTIFACT_MIMES, FEASIBILITY_REPORT_EXPORT_KIND, PROJECT_SINGLETON_KINDS } from '../db/migrations/0030_feasibility_report_export.ts';
+import { FEASIBILITY_REPORT_EXPORT_KIND, PROJECT_SINGLETON_KINDS } from '../db/migrations/0030_feasibility_report_export.ts';
+import { ARTIFACT_KINDS, ARTIFACT_MIMES, SECTION_PREVIEW_KIND } from '../db/migrations/0053_section_word_preview.ts';
 import type { ArtifactsTable, Database } from '../db/schema.ts';
 import { withTenant, type TenantContext } from '../db/tenant.ts';
 import { AppError } from '../errors.ts';
@@ -92,6 +95,10 @@ function assertNewArtifact(input: NewArtifact): void {
     if (!input.projectId || input.sourceFileId) throw new TypeError('整本导出与可研导出必须属于一个项目、不能有来源文件');
     return;
   }
+  if (input.kind === SECTION_PREVIEW_KIND) {
+    if (!input.projectId || !input.jobId || input.sourceFileId) throw new TypeError('小节预览必须属于一个项目并记下任务、不能有来源文件');
+    return;
+  }
   if (!input.projectId && !input.sourceFileId) throw new TypeError('产物必须属于一个项目或一个来源文件');
 }
 
@@ -128,10 +135,19 @@ export async function beginArtifact(db: Kysely<Database>, context: TenantContext
 
 const SINGLETON_KINDS: readonly string[] = PROJECT_SINGLETON_KINDS;
 
+/** 同一用户在同一项目中已有较新任务的小节预览：较早的任务较晚完成时，它的结果不保存。 */
+export class NewerArtifactExistsError extends Error {
+  constructor() {
+    super('a newer artifact already exists');
+    this.name = 'NewerArtifactExistsError';
+  }
+}
+
 /**
  * 写完对象后标记完成：触发器在此检查配额（超出抛 413 STORAGE_QUOTA_EXCEEDED）。
  * 每个项目只保留最近一个的种类（整本导出、可研导出）在同一事务中先把同一项目中当前的同种产物标为已被替换，再标记完成；
  * 同一项目、同一种类的完成按 advisory lock 串行（先于配额的锁取得，顺序固定），后完成的替换先完成的。
+ * 小节预览按“用户 + 项目”只保留最近一个，做法相同；当前的预览属于较新的任务时不替换，抛 NewerArtifactExistsError。
  * 完成失败（例如超出配额）时整个事务回滚，旧的产物原样保留。
  */
 export async function completeArtifact(
@@ -144,22 +160,25 @@ export async function completeArtifact(
     return await withTenant(db, context, async (trx) => {
       const pending = await trx
         .selectFrom('artifacts')
-        .select(['project_id', 'kind'])
+        .select(['project_id', 'kind', 'job_id'])
         .where('id', '=', artifactId)
         .where('status', '=', 'writing')
         .executeTakeFirst();
       if (!pending) throw new Error('artifact is not pending');
-      if (SINGLETON_KINDS.includes(pending.kind)) {
-        const lockKey = `artifact_current:${context.orgId}:${pending.project_id}:${pending.kind}`;
+      const perUser = pending.kind === SECTION_PREVIEW_KIND;
+      if (perUser || SINGLETON_KINDS.includes(pending.kind)) {
+        const lockKey = `artifact_current:${context.orgId}:${pending.project_id}:${pending.kind}${perUser ? `:${context.userId}` : ''}`;
         await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${lockKey}, 0))`.execute(trx);
-        await trx
+        if (perUser && await hasNewerSectionPreview(trx, context, pending.project_id!, pending.job_id!)) throw new NewerArtifactExistsError();
+        let supersede = trx
           .updateTable('artifacts')
           .set({ superseded_at: new Date() })
           .where('project_id', '=', pending.project_id)
           .where('kind', '=', pending.kind)
           .where('status', '=', 'ready')
-          .where('superseded_at', 'is', null)
-          .execute();
+          .where('superseded_at', 'is', null);
+        if (perUser) supersede = supersede.where('created_by', '=', context.userId);
+        await supersede.execute();
       }
       const row = await trx
         .updateTable('artifacts')
@@ -174,6 +193,23 @@ export async function completeArtifact(
   } catch (error) {
     throw mapArtifactError(error);
   }
+}
+
+/** 当前用户在项目中当前的小节预览是否属于比 jobId 更新的任务（先后按任务的创建时间，相同时按 id）。 */
+async function hasNewerSectionPreview(trx: Transaction<Database>, context: TenantContext, projectId: string, jobId: string): Promise<boolean> {
+  const newer = await trx
+    .selectFrom('artifacts as a')
+    .innerJoin('jobs as current', 'current.id', 'a.job_id')
+    .innerJoin('jobs as mine', (join) => join.on('mine.id', '=', jobId))
+    .select('a.id')
+    .where('a.project_id', '=', projectId)
+    .where('a.kind', '=', SECTION_PREVIEW_KIND)
+    .where('a.created_by', '=', context.userId)
+    .where('a.status', '=', 'ready')
+    .where('a.superseded_at', 'is', null)
+    .where(sql<boolean>`(current.created_at, current.id) > (mine.created_at, mine.id)`)
+    .executeTakeFirst();
+  return newer !== undefined;
 }
 
 /** 放弃写入：删除 writing 的行（已完成的行 RLS 不允许物理删除）。 */

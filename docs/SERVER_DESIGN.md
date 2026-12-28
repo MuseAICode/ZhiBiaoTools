@@ -1414,6 +1414,16 @@ Agent 在写作阶段写完全部正文与配图后调用 `check-word-count` 统
 - **配图**：引用与人工正文的一起经 `listTechnicalPlanExportImages`（本项目、已完成、未被替换的图片产物）流式放入；不可用的由助手原位提示，没有引用的在组装前改为同样的文字提示并保留图注。WebP 由入口转成 PNG，转换后重新计入合计；
 - **缺失配图的小节清单**（迁移 0052 的 `missing_images`）：`summarizeDocumentExport` 按目录顺序给出有图片没能导出的小节——`{ nodeId, number, title, count, images: [{ position, caption, reason }] }`，`position` 为该小节第几张图片（含能导出的），人工与 AI 小节、组装阶段与转换器的原因都在内，与 `warnings` 的归属一致。原因是服务端的固定文字；标题与图注是不可信文字，截到 200 字，前端按纯文本显示。明细整本至多 2,000 条，`count` 始终准确。随结果写入一次，经 `GET .../export/:requestId` 的 `missingImages` 返回，未完成时为空数组。
 
+### 7.83 实现（路线图 8.12b）：小节 Word 预览的存储
+
+小节 Word 预览（桌面版 `previewContentWord`）的结果存为临时产物，迁移 `0053_section_word_preview` 与 `src/export/sectionPreviewStore.ts`；任务（8.12c）与接口（8.12d）还没有接上，目前没有写入方。
+
+- **产物种类** `technical-plan-section-preview`（docx）：CHECK 要求属于项目、记下创建它的任务（`job_id`，0049 的触发器保证任务属于同一项目）、没有来源文件与样张哈希。不另建请求表，`findSectionPreview` 按任务取结果；计入组织存储配额（配额函数不变）；
+- **只有创建者可以访问**：0008 的策略让产物在本组织内可见，所以新增一条 RESTRICTIVE 策略 `artifacts_section_preview_owner`（应用角色，全部命令），只对这个种类收紧到创建者本人；0008 的策略不改，其他种类不受影响。通用的 `GET /api/artifacts` 同样受它约束，同事列不出、下载不了；
+- **每个用户在每个项目中只保留最近一次**：部分唯一索引 `(org_id, project_id, created_by)`；`completeArtifact` 在同一事务中按“用户 + 项目”取 advisory lock、替换旧的、再标记完成，超出配额时整体回滚。“最近一次”按任务创建的先后：执行中的旧任务较晚完成时不能替换新任务的预览，它的结果不保存，`writeSectionPreviewArtifact` 返回 `null`；
+- **到期清理**：过期条件是 0030 的条件**或**“该种类且（已被替换，或创建超过 24 小时）”，同一份表达式用在清理角色的 DELETE 策略与 `cleanup_artifact_candidates`、`cleanup_delete_artifact` 两个函数中（删除时重新检查）。函数只接受行数上限或 id，时间取数据库的 `now()`；`created_at` 不授给应用角色写入，清理角色也改不了；
+- **清理角色**：表级、列级授权、函数执行权与属主、策略的数量在迁移前后完全相同（`migrations.test.ts` 逐项比较），对计费表仍没有任何权限。清理沿用产物的路径：先删对象、确认成功后再删行，对象删除失败时行保留到下一批。
+
 ## 8. 部署架构
 
 ### 8.0 部署位置（已决定，第 9 节第 13、14 项）
