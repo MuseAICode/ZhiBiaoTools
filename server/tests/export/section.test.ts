@@ -10,6 +10,7 @@ import {
   sectionImageWarnings,
   SECTION_IMAGE_NOT_AVAILABLE_REASON,
   SECTION_IMAGE_NOT_EMBEDDABLE_REASON,
+  SECTION_WEBP_CONVERT_FAILED_REASON,
 } from '../../src/export/section.ts';
 import type { StoredObject } from '../../src/files/objectStore.ts';
 import { JobError, JobInterruptedError } from '../../src/jobs/definitions.ts';
@@ -158,11 +159,12 @@ describe('renderContentSectionDocx', () => {
 
 describe('sectionImageWarnings', () => {
   it('explains each reported image by the server-side facts, in order, ignoring the helper text', () => {
-    expect(sectionImageWarnings([ID_A, ID_B, ID_A], [{ id: ID_A }])).toEqual([
+    expect(sectionImageWarnings([ID_A, ID_B, ID_A], [{ id: ID_A, mime: 'image/png' }])).toEqual([
       { assetRef: ID_A, reason: SECTION_IMAGE_NOT_EMBEDDABLE_REASON },
       { assetRef: ID_B, reason: SECTION_IMAGE_NOT_AVAILABLE_REASON },
       { assetRef: ID_A, reason: SECTION_IMAGE_NOT_EMBEDDABLE_REASON },
     ]);
+    expect(sectionImageWarnings([ID_A], [{ id: ID_A, mime: 'image/webp' }])).toEqual([{ assetRef: ID_A, reason: SECTION_WEBP_CONVERT_FAILED_REASON }]);
     expect(sectionImageWarnings([], [])).toEqual([]);
   });
 });

@@ -52,6 +52,7 @@ describe('任务类型登记', () => {
       'template-word-export',
       'technical-plan-export',
       'feasibility-report-export',
+      'technical-plan-section-preview',
     ]);
     const parse = jobTypeRegistry.get('document-parse')!;
     expect(parse.queue).toBe('parse');
@@ -94,6 +95,10 @@ describe('任务类型登记', () => {
     expect(feasibilityExport.queue).toBe('export');
     expect(feasibilityExport.resumable).toBe(true);
     expect(feasibilityExport.billable).toBeFalsy();
+    const sectionPreview = jobTypeRegistry.get('technical-plan-section-preview')!;
+    expect(sectionPreview.queue).toBe('export');
+    expect(sectionPreview.resumable).toBe(true);
+    expect(sectionPreview.billable).toBeFalsy();
     const feasibilityOutline = jobTypeRegistry.get('feasibility-outline')!;
     expect(feasibilityOutline.queue).toBe('agent');
     expect(feasibilityOutline.resumable).toBe(true);
