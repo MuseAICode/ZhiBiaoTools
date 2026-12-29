@@ -290,14 +290,67 @@ describe('迁移升级与回滚', () => {
     const latest = await state();
     expect(latest.fn).toContain("'content-section-rewrite'");
     expect(latest.policy).toContain("'content-section-rewrite'");
+    expect(expectSuccess(await migrateDown(owner))).toEqual(['Down:0053_section_word_preview']);
     expect(expectSuccess(await migrateDown(owner))).toEqual(['Down:0052_technical_plan_export_missing_images']);
     expect(expectSuccess(await migrateDown(owner))).toEqual(['Down:0051_section_rewrite_image_cleanup']);
     const before = await state();
     expect(before.fn).not.toContain('content-section-rewrite');
     expect(before.policy).not.toContain('content-section-rewrite');
     expect(before.fn).toContain("'content-generation'");
-    expect(expectSuccess(await migrateToLatest(owner))).toEqual(['Up:0051_section_rewrite_image_cleanup', 'Up:0052_technical_plan_export_missing_images']);
+    expect(expectSuccess(await migrateToLatest(owner))).toEqual(['Up:0051_section_rewrite_image_cleanup', 'Up:0052_technical_plan_export_missing_images', 'Up:0053_section_word_preview']);
     expect(await state()).toEqual(latest);
+  });
+
+  it('0053：清理角色的权限与策略范围完全不变，只有产物的过期条件多了小节预览；函数的属主、SECURITY DEFINER、search_path 与执行授权不变；回滚恢复 0030 的条件并删除 RESTRICTIVE 策略', async () => {
+    /** 清理角色在整个数据库中的全部表级、列级授权，函数执行与属主，以及策略的表、名称与命令。 */
+    const grants = async () => (await sql<{ item: string }>`
+      SELECT 'table ' || c.relname || ' ' || p AS item FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace,
+        unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']) p
+        WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'v', 'm') AND has_table_privilege(${CLEANUP_ROLE}, c.oid, p)
+      UNION ALL SELECT 'column ' || c.relname || '.' || a.attname || ' ' || p FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace, unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'REFERENCES']) p
+        WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'v', 'm') AND a.attnum > 0 AND NOT a.attisdropped
+          AND has_column_privilege(${CLEANUP_ROLE}, c.oid, a.attnum, p)
+      UNION ALL SELECT 'execute ' || f.oid::regprocedure FROM pg_proc f JOIN pg_namespace n ON n.oid = f.pronamespace
+        WHERE n.nspname = 'public' AND has_function_privilege(${CLEANUP_ROLE}, f.oid, 'EXECUTE')
+      UNION ALL SELECT 'owns ' || f.oid::regprocedure FROM pg_proc f WHERE f.proowner = ${CLEANUP_ROLE}::regrole
+      UNION ALL SELECT 'policy ' || tablename || '.' || policyname || ' ' || cmd FROM pg_policies WHERE ${CLEANUP_ROLE} = ANY (roles)
+      UNION ALL SELECT 'schema create' WHERE has_schema_privilege(${CLEANUP_ROLE}, 'public', 'CREATE')
+      ORDER BY 1`.execute(testDb.admin)).rows.map((row) => row.item);
+    const conditions = async () => {
+      const fns = (await sql<{ proname: string; prosrc: string; owner: string; secdef: boolean; config: string[] | null; app_exec: boolean; public_exec: boolean }>`
+        SELECT proname, prosrc, pg_get_userbyid(proowner) AS owner, prosecdef AS secdef, proconfig AS config,
+               has_function_privilege(${APP_ROLE}, oid, 'EXECUTE') AS app_exec, has_function_privilege('public', oid, 'EXECUTE') AS public_exec
+        FROM pg_proc WHERE proname IN ('cleanup_artifact_candidates', 'cleanup_delete_artifact') ORDER BY proname`.execute(testDb.admin)).rows;
+      expect(fns).toHaveLength(2);
+      for (const fn of fns) {
+        expect(fn).toMatchObject({ owner: CLEANUP_ROLE, secdef: true, config: ['search_path=pg_catalog, pg_temp'], app_exec: true, public_exec: false });
+      }
+      const policies = (await sql<{ policyname: string; permissive: string; roles: string[]; cmd: string; qual: string | null; with_check: string | null }>`
+        SELECT policyname, permissive, roles::text[] AS roles, cmd, qual, with_check FROM pg_policies WHERE tablename = 'artifacts' ORDER BY policyname`.execute(testDb.admin)).rows;
+      return { fns, policies };
+    };
+    const KIND = 'technical-plan-section-preview';
+    expectSuccess(await migrateToLatest(owner));
+    const latest = { grants: await grants(), ...(await conditions()) };
+    for (const fn of latest.fns) expect(fn.prosrc).toContain(KIND);
+    expect(expectSuccess(await migrateDown(owner))).toEqual(['Down:0053_section_word_preview']);
+    const before = { grants: await grants(), ...(await conditions()) };
+    for (const fn of before.fns) expect(fn.prosrc).not.toContain(KIND);
+    expect(before.grants.length).toBeGreaterThan(10);
+    expect(latest.grants).toEqual(before.grants);
+    // 产物表的策略：只有清理角色的 DELETE 条件改变，另新增应用角色的一条 RESTRICTIVE 策略，其余逐字不变。
+    const own = latest.policies.filter((policy) => policy.policyname === 'artifacts_section_preview_owner');
+    expect(own).toMatchObject([{ permissive: 'RESTRICTIVE', roles: [APP_ROLE], cmd: 'ALL' }]);
+    const unchanged = (policies: typeof latest.policies) =>
+      policies.filter((policy) => !['artifacts_cleanup_delete', 'artifacts_section_preview_owner'].includes(policy.policyname));
+    expect(unchanged(latest.policies)).toEqual(unchanged(before.policies));
+    const cleanupDelete = (policies: typeof latest.policies) => policies.find((policy) => policy.policyname === 'artifacts_cleanup_delete')!;
+    expect(cleanupDelete(latest.policies).qual).toContain(KIND);
+    expect(cleanupDelete(before.policies).qual).not.toContain(KIND);
+    expect(before.policies.some((policy) => policy.policyname === 'artifacts_section_preview_owner')).toBe(false);
+    expect(expectSuccess(await migrateToLatest(owner))).toEqual(['Up:0053_section_word_preview']);
+    expect({ grants: await grants(), ...(await conditions()) }).toEqual(latest);
   });
 
   it('回滚 0005_platform_models 时恢复 0004 的 ai_usage_begin（不再引用白名单）', async () => {
@@ -305,6 +358,7 @@ describe('迁移升级与回滚', () => {
       (await sql<{ prosrc: string }>`SELECT prosrc FROM pg_proc WHERE proname = 'ai_usage_begin'`.execute(testDb.admin)).rows.map((row) => row.prosrc);
     expectSuccess(await migrateToLatest(owner));
     expect((await source())[0]).toContain('ai_model_price');
+    expect(expectSuccess(await migrateDown(owner))).toEqual(['Down:0053_section_word_preview']);
     expect(expectSuccess(await migrateDown(owner))).toEqual(['Down:0052_technical_plan_export_missing_images']);
     expect(expectSuccess(await migrateDown(owner))).toEqual(['Down:0051_section_rewrite_image_cleanup']);
     expect(expectSuccess(await migrateDown(owner))).toEqual(['Down:0050_agent_job_run_clock']);

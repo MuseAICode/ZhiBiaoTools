@@ -239,6 +239,7 @@ describe('回滚 0043', () => {
     await database.destroy();
     const owner = connect(testDb.ownerConfig);
     try {
+      expect((await migrateDown(owner)).results?.map((result) => result.migrationName)).toEqual(['0053_section_word_preview']);
       expect((await migrateDown(owner)).results?.map((result) => result.migrationName)).toEqual(['0052_technical_plan_export_missing_images']);
       expect((await migrateDown(owner)).results?.map((result) => result.migrationName)).toEqual(['0051_section_rewrite_image_cleanup']);
       expect((await migrateDown(owner)).results?.map((result) => result.migrationName)).toEqual(['0050_agent_job_run_clock']);

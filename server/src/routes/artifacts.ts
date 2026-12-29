@@ -3,7 +3,8 @@
 //
 // GET /api/artifacts?projectId=… 或 ?sourceFileId=…（二选一，可加 kind、limit）、GET /api/artifacts/:artifactId、
 // GET /api/artifacts/:artifactId/content。下载与文件相同：由 api 从对象存储流式转发，一律附件，
-// Content-Type 用登记的值（Markdown、位图、样张与整本导出的 docx），另加 nosniff 和 sandbox CSP。
+// Content-Type 用登记的值（Markdown、位图、样张、导出与小节预览的 docx），另加 nosniff 和 sandbox CSP。
+// 小节预览只有创建者可以访问（迁移 0053 的 RESTRICTIVE 策略），其他成员与不存在的一样返回 404、列表中不出现。
 import type { FastifyInstance } from 'fastify';
 import type { Kysely } from 'kysely';
 import { ARTIFACT_KINDS, findArtifact, listArtifacts, type ArtifactKind, type ArtifactRecord } from '../artifacts/store.ts';

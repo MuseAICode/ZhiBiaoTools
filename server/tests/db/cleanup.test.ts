@@ -174,18 +174,22 @@ async function insertArtifact(
     documentExport?: boolean;
     /** 可研导出（迁移 0030）：必须同时给 projectId。 */
     feasibilityExport?: boolean;
+    /** 小节预览（迁移 0053）：必须同时给 projectId，同时写入一个已结束的任务。 */
+    sectionPreview?: boolean;
   } = {},
 ): Promise<{ id: string; key: string }> {
   const writing = options.writing ?? false;
   const preview = options.preview ?? false;
-  const docx = preview || (options.documentExport ?? false) || (options.feasibilityExport ?? false);
+  const docx = preview || (options.documentExport ?? false) || (options.feasibilityExport ?? false) || (options.sectionPreview ?? false);
   const row = await superuser
     .insertInto('artifacts')
     .values({
       org_id: ctx.orgId,
       project_id: options.projectId ?? null,
       source_file_id: options.sourceFileId ?? null,
-      kind: preview ? 'template-preview' : options.documentExport ? 'technical-plan-export' : options.feasibilityExport ? 'feasibility-report-export' : 'markdown',
+      kind: preview ? 'template-preview' : options.documentExport ? 'technical-plan-export' : options.feasibilityExport ? 'feasibility-report-export'
+        : options.sectionPreview ? 'technical-plan-section-preview' : 'markdown',
+      job_id: options.sectionPreview ? await insertJob(ctx, { projectId: options.projectId!, finishedAgo: 0 }) : null,
       name: docx ? 'export.docx' : 'content.md',
       mime: docx ? DOCX_MIME : MARKDOWN,
       preview_sha256: preview ? randomBytes(32) : null,
@@ -397,6 +401,16 @@ describe('角色与权限', () => {
     expect(updatable.map((row) => row.attname)).toEqual(['superseded_at']);
   });
 
+  it('不能执行任何计费函数；唯一例外是只按入参计算金额、不读写任何表的 billing_charge_amount（0003，对所有角色开放）', async () => {
+    const { rows } = await sql<{ name: string; ok: boolean; pure: boolean }>`
+      SELECT p.proname AS name, has_function_privilege(${CLEANUP_ROLE}, p.oid, 'EXECUTE') AS ok, (p.provolatile = 'i' AND NOT p.prosecdef) AS pure FROM pg_proc p
+      JOIN pg_namespace n ON n.oid = p.pronamespace
+      WHERE n.nspname = 'public' AND (p.proowner = ${BILLING_ROLE}::regrole OR p.proname LIKE 'ai\\_%' OR p.proname LIKE 'billing\\_%')
+        AND p.prorettype <> 'trigger'::regtype`.execute(superuser);
+    expect(rows.length).toBeGreaterThan(5);
+    expect(rows.filter((row) => row.ok)).toEqual([{ name: 'billing_charge_amount', ok: true, pure: true }]);
+  });
+
   it('以清理角色直接读写计费表一律被拒绝', async () => {
     for (const table of BILLING_TABLES) {
       await expectSqlError(asCleanupRole((trx) => sql`SELECT count(*) FROM ${sql.id(table)}`.execute(trx)), '42501');
@@ -587,6 +601,29 @@ describe('只删除超过保留期的数据', () => {
       expect(store.objects.has(gone.key)).toBe(false);
     }
     for (const kept of [current, documentExport]) {
+      expect(await exists('artifacts', kept.id)).toBe(true);
+      expect(store.objects.has(kept.key)).toBe(true);
+    }
+  });
+
+  it('小节预览（迁移 0053）：被替换的立即连同对象删除，未被替换的创建超过 24 小时删除，24 小时内的不动；其他种类的产物不按 24 小时删除', async () => {
+    const ctx = await newOrg();
+    const project = await insertProject(ctx);
+    const other = await insertProject(ctx);
+    const superseded = await insertArtifact(ctx, { projectId: project, sectionPreview: true, createdAgo: HOUR, supersededAgo: 1_000 });
+    const old = await insertArtifact(ctx, { projectId: other, sectionPreview: true, createdAgo: DAY + 60_000 });
+    const current = await insertArtifact(ctx, { projectId: project, sectionPreview: true, createdAgo: DAY - 60_000 });
+    const documentExport = await insertArtifact(ctx, { projectId: project, documentExport: true, createdAgo: 2 * DAY });
+    const markdown = await insertArtifact(ctx, { projectId: project, createdAgo: 30 * DAY });
+    const replacedMarkdown = await insertArtifact(ctx, { projectId: project, createdAgo: 30 * DAY, supersededAgo: 6 * DAY });
+
+    const results = byCategory(await newCleaner().cleaner.runBatch());
+    expect(results.artifacts).toMatchObject({ deleted: 2, objects: 2, failed: 0 });
+    for (const gone of [superseded, old]) {
+      expect(await exists('artifacts', gone.id)).toBe(false);
+      expect(store.objects.has(gone.key)).toBe(false);
+    }
+    for (const kept of [current, documentExport, markdown, replacedMarkdown]) {
       expect(await exists('artifacts', kept.id)).toBe(true);
       expect(store.objects.has(kept.key)).toBe(true);
     }
@@ -804,6 +841,54 @@ describe('调用方不能绕过删除条件', () => {
     expect(store.objects.has(current.key)).toBe(true);
   });
 
+  it('小节预览（迁移 0053）：24 小时内、未被替换的，按 id、传入极端上限、多传参数、以清理角色直接 DELETE 或改列、执行整批都删不掉；应用角色不能物理删除、不能指定或回拨时间', async () => {
+    const ctx = await newOrg();
+    const project = await insertProject(ctx);
+    const current = await insertArtifact(ctx, { projectId: project, sectionPreview: true, createdAgo: DAY - 60_000 });
+    const expectKept = async () => {
+      expect(await exists('artifacts', current.id)).toBe(true);
+      expect(store.objects.has(current.key)).toBe(true);
+    };
+    expect((await sql<{ ok: boolean }>`SELECT cleanup_delete_artifact(${current.id}::uuid) AS ok`.execute(appDb)).rows[0]!.ok).toBe(false);
+    for (const limit of [null, -1, 0, 1, 1000, 2147483647]) {
+      const candidates = await sql<{ id: string }>`SELECT id FROM cleanup_artifact_candidates(${limit}::integer)`.execute(appDb);
+      expect(candidates.rows.map((row) => row.id), String(limit)).not.toContain(current.id);
+    }
+    await expectSqlError(sql`SELECT cleanup_delete_artifact(${current.id}::uuid, interval '0 hours')`.execute(appDb), '42883');
+    await expectSqlError(sql`SELECT * FROM cleanup_artifact_candidates(1000, now())`.execute(appDb), '42883');
+    await expectSqlError(sql`SELECT cleanup_delete_artifact(${current.id}::uuid, 'technical-plan-section-preview')`.execute(appDb), '42883');
+    // 会话时区与租户上下文不影响判断。
+    const withContext = await appDb.transaction().execute(async (trx) => {
+      await sql`SET LOCAL timezone = 'Pacific/Kiritimati'`.execute(trx);
+      await sql`SELECT set_config('app.org_id', ${ctx.orgId}, true), set_config('app.user_id', ${ctx.userId}, true)`.execute(trx);
+      return (await sql<{ ok: boolean }>`SELECT cleanup_delete_artifact(${current.id}::uuid) AS ok`.execute(trx)).rows[0]!.ok;
+    });
+    expect(withContext).toBe(false);
+    // 即使绕过函数、以清理角色执行：DELETE 只放行过期的行，作废策略只针对图片，时间列没有授权。
+    const direct = await asCleanupRole(async (trx) => ({
+      deleted: Number((await trx.deleteFrom('artifacts').where('id', '=', current.id).executeTakeFirst()).numDeletedRows),
+      superseded: Number((await trx.updateTable('artifacts').set({ superseded_at: new Date() }).where('id', '=', current.id).executeTakeFirst()).numUpdatedRows),
+    }));
+    expect(direct).toEqual({ deleted: 0, superseded: 0 });
+    await expectSqlError(asCleanupRole((trx) => sql`UPDATE artifacts SET created_at = now() - interval '2 days'`.execute(trx)), '42501');
+    // 应用角色：已完成的行删不掉，创建时间既不能改、也不能在登记时指定。
+    const asOwner = <T>(work: (trx: any) => Promise<T>) => appDb.transaction().execute(async (trx) => {
+      await sql`SELECT set_config('app.org_id', ${ctx.orgId}, true), set_config('app.user_id', ${ctx.userId}, true)`.execute(trx);
+      return work(trx);
+    });
+    expect(Number((await asOwner<any>((trx) => trx.deleteFrom('artifacts').where('id', '=', current.id).executeTakeFirst())).numDeletedRows)).toBe(0);
+    await expectSqlError(asOwner((trx) => sql`UPDATE artifacts SET created_at = now() - interval '2 days' WHERE id = ${current.id}::uuid`.execute(trx)), '42501');
+    await expectSqlError(asOwner((trx) => sql`INSERT INTO artifacts (org_id, project_id, kind, name, mime, created_by, created_at)
+      VALUES (${ctx.orgId}::uuid, ${project}::uuid, 'markdown', 'a.md', ${MARKDOWN}, ${ctx.userId}::uuid, now() - interval '2 days')`.execute(trx)), '42501');
+    await newCleaner().cleaner.runBatch();
+    await expectKept();
+
+    // 对照：同一行超过 24 小时后，同样的调用可以删除。
+    const expired = await insertArtifact(ctx, { projectId: await insertProject(ctx), sectionPreview: true, createdAgo: DAY + 1_000 });
+    expect((await sql<{ ok: boolean }>`SELECT cleanup_delete_artifact(${expired.id}::uuid) AS ok`.execute(appDb)).rows[0]!.ok).toBe(true);
+    await expectKept();
+  });
+
   it('Agent 工作区快照（迁移 0040）：当前的、未满 24 小时的写入、项目在恢复期内的，按 id、传入极端上限、以清理角色直接 DELETE、执行整批都删不掉', async () => {
     const ctx = await newOrg();
     const project = await insertProject(ctx);
@@ -964,6 +1049,34 @@ describe('对象存储：先删对象，成功后再删行', () => {
     } finally {
       store.beforeDelete = null;
       store.failDelete.clear();
+    }
+  });
+
+  it('小节预览（迁移 0053）同样先删对象、成功后再删行：被替换的与超过 24 小时的，对象删除失败时行与对象都保留，下一批重试成功', async () => {
+    const ctx = await newOrg();
+    const project = await insertProject(ctx);
+    const targets = [
+      await insertArtifact(ctx, { projectId: project, sectionPreview: true, createdAgo: HOUR, supersededAgo: 1_000 }),
+      await insertArtifact(ctx, { projectId: project, sectionPreview: true, createdAgo: DAY + 60_000 }),
+    ];
+    const rowPresentAtDelete: boolean[] = [];
+    store.beforeDelete = async (key) => {
+      const target = targets.find((t) => t.key === key);
+      if (target) rowPresentAtDelete.push(await exists('artifacts', target.id));
+    };
+    store.failDelete = new Set(targets.map((t) => t.key));
+    const { cleaner } = newCleaner();
+    expect(byCategory(await cleaner.runBatch()).artifacts).toMatchObject({ deleted: 0, objects: 0, failed: 2 });
+    for (const target of targets) {
+      expect(await exists('artifacts', target.id)).toBe(true);
+      expect(store.objects.has(target.key)).toBe(true);
+    }
+    store.failDelete.clear();
+    expect(byCategory(await cleaner.runBatch()).artifacts).toMatchObject({ deleted: 2, objects: 2, failed: 0 });
+    expect(rowPresentAtDelete).toEqual([true, true, true, true]);
+    for (const target of targets) {
+      expect(await exists('artifacts', target.id)).toBe(false);
+      expect(store.objects.has(target.key)).toBe(false);
     }
   });
 
@@ -1162,6 +1275,9 @@ describe('计费数据不受影响', () => {
       await sql`ALTER TABLE projects ENABLE TRIGGER projects_guard`.execute(superuser);
     }
 
+    // 有扣费的组织中一个过期的小节预览（迁移 0053）在同一批删除。
+    const expiredPreview = await insertArtifact(ctx, { projectId: await insertProject(ctx), sectionPreview: true, createdAgo: DAY + 60_000 });
+
     const usageBefore = await superuser.selectFrom('usage_records').select(['id', 'job_id', 'status', 'amount']).where('org_id', '=', ctx.orgId).orderBy('id').execute();
     expect(usageBefore.filter((row) => row.status === 'billed').map((row) => row.job_id).sort()).toEqual([...jobs].sort());
     const before = await billingSnapshot();
@@ -1172,6 +1288,7 @@ describe('计费数据不受影响', () => {
     expect(results.projects.deleted).toBe(1);
     expect(results.jobs.deleted).toBe(1);
     for (const id of jobs) expect(await exists('jobs', id)).toBe(false);
+    expect(await exists('artifacts', expiredPreview.id)).toBe(false);
 
     const after = await billingSnapshot();
     expect(after.usage_records!.rows).toBe(before.usage_records!.rows);
