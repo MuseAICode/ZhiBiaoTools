@@ -64,9 +64,10 @@ describe('WebP 转 PNG', () => {
     expect(Number(match![1]) * 1024 * 1024).toBe(SANDBOX_TEMPLATES['export-document'].input.maxTotalBytes);
   });
 
-  it('只有整本导出转换（样张的固定配图与桌面版相同，原样嵌入），转换用的浏览器上下文同样禁用 JavaScript', () => {
+  it('整本导出与小节转换（8.12c）转换，样张的固定配图与桌面版相同、原样嵌入；转换用的浏览器上下文同样禁用 JavaScript', () => {
     expect(entrySource).toContain('preview: Object.freeze({ wholeDocument: false, helperTimeoutMs: 45_000, builtInAssets: true, convertWebp: false })');
     expect(entrySource).toContain('document: Object.freeze({ wholeDocument: true, helperTimeoutMs: 18 * 60_000, builtInAssets: false, convertWebp: true })');
+    expect(entrySource).toContain('section: Object.freeze({ wholeDocument: false, helperTimeoutMs: 105_000, builtInAssets: false, convertWebp: true })');
     expect(entrySource).toContain('if (mode.convertWebp) await convertWebpAssets(input);');
     // render.mjs 中每个浏览器上下文都禁用 JavaScript（装饰与 WebP 转换各一处）。
     expect(renderSource.match(/browser\.newContext\(/g)).toHaveLength(2);

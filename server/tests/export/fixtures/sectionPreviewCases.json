@@ -1,0 +1,578 @@
+{
+  "cases": [
+    {
+      "name": "预览：图片齐全时原样使用",
+      "html": "<p id=\"p\">正文 &amp; 符号</p><figure id=\"f\" data-app-size=\"wide\" data-app-fit=\"contain\"><img alt=\"图\" data-app-asset-ref=\"a\"><figcaption>图注</figcaption></figure>",
+      "available": [
+        "a"
+      ],
+      "expected": "<p id=\"p\">正文 &amp; 符号</p><figure id=\"f\" data-app-size=\"wide\" data-app-fit=\"contain\"><img alt=\"图\" data-app-asset-ref=\"a\"><figcaption>图注</figcaption></figure>"
+    },
+    {
+      "name": "预览：没有引用",
+      "html": "<p id=\"p\">前文</p><figure id=\"f\" data-app-size=\"wide\" data-app-fit=\"contain\"><img alt=\"图\"><figcaption>图注</figcaption></figure><p id=\"q\">后文</p>",
+      "available": [],
+      "expected": "<p id=\"p\">前文</p><p>图片生成中：图注</p><p id=\"q\">后文</p>"
+    },
+    {
+      "name": "预览：引用为空",
+      "html": "<figure id=\"f\" data-app-size=\"wide\" data-app-fit=\"contain\"><img alt=\"图\" data-app-asset-ref=\"\"><figcaption>图注</figcaption></figure>",
+      "available": [],
+      "expected": "<p>图片生成中：图注</p>"
+    },
+    {
+      "name": "预览：引用的图片不可用",
+      "html": "<figure id=\"f\" data-app-size=\"wide\" data-app-fit=\"contain\"><img alt=\"图\" data-app-asset-ref=\"a\"><figcaption>图注</figcaption></figure><figure id=\"f\" data-app-size=\"wide\" data-app-fit=\"contain\"><img alt=\"图\" data-app-asset-ref=\"b\"><figcaption>图注</figcaption></figure>",
+      "available": [
+        "b"
+      ],
+      "expected": "<p>图片生成中：图注</p><figure id=\"f\" data-app-size=\"wide\" data-app-fit=\"contain\"><img alt=\"图\" data-app-asset-ref=\"b\"><figcaption>图注</figcaption></figure>"
+    },
+    {
+      "name": "预览：没有图片的 figure",
+      "html": "<p>前文</p><figure id=\"f\" data-app-size=\"wide\" data-app-fit=\"contain\"><figcaption>图注</figcaption></figure>",
+      "available": [],
+      "expected": "<p>前文</p><p>图片生成中：图注</p>"
+    },
+    {
+      "name": "预览：没有图注",
+      "html": "<figure id=\"f\" data-app-size=\"wide\" data-app-fit=\"contain\"><img alt=\"图\" data-app-asset-ref=\"a\"></figure>",
+      "available": [],
+      "expected": "<p>图片生成中</p>"
+    },
+    {
+      "name": "预览：图注含标签、实体与空白",
+      "html": "<figure id=\"f\" data-app-size=\"wide\" data-app-fit=\"contain\"><img alt=\"图\" data-app-asset-ref=\"a\"><figcaption>  图 1 <strong>总体</strong> &lt;进度&gt; &amp; 安排\n </figcaption></figure>",
+      "available": [],
+      "expected": "<p>图片生成中：图 1 总体 &lt;进度&gt; &amp; 安排</p>"
+    },
+    {
+      "name": "预览：多个图注",
+      "html": "<figure id=\"f\" data-app-size=\"wide\" data-app-fit=\"contain\"><img alt=\"图\" data-app-asset-ref=\"a\"><figcaption>甲</figcaption><figcaption>乙</figcaption></figure>",
+      "available": [],
+      "expected": "<p>图片生成中：甲乙</p>"
+    },
+    {
+      "name": "预览：提示词未结束且图片可用",
+      "html": "<figure id=\"f\" data-app-size=\"wide\"><template>提示词<img alt=\"图\" data-app-asset-ref=\"a\"><figcaption>图注</figcaption></figure><p>后文</p>",
+      "available": [
+        "a"
+      ],
+      "expected": "<figure id=\"f\" data-app-size=\"wide\"><template>提示词</template><img alt=\"图\" data-app-asset-ref=\"a\"><figcaption>图注</figcaption></figure><p>后文</p>"
+    },
+    {
+      "name": "预览：提示词未结束且图片不可用",
+      "html": "<figure id=\"f\" data-app-size=\"wide\"><template>提示词<img alt=\"图\" data-app-asset-ref=\"a\"><figcaption>图注</figcaption></figure><p>后文</p>",
+      "available": [],
+      "expected": "<p>图片生成中：图注</p><p>后文</p>"
+    },
+    {
+      "name": "预览：被加粗包裹的图片可用",
+      "html": "<figure id=\"f\" data-app-size=\"wide\" data-app-fit=\"contain\"><strong><img alt=\"图\" data-app-asset-ref=\"a\"></strong><figcaption>图注</figcaption></figure>",
+      "available": [
+        "a"
+      ],
+      "expected": "<figure id=\"f\" data-app-size=\"wide\" data-app-fit=\"contain\"><img alt=\"图\" data-app-asset-ref=\"a\"><figcaption>图注</figcaption></figure><strong></strong>"
+    },
+    {
+      "name": "预览：被加粗包裹的图片不可用",
+      "html": "<figure id=\"f\" data-app-size=\"wide\" data-app-fit=\"contain\"><strong><img alt=\"图\" data-app-asset-ref=\"a\"></strong><figcaption>图注</figcaption></figure>",
+      "available": [],
+      "expected": "<p>图片生成中：图注</p>"
+    },
+    {
+      "name": "预览：表格中的配图",
+      "html": "<table data-app-preset=\"imageText\"><tbody><tr><td><figure id=\"f\" data-app-size=\"wide\" data-app-fit=\"contain\"><img alt=\"图\" data-app-asset-ref=\"a\"><figcaption>图注</figcaption></figure></td><td>说明</td></tr></tbody></table>",
+      "available": [],
+      "expected": "<table data-app-preset=\"imageText\"><tbody><tr><td><p>图片生成中：图注</p></td><td>说明</td></tr></tbody></table>"
+    },
+    {
+      "name": "预览：嵌套 figure 外层不可用",
+      "html": "<figure id=\"o\" data-app-size=\"wide\"><img alt=\"图\" data-app-asset-ref=\"a\"><figure id=\"f\" data-app-size=\"wide\" data-app-fit=\"contain\"><img alt=\"图\" data-app-asset-ref=\"b\"><figcaption>图注</figcaption></figure></figure>",
+      "available": [
+        "b"
+      ],
+      "expected": "<p>图片生成中</p>"
+    },
+    {
+      "name": "预览：嵌套 figure 内层不可用",
+      "html": "<figure id=\"o\" data-app-size=\"wide\"><img alt=\"图\" data-app-asset-ref=\"a\"><figure id=\"f\" data-app-size=\"wide\" data-app-fit=\"contain\"><img alt=\"图\" data-app-asset-ref=\"b\"><figcaption>图注</figcaption></figure></figure>",
+      "available": [
+        "a"
+      ],
+      "expected": "<figure id=\"o\" data-app-size=\"wide\"><img alt=\"图\" data-app-asset-ref=\"a\"><p>图片生成中：图注</p></figure>"
+    },
+    {
+      "name": "预览：缺图与结构修复同时存在",
+      "html": "<p id=\"p\">文字<img alt=\"图\" data-app-asset-ref=\"a\">尾部</p><figure id=\"f\" data-app-size=\"wide\" data-app-fit=\"contain\"><img alt=\"图\"><figcaption>图注</figcaption></figure><figure><img alt=\"图\" data-app-asset-ref=\"a\"></figure>",
+      "available": [
+        "a"
+      ],
+      "expected": "<p id=\"p\">文字</p><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img alt=\"图\" data-app-asset-ref=\"a\"></figure><p>尾部</p><p>图片生成中：图注</p><figure data-app-size=\"wide\"><img alt=\"图\" data-app-asset-ref=\"a\"></figure>"
+    },
+    {
+      "name": "预览：正文模板的分块注释",
+      "html": "<!-- app:block -->\n<p id=\"p\">一</p>\n<!-- app:block -->\r\n<figure id=\"f\" data-app-size=\"wide\" data-app-fit=\"contain\"><img alt=\"图\" data-app-asset-ref=\"a\"><figcaption>图注</figcaption></figure>",
+      "available": [],
+      "expected": "<!-- app:block -->\n<p id=\"p\">一</p>\n<!-- app:block -->\n<p>图片生成中：图注</p>"
+    },
+    {
+      "name": "预览：图注写有转换器标记与脚本文字",
+      "html": "<figure id=\"f\" data-app-size=\"wide\" data-app-fit=\"contain\"><img alt=\"图\" data-app-asset-ref=\"a\"><figcaption>APPMARKHEADING:1 &lt;script&gt;alert(1)&lt;/script&gt;</figcaption></figure>",
+      "available": [],
+      "expected": "<p>图片生成中：APPMARKHEADING:1 &lt;script&gt;alert(1)&lt;/script&gt;</p>"
+    },
+    {
+      "name": "修复：合格的正文不改动",
+      "html": "<h3 id=\"h\">标题</h3>\n<p id=\"p1\">正文 &amp; 符号</p>\n<figure id=\"f1\" data-app-size=\"wide\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"><figcaption>图注</figcaption></figure>",
+      "available": [
+        "a"
+      ],
+      "expected": "<h3 id=\"h\">标题</h3>\n<p id=\"p1\">正文 &amp; 符号</p>\n<figure id=\"f1\" data-app-size=\"wide\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"><figcaption>图注</figcaption></figure>"
+    },
+    {
+      "name": "修复：figure 没有图片被移除",
+      "html": "<p id=\"p1\">前文</p><figure id=\"f1\" data-app-size=\"wide\"><figcaption>图注</figcaption><template>提示词</template></figure><p id=\"p2\">后文</p>",
+      "available": [],
+      "expected": "<p id=\"p1\">前文</p><p>图片生成中：图注</p><p id=\"p2\">后文</p>"
+    },
+    {
+      "name": "修复：没有 id 的 figure 没有图片",
+      "html": "<figure data-app-size=\"wide\"></figure><p>后文</p>",
+      "available": [],
+      "expected": "<p>图片生成中</p><p>后文</p>"
+    },
+    {
+      "name": "修复：图片被包裹移为直接子元素",
+      "html": "<figure id=\"f1\" data-app-size=\"wide\"><p><strong><a href=\"#x\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></a></strong></p><figcaption>图注</figcaption></figure>",
+      "available": [],
+      "expected": "<p>图片生成中：图注</p>"
+    },
+    {
+      "name": "修复：画框比例缺失或不合法",
+      "html": "<figure id=\"f1\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><figure id=\"f2\" data-app-size=\"huge\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></figure><figure id=\"f3\" data-app-size=\" tall \"><img src=\"c\" alt=\"c\" data-app-asset-ref=\"c\"></figure>",
+      "available": [
+        "a",
+        "c"
+      ],
+      "expected": "<figure id=\"f1\" data-app-size=\"wide\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><p>图片生成中</p><figure id=\"f3\" data-app-size=\" tall \"><img src=\"c\" alt=\"c\" data-app-asset-ref=\"c\"></figure>"
+    },
+    {
+      "name": "修复：多张图片拆成同比例的 figure",
+      "html": "<figure id=\"f1\" data-app-size=\"square\" data-app-fit=\"cover\" class=\"k\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"><img src=\"c\" alt=\"c\" data-app-asset-ref=\"c\"><figcaption>图注</figcaption></figure>",
+      "available": [
+        "b"
+      ],
+      "expected": "<p>图片生成中：图注</p>"
+    },
+    {
+      "name": "修复：拆分时没有 data-app-fit",
+      "html": "<figure data-app-size=\"panorama\" data-app-fit=\"\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></figure>",
+      "available": [
+        "a"
+      ],
+      "expected": "<figure data-app-size=\"panorama\" data-app-fit=\"\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><figure data-app-size=\"panorama\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></figure>"
+    },
+    {
+      "name": "修复：figure 内的文字与段落移到图片之后",
+      "html": "<figure id=\"f1\" data-app-size=\"wide\">  说明 a &lt; b &amp; c  <img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"><p id=\"p9\">误入的段落</p>\n  <figcaption>图注</figcaption> 尾部文字 </figure><p id=\"p2\">后文</p>",
+      "available": [],
+      "expected": "<p>图片生成中：图注</p><p id=\"p2\">后文</p>"
+    },
+    {
+      "name": "修复：figure 内的注释之后的内容",
+      "html": "<figure id=\"f1\" data-app-size=\"wide\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"><!-- 注释 --><p id=\"p9\">注释后的段落</p>剩余文字<img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></figure><p>后文</p>",
+      "available": [
+        "a"
+      ],
+      "expected": "<figure id=\"f1\" data-app-size=\"wide\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"><p id=\"p9\">注释后的段落</p><p>剩余文字</p><figure data-app-size=\"wide\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></figure></figure><!-- 注释 --><p>后文</p>"
+    },
+    {
+      "name": "修复：figure 内注释之后没有图片的 figure",
+      "html": "<figure id=\"f1\" data-app-size=\"wide\"><!-- 注释 --><p id=\"p9\">段落</p>文字</figure>",
+      "available": [],
+      "expected": "<p>图片生成中</p>"
+    },
+    {
+      "name": "修复：figure 内的 script 与 style",
+      "html": "<figure id=\"f1\" data-app-size=\"wide\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"><script>var a = 1 < 2;</script><style>p { color: red }</style></figure>",
+      "available": [
+        "a"
+      ],
+      "expected": "<figure id=\"f1\" data-app-size=\"wide\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"><script>var a = 1 < 2;</script><style>p { color: red }</style></figure>"
+    },
+    {
+      "name": "修复：嵌套 figure",
+      "html": "<figure id=\"outer\" data-app-size=\"wide\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"><figure id=\"inner\" data-app-size=\"tall\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></figure><figcaption>外图注</figcaption></figure>",
+      "available": [
+        "b"
+      ],
+      "expected": "<p>图片生成中：外图注</p>"
+    },
+    {
+      "name": "修复：嵌套 figure 而外层没有图片",
+      "html": "<figure id=\"outer\"><figure id=\"inner\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"><p>内层文字</p></figure>外层文字</figure>",
+      "available": [
+        "b"
+      ],
+      "expected": "<p>图片生成中</p>"
+    },
+    {
+      "name": "修复：模板中的 figure 随外层 figure 移除",
+      "html": "<figure id=\"outer\"><template>提示词<figure id=\"t1\"><img src=\"t\" alt=\"t\" data-app-asset-ref=\"t\"><p>模板中的段落</p></figure></template></figure><p>后文</p>",
+      "available": [],
+      "expected": "<p>图片生成中</p><p>后文</p>"
+    },
+    {
+      "name": "修复：模板中的游离图片",
+      "html": "<template>提示词 <img src=\"t\" alt=\"t\" data-app-asset-ref=\"t\"> 尾部</template><p>后文</p>",
+      "available": [
+        "t"
+      ],
+      "expected": "<template>提示词 <figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"t\" alt=\"t\" data-app-asset-ref=\"t\"></figure> 尾部</template><p>后文</p>"
+    },
+    {
+      "name": "修复：段落中的游离图片",
+      "html": "<p id=\"p1\" class=\"c\" style=\"text-indent:2em\">前文<img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\">后文</p>",
+      "available": [],
+      "expected": "<p id=\"p1\" class=\"c\" style=\"text-indent:2em\">前文</p><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><p class=\"c\" style=\"text-indent:2em\">后文</p>"
+    },
+    {
+      "name": "修复：段落开头与结尾的游离图片",
+      "html": "<p id=\"p1\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\">正文</p><p id=\"p2\">正文<img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></p><p id=\"p3\"><img src=\"c\" alt=\"c\" data-app-asset-ref=\"c\"></p><p id=\"p4\">  <img src=\"d\" alt=\"d\" data-app-asset-ref=\"d\">  </p>",
+      "available": [
+        "a",
+        "c"
+      ],
+      "expected": "<figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><p>正文</p><p id=\"p2\">正文</p><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></figure><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"c\" alt=\"c\" data-app-asset-ref=\"c\"></figure><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"d\" alt=\"d\" data-app-asset-ref=\"d\"></figure>"
+    },
+    {
+      "name": "修复：同一段落中的多张游离图片",
+      "html": "<p id=\"p1\">一<img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\">二<img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\">三</p>",
+      "available": [
+        "b"
+      ],
+      "expected": "<p id=\"p1\">一</p><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><p>二</p><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></figure><p>三</p>"
+    },
+    {
+      "name": "修复：多层行内包裹中的游离图片",
+      "html": "<h2 id=\"h1\" class=\"t\">标题<strong class=\"s\">加粗<a href=\"#x\" id=\"link\">链接<img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\">链接尾</a>加粗尾</strong>标题尾</h2>",
+      "available": [
+        "a"
+      ],
+      "expected": "<h2 id=\"h1\" class=\"t\">标题<strong class=\"s\">加粗<a href=\"#x\" id=\"link\">链接</a></strong></h2><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><h2 class=\"t\"><strong class=\"s\"><a href=\"#x\">链接尾</a>加粗尾</strong>标题尾</h2>"
+    },
+    {
+      "name": "修复：只含图片的行内包裹",
+      "html": "<p id=\"p1\"><a href=\"#x\"><em><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></em></a></p><p id=\"p2\">后文</p>",
+      "available": [],
+      "expected": "<figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><p id=\"p2\">后文</p>"
+    },
+    {
+      "name": "修复：包裹中只剩空白与表格",
+      "html": "<div id=\"d\"><p id=\"p1\">  <img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"><table><tr><td>1</td></tr></table></p></div>",
+      "available": [
+        "a"
+      ],
+      "expected": "<div id=\"d\"><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><table><tbody><tr><td>1</td></tr></tbody></table><p></p></div>"
+    },
+    {
+      "name": "修复：容器中的游离图片",
+      "html": "<ul><li id=\"l1\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></li><li id=\"l2\">文字<img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></li></ul><table><tbody><tr><td><img src=\"c\" alt=\"c\" data-app-asset-ref=\"c\"></td><th><img src=\"d\" alt=\"d\" data-app-asset-ref=\"d\"></th></tr></tbody></table><blockquote><img src=\"e\" alt=\"e\" data-app-asset-ref=\"e\"></blockquote><div><img src=\"f\" alt=\"f\" data-app-asset-ref=\"f\"></div><section><img src=\"g\" alt=\"g\" data-app-asset-ref=\"g\"></section><dl><dd><img src=\"h\" alt=\"h\" data-app-asset-ref=\"h\"></dd><dt><img src=\"i\" alt=\"i\" data-app-asset-ref=\"i\"></dt></dl>",
+      "available": [
+        "b",
+        "d",
+        "f",
+        "h"
+      ],
+      "expected": "<ul><li id=\"l1\"><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure></li><li id=\"l2\">文字<figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></figure></li></ul><table><tbody><tr><td><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"c\" alt=\"c\" data-app-asset-ref=\"c\"></figure></td><th><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"d\" alt=\"d\" data-app-asset-ref=\"d\"></figure></th></tr></tbody></table><blockquote><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"e\" alt=\"e\" data-app-asset-ref=\"e\"></figure></blockquote><div><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"f\" alt=\"f\" data-app-asset-ref=\"f\"></figure></div><section><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"g\" alt=\"g\" data-app-asset-ref=\"g\"></figure></section><dl><dd><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"h\" alt=\"h\" data-app-asset-ref=\"h\"></figure></dd><dt></dt></dl><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"i\" alt=\"i\" data-app-asset-ref=\"i\"></figure>"
+    },
+    {
+      "name": "修复：顶层的游离图片",
+      "html": "<p>前文</p><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"><p>后文</p>",
+      "available": [
+        "a"
+      ],
+      "expected": "<p>前文</p><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><p>后文</p>"
+    },
+    {
+      "name": "修复：figure 外的 figcaption 中的图片",
+      "html": "<figcaption id=\"c1\">图注<img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figcaption>",
+      "available": [],
+      "expected": "<figcaption id=\"c1\">图注</figcaption><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure>"
+    },
+    {
+      "name": "修复：pre 与 span 中的游离图片",
+      "html": "<pre id=\"p1\">\n代码<img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\">\n尾部</pre><span>甲<img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\">乙</span>",
+      "available": [
+        "a"
+      ],
+      "expected": "<pre id=\"p1\">代码</pre><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><pre>\n尾部</pre><span>甲</span><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></figure><span>乙</span>"
+    },
+    {
+      "name": "修复：svg foreignObject 中的游离图片",
+      "html": "<svg viewBox=\"0 0 10 10\"><foreignObject width=\"10\" height=\"10\"><p>文字<img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\">尾部</p></foreignObject></svg>",
+      "available": [],
+      "expected": "<svg viewBox=\"0 0 10 10\"><foreignObject width=\"10\" height=\"10\"><p>文字</p></foreignObject></svg><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><svg viewBox=\"0 0 10 10\"><foreignobject width=\"10\" height=\"10\"><p>尾部</p></foreignobject></svg>"
+    },
+    {
+      "name": "修复：未结束的提示词与异常标记",
+      "html": "<figure id=\"f1\" data-app-size=\"wide\"><template>提示词<|DSML|></template_x><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"><figcaption>图注</figcaption></figure><p>正文</p></ invalid>",
+      "available": [
+        "a"
+      ],
+      "expected": "<figure id=\"f1\" data-app-size=\"wide\"><template>提示词&lt;|DSML|&gt;</template><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"><figcaption>图注</figcaption></figure><p>正文</p>"
+    },
+    {
+      "name": "修复：两个模板都未结束且图片在段落中",
+      "html": "<figure id=\"f1\"><template>一</|x|><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><p>文字<template>二</ |y|><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></p>",
+      "available": [
+        "b"
+      ],
+      "expected": "<p>图片生成中</p><p>文字<template>二</template></p><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></figure>"
+    },
+    {
+      "name": "修复：缺少结束标签的段落中的图片",
+      "html": "<div id=\"d1\"><p id=\"p1\">文字<span>未结束<img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\">",
+      "available": [
+        "a"
+      ],
+      "expected": "<div id=\"d1\"><p id=\"p1\">文字<span>未结束</span></p><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure></div>"
+    },
+    {
+      "name": "修复：属性重复与大写",
+      "html": "<P ID=\"p1\" CLASS=\"a\" class=\"b\">文字<IMG SRC=\"x\" ALT=\"y\" data-app-asset-ref=\"x\">尾</P><FIGURE DATA-APP-SIZE=\"wide\" data-app-size=\"bad\"><IMG SRC=\"z\"></FIGURE>",
+      "available": [],
+      "expected": "<p id=\"p1\" class=\"a\">文字</p><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"x\" alt=\"y\" data-app-asset-ref=\"x\"></figure><p class=\"a\">尾</p><p>图片生成中</p>"
+    },
+    {
+      "name": "修复：CRLF 与重复修复去重",
+      "html": "<figure id=\"f1\">\r\n<img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\">\r\n</figure>\r\n<figure id=\"f1\">\r\n<img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\">\r\n</figure>\r\n<p><img src=\"c\" alt=\"c\" data-app-asset-ref=\"c\"></p>\r\n<p><img src=\"d\" alt=\"d\" data-app-asset-ref=\"d\"></p>",
+      "available": [
+        "a",
+        "c"
+      ],
+      "expected": "<figure id=\"f1\" data-app-size=\"wide\">\n<img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\">\n</figure>\n<p>图片生成中</p>\n<figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"c\" alt=\"c\" data-app-asset-ref=\"c\"></figure>\n<figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"d\" alt=\"d\" data-app-asset-ref=\"d\"></figure>"
+    },
+    {
+      "name": "修复：图片无法写入 Word",
+      "html": "<figure id=\"f1\" data-app-size=\"wide\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure><figure id=\"f2\" data-app-size=\"wide\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></figure>",
+      "available": [
+        "b"
+      ],
+      "expected": "<p>图片生成中</p><figure id=\"f2\" data-app-size=\"wide\"><img src=\"b\" alt=\"b\" data-app-asset-ref=\"b\"></figure>"
+    },
+    {
+      "name": "修复：结构修复与图片无法写入 Word",
+      "html": "<p>文字<img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></p>",
+      "available": [
+        "a"
+      ],
+      "expected": "<p>文字</p><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img src=\"a\" alt=\"a\" data-app-asset-ref=\"a\"></figure>"
+    },
+    {
+      "name": "空字符串",
+      "html": "",
+      "available": [],
+      "expected": null
+    },
+    {
+      "name": "合格的小节",
+      "html": "<!-- app:block -->\n<p>本节说明<strong>施工组织</strong>安排。</p>\n<!-- app:block -->\n<figure data-app-size=\"wide\" data-app-fit=\"contain\"><template>一张施工现场全景照片，画面形式：写实摄影</template><img alt=\"现场\" data-app-kind=\"aiImage\"><figcaption>图 1 现场</figcaption></figure>\n<!-- app:block -->\n<ul><li>第一项<li>第二项</ul>\n<table><tr><td>甲<td>乙</table>",
+      "available": [],
+      "expected": "<!-- app:block -->\n<p>本节说明<strong>施工组织</strong>安排。</p>\n<!-- app:block -->\n<p>图片生成中：图 1 现场</p>\n<!-- app:block -->\n<ul><li>第一项</li><li>第二项</li></ul>\n<table><tbody><tr><td>甲</td><td>乙</td></tr></tbody></table>"
+    },
+    {
+      "name": "缺少结束标签",
+      "html": "<!-- app:block -->\n<div><p>一<strong>二</p></div>\n<section id=\"s1\"><p>三</p>",
+      "available": [],
+      "expected": "<!-- app:block -->\n<div><p>一<strong>二</strong></p></div><strong>\n<section id=\"s1\"><p>三</p></section></strong>"
+    },
+    {
+      "name": "多行与 id",
+      "html": "<p>一</p>\r\n<div id=\"a\">\r\n<em>斜体\r\n</div>\n<span id=\"\">空 id",
+      "available": [],
+      "expected": "<p>一</p>\n<div id=\"a\">\n<em>斜体\n</em></div><em>\n<span id=\"\">空 id</span></em>"
+    },
+    {
+      "name": "模板结束标签写成异常标记",
+      "html": "<!-- app:block -->\n<figure data-app-size=\"wide\"><template>画面：设备</｜DSML｜><img alt=\"a\"><figcaption>图 1</figcaption></figure><p>后文</p>",
+      "available": [],
+      "expected": "<!-- app:block -->\n<p>图片生成中：图 1</p><p>后文</p>"
+    },
+    {
+      "name": "两个模板都未结束",
+      "html": "<figure data-app-size=\"tall\"><template>甲 </ x><img alt=\"1\"></figure><figure data-app-size=\"square\"><template>乙</ ><img alt=\"2\"><figcaption>图</figcaption></figure>",
+      "available": [],
+      "expected": "<p>图片生成中</p><p>图片生成中：图</p>"
+    },
+    {
+      "name": "模板只有文字未结束",
+      "html": "<p>前</p><template>只有提示词</bad",
+      "available": [],
+      "expected": "<p>前</p><template>只有提示词</template>"
+    },
+    {
+      "name": "模板第一个子元素是 script",
+      "html": "<template>文字<script>var a=1</script><img alt=\"x\"><p>后</p>",
+      "available": [],
+      "expected": "<template>文字<script>var a=1</script></template><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img alt=\"x\"></figure><p>后</p>"
+    },
+    {
+      "name": "模板第一个子元素是 style",
+      "html": "<template>文字<style>p{}</style><p>段</p>",
+      "available": [],
+      "expected": "<template>文字<style>p{}</style></template><p>段</p>"
+    },
+    {
+      "name": "嵌套的模板",
+      "html": "<template>外<template>内</ ><p>段</p></template>",
+      "available": [],
+      "expected": "<template>外<template>内<p>段</p></template></template>"
+    },
+    {
+      "name": "正常结束的模板",
+      "html": "<figure data-app-size=\"wide\"><template>提示<b>词</b></template><img alt=\"a\"></figure>",
+      "available": [],
+      "expected": "<p>图片生成中</p>"
+    },
+    {
+      "name": "异常结束标记",
+      "html": "<p>一</ ></p><p>二</123></p><p>三</>四</p><!-- 注释 </ 不算 -->",
+      "available": [],
+      "expected": "<p>一</p><p>二</p><p>三四</p><!-- 注释 </ 不算 -->"
+    },
+    {
+      "name": "注释未结束",
+      "html": "<p>一</p><!-- 未结束",
+      "available": [],
+      "expected": "<p>一</p><!-- 未结束"
+    },
+    {
+      "name": "标签未结束",
+      "html": "<p>一</p><p class=\"a",
+      "available": [],
+      "expected": "<p>一</p><p class=\"a"
+    },
+    {
+      "name": "标签名未写完",
+      "html": "<p>一</p><",
+      "available": [],
+      "expected": "<p>一</p><"
+    },
+    {
+      "name": "script 未结束",
+      "html": "<p>一</p><script>var a",
+      "available": [],
+      "expected": "<p>一</p><script>var a</script>"
+    },
+    {
+      "name": "textarea 未结束",
+      "html": "<textarea>文字",
+      "available": [],
+      "expected": "<textarea>文字</textarea>"
+    },
+    {
+      "name": "结束标签未写完",
+      "html": "<p>一</p",
+      "available": [],
+      "expected": "<p>一</p"
+    },
+    {
+      "name": "figure 没有 img",
+      "html": "<figure data-app-size=\"wide\"><figcaption>图</figcaption></figure>",
+      "available": [],
+      "expected": "<p>图片生成中：图</p>"
+    },
+    {
+      "name": "figure 两个 img",
+      "html": "<figure data-app-size=\"wide\"><img alt=\"1\"><img alt=\"2\"></figure>",
+      "available": [],
+      "expected": "<p>图片生成中</p>"
+    },
+    {
+      "name": "img 被包裹",
+      "html": "<figure data-app-size=\"wide\"><p><img alt=\"1\"></p></figure><figure data-app-size=\"wide\"><a href=\"x\"><img alt=\"2\"></a></figure>",
+      "available": [],
+      "expected": "<p>图片生成中</p><p>图片生成中</p>"
+    },
+    {
+      "name": "嵌套 figure",
+      "html": "<figure data-app-size=\"wide\"><img alt=\"1\"><figure data-app-size=\"wide\"><img alt=\"2\"></figure></figure>",
+      "available": [],
+      "expected": "<p>图片生成中</p>"
+    },
+    {
+      "name": "data-app-size 不合法",
+      "html": "<figure><img alt=\"1\"></figure><figure data-app-size=\"big\"><img alt=\"2\"></figure><figure data-app-size=\" wide \"><img alt=\"3\"></figure><figure data-app-size=\"\"><img alt=\"4\"></figure>",
+      "available": [],
+      "expected": "<p>图片生成中</p><p>图片生成中</p><p>图片生成中</p><p>图片生成中</p>"
+    },
+    {
+      "name": "游离 img",
+      "html": "<p>文字<img alt=\"1\"></p><img id=\"x\" alt=\"2\">",
+      "available": [],
+      "expected": "<p>文字</p><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img alt=\"1\"></figure><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img id=\"x\" alt=\"2\"></figure>"
+    },
+    {
+      "name": "模板中的 img",
+      "html": "<figure data-app-size=\"wide\"><template><img alt=\"t\"></template><img alt=\"1\"></figure>",
+      "available": [],
+      "expected": "<p>图片生成中</p>"
+    },
+    {
+      "name": "段落中的 figure",
+      "html": "<p>前<figure data-app-size=\"wide\"><img alt=\"1\"></figure>后</p>",
+      "available": [],
+      "expected": "<p>前</p><p>图片生成中</p>后<p></p>"
+    },
+    {
+      "name": "格式元素重建",
+      "html": "<b><p>一</b>二</p><i>三<div>四</i>五</div>",
+      "available": [],
+      "expected": "<b><p>一</b>二</p><i>三<div>四</i>五</div>"
+    },
+    {
+      "name": "svg 自闭合",
+      "html": "<p>图</p><svg viewBox=\"0 0 1 1\"><circle r=\"1\"/><path d=\"M0\"></path></svg>",
+      "available": [],
+      "expected": "<p>图</p><svg viewBox=\"0 0 1 1\"><circle r=\"1\"></circle><path d=\"M0\"></path></svg>"
+    },
+    {
+      "name": "表格中的模板",
+      "html": "<table><tr><td><template>表内<img alt=\"1\"></td></tr></table>",
+      "available": [],
+      "expected": "<table><tbody><tr><td><template>表内</template><figure data-app-size=\"wide\" data-app-fit=\"contain\"><img alt=\"1\"></figure></td></tr></tbody></table>"
+    },
+    {
+      "name": "可省略结束标签",
+      "html": "<ol><li>一<li>二</ol><dl><dt>甲<dd>乙</dl><select><option>a<option>b</select><table><caption>表<colgroup><col><thead><tr><th>头<tbody><tr><td>体<tfoot><tr><td>脚</table><ruby>字<rt>zi<rp>)</ruby>",
+      "available": [],
+      "expected": "<ol><li>一<li>二</ol><dl><dt>甲<dd>乙</dl><select><option>a<option>b</select><table><caption>表<colgroup><col><thead><tr><th>头<tbody><tr><td>体<tfoot><tr><td>脚</table><ruby>字<rt>zi<rp>)</ruby>"
+    },
+    {
+      "name": "重复问题去重",
+      "html": "<b><b><p>一</p>",
+      "available": [],
+      "expected": "<b><b><p>一</p></b></b>"
+    },
+    {
+      "name": "大写标签与属性",
+      "html": "<FIGURE DATA-APP-SIZE=\"wide\"><IMG ALT=\"1\"></FIGURE><DIV>未结束",
+      "available": [],
+      "expected": "<p>图片生成中</p><div>未结束</div>"
+    },
+    {
+      "name": "figure 中的游离图片与模板",
+      "html": "<figure data-app-size=\"panorama\"><template>提示</template><img alt=\"1\"><img alt=\"2\"><p><img alt=\"3\"></p></figure>",
+      "available": [],
+      "expected": "<p>图片生成中</p>"
+    },
+    {
+      "name": "noscript 中的标签",
+      "html": "<noscript><div>未结束<img alt=\"1\"></noscript><p>后</p>",
+      "available": [],
+      "expected": "<noscript><div>未结束<img alt=\"1\"></noscript><p>后</p>"
+    }
+  ]
+}

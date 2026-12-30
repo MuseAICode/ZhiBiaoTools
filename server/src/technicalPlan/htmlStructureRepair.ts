@@ -71,8 +71,8 @@ function insertAfter(anchors: readonly ChildNode[], nodes: readonly ChildNode[])
   });
 }
 
-/** cheerio 的 replaceWith：没有父节点时不替换。 */
-function replaceWith(node: ChildNode, nodes: readonly ChildNode[]): void {
+/** cheerio 的 replaceWith：没有父节点时不替换。小节预览的占位（src/export/sectionPreview.ts）共用。 */
+export function replaceWith(node: ChildNode, nodes: readonly ChildNode[]): void {
   const parent = node.parentNode;
   if (!parent) return;
   for (const item of nodes) detach(item);
@@ -118,7 +118,7 @@ function append(targets: readonly ChildNode[], nodes: readonly ChildNode[]): voi
 }
 
 /** domutils 的 textContent（cheerio 的 text()）：文本节点的文字，元素取全部后代（含 template 的内容），注释为空。 */
-function textContent(node: ChildNode): string {
+export function textContent(node: ChildNode): string {
   if (isText(node)) return node.value;
   if (!isElement(node)) return '';
   return childList(node).map(textContent).join('');

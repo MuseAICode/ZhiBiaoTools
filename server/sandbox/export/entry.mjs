@@ -10,7 +10,7 @@
 // 生成页眉页脚 SVG → Chromium 栅格化成 PNG（禁用 JavaScript，render.mjs）→ 运行 OpenXmlHelper 一次（--run）→
 // 只把 document.docx 和 result.json 写到 /output：
 //   result.json    { version: 1, blockCount, imageWarnings: [{ assetRef, reason }] }
-// 整本导出（document）先把 WebP 配图转成 PNG（7.4i，见 convertWebpAssets）。
+// 整本导出（document）与小节转换（section，8.12c）先把 WebP 配图转成 PNG（7.4i，见 convertWebpAssets）。
 // 可研报告（feasibility）的 request.json 是 { project_name, outline, export_format, feasibility_options, asset_types? }，
 // 不经 OpenXmlHelper：在本进程中运行与桌面版同一份的 exportService.buildDocxResult（/opt/export/desktop，镜像构建时从
 // client/electron 复制），注入只读 /work/assets 的配图读取、禁用 JavaScript 的 Chromium 转换（feasibility.mjs）。
@@ -34,9 +34,9 @@ const MODES = Object.freeze({
   document: Object.freeze({ wholeDocument: true, helperTimeoutMs: 18 * 60_000, builtInAssets: false, convertWebp: true }),
   // 可研报告（7.5b）：桌面版的生成代码在本进程中运行（不经助手），时限与整本导出相同。
   feasibility: Object.freeze({ feasibility: true, buildTimeoutMs: 18 * 60_000, builtInAssets: false, convertWebp: true }),
-  // 小节转换（8.10g1）：与桌面版 convertContentSections / previewContentSection 相同，按非整本调用助手，配图来自 assets/、原样交给助手
-  // （桌面版小节转换不转换 WebP，助手按文件头识别，无法嵌入的原位提示）；时限比模板的命令墙钟（2 分钟）短。
-  section: Object.freeze({ wholeDocument: false, helperTimeoutMs: 105_000, builtInAssets: false, convertWebp: false }),
+  // 小节转换（8.10g1）：与桌面版 convertContentSections / previewContentSection 相同，按非整本调用助手，配图来自 assets/；
+  // WebP 与整本导出一样先转成 PNG（8.12c，桌面版小节转换不转换）；时限比模板的命令墙钟（2 分钟）短。
+  section: Object.freeze({ wholeDocument: false, helperTimeoutMs: 105_000, builtInAssets: false, convertWebp: true }),
 });
 /** 镜像中桌面版的可研导出代码（与 client/electron 同一份，目录结构相同，依赖在 /opt/export/desktop/node_modules）。 */
 const DESKTOP_EXPORT_SERVICE = '/opt/export/desktop/electron/services/exportService.cjs';
@@ -158,7 +158,7 @@ async function inputTotalBytes(assets) {
 }
 
 /**
- * 整本导出的 WebP 配图转成 PNG（7.4i，与桌面版 exportService.normalizeImageForDocx 一致：兼容不支持 WebP 的旧版 Word 与 WPS）。
+ * 整本导出、小节转换（8.12c）与可研导出的 WebP 配图转成 PNG（7.4i，与桌面版 exportService.normalizeImageForDocx 一致：兼容不支持 WebP 的旧版 Word 与 WPS）。
  * 按文件头识别（不只看声明的类型）；动图取第一帧，放在画布中原来的位置，其余透明；由 Chromium（禁用 JavaScript）按原始像素
  * 栅格化成透明背景的 PNG，覆盖原文件，asset_types 改为 image/png。单张转换失败时删除该配图，由助手原位提示（与桌面版
  * 单张图片无法导出时相同）；keepFailed（可研导出）时保留原文件，由注入的 normalizeImage 再试一次并给出与桌面版相同的原因。
