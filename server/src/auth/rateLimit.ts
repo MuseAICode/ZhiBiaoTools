@@ -147,6 +147,8 @@ export interface AuthRateLimitSettings {
   templatePreviewPerUser: FixedWindowOptions;
   /** 技术方案整本导出 Word 的入队请求（路线图 7.4h，同上：导出不计费，靠按项目互斥与请求频率控制用量）。 */
   technicalPlanExportPerUser: FixedWindowOptions;
+  /** 小节 Word 预览的入队请求（路线图 8.12d，同上：不计费，靠取代本人排队中的旧预览与请求频率控制用量）。 */
+  sectionPreviewPerUser: FixedWindowOptions;
   /** 可研报告导出 Word 的入队请求（路线图 7.5e，同上）。 */
   feasibilityReportExportPerUser: FixedWindowOptions;
 }
@@ -163,6 +165,7 @@ export const DEFAULT_AUTH_RATE_LIMITS: Readonly<AuthRateLimitSettings> = Object.
   adminStepUpPerUser: { limit: 10, windowMs: 15 * MINUTE },
   templatePreviewPerUser: { limit: 120, windowMs: 10 * MINUTE },
   technicalPlanExportPerUser: { limit: 30, windowMs: 10 * MINUTE },
+  sectionPreviewPerUser: { limit: 120, windowMs: 10 * MINUTE },
   feasibilityReportExportPerUser: { limit: 30, windowMs: 10 * MINUTE },
 });
 
@@ -271,6 +274,7 @@ export function createAuthRateLimiters(settings: AuthRateLimitSettings, options:
     adminStepUpPerUser: window('adminStepUpPerUser', settings.adminStepUpPerUser),
     templatePreviewPerUser: window('templatePreviewPerUser', settings.templatePreviewPerUser),
     technicalPlanExportPerUser: window('technicalPlanExportPerUser', settings.technicalPlanExportPerUser),
+    sectionPreviewPerUser: window('sectionPreviewPerUser', settings.sectionPreviewPerUser),
     feasibilityReportExportPerUser: window('feasibilityReportExportPerUser', settings.feasibilityReportExportPerUser),
   };
 }

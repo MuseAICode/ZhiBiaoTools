@@ -15,7 +15,7 @@ import type { TenantContext } from '../db/tenant.ts';
 import { AppError } from '../errors.ts';
 import { JobError, JobInterruptedError, type JobTypeDefinition } from '../jobs/definitions.ts';
 import { enqueueJobSuperseding, type JobServiceDependencies } from '../jobs/service.ts';
-import type { InsertedJob } from '../jobs/store.ts';
+import { findJob, type InsertedJob, type JobRecord } from '../jobs/store.ts';
 import { CONTENT_TEMPLATE_REQUIRED_CODE, CONTENT_TEMPLATE_REQUIRED_MESSAGE } from '../technicalPlan/contentWriting.ts';
 import { getSectionBody, readContentExportFormat } from '../technicalPlan/store.ts';
 import { listTechnicalPlanExportImages } from './documentStore.ts';
@@ -96,12 +96,30 @@ export function createSectionPreviewJob(options: SectionPreviewJobOptions = {}):
 
 export const sectionPreviewJob = createSectionPreviewJob();
 
-/** 入队（8.12d 的接口调用，路由先校验项目）。返回新任务与被取代（取消）的排队中旧预览。sectionId 不是小写 uuid 时抛 TypeError。 */
+/** 本人在本项目中的预览任务；不存在、别人的（同组织的成员能看到任务本身，但不能取预览）、其他项目与其他类型的任务一律返回 null。 */
+export async function findSectionPreviewJob(
+  db: JobServiceDependencies['db'],
+  context: TenantContext,
+  target: { projectId: string; jobId: string },
+): Promise<JobRecord | null> {
+  const job = await findJob(db, context, target.jobId);
+  return job && job.type === SECTION_PREVIEW_JOB_TYPE && job.projectId === target.projectId && job.userId === context.userId ? job : null;
+}
+
+/**
+ * 入队（8.12d 的接口调用，路由先校验项目）。返回新任务与被取代（取消）的排队中旧预览。入队前就能确定的错误直接抛出、不入队，也不
+ * 取代旧的预览：没有正文（含小节不在本项目）404，没有有效模板 400；任务执行时按当时的正文与模板再核对一次。
+ */
 export async function enqueueSectionPreview(
   deps: JobServiceDependencies,
   context: TenantContext,
   input: { projectId: string; sectionId: string },
 ): Promise<InsertedJob> {
+  const body = await getSectionBody(deps.db, context, input.projectId, input.sectionId);
+  if (!body || !body.html.trim()) throw new AppError(404, SECTION_PREVIEW_EMPTY_CODE, SECTION_PREVIEW_EMPTY_MESSAGE);
+  if (!(await readContentExportFormat(deps.db, context, input.projectId))) {
+    throw new AppError(400, CONTENT_TEMPLATE_REQUIRED_CODE, CONTENT_TEMPLATE_REQUIRED_MESSAGE);
+  }
   return enqueueJobSuperseding(deps, context, {
     type: SECTION_PREVIEW_JOB_TYPE,
     projectId: input.projectId,

@@ -35,6 +35,9 @@
 // POST   /api/projects/:projectId/technical-plan/export                             整本导出 Word（入队 technical-plan-export，7.4h）
 // GET    /api/projects/:projectId/technical-plan/export/:requestId                  整本导出的状态（pending / ready / expired）、提示、消息与缺失配图的小节清单
 // GET    /api/projects/:projectId/technical-plan/export/:requestId/content          导出的 docx（附件下载）
+// POST   /api/projects/:projectId/technical-plan/chapters/:nodeId/preview           小节 Word 预览（入队 technical-plan-section-preview，8.12d）
+// GET    /api/projects/:projectId/technical-plan/section-preview/:jobId             小节预览的状态（pending / ready / failed / expired）
+// GET    /api/projects/:projectId/technical-plan/section-preview/:jobId/content     预览的 docx（附件下载，交给 docx-editor 只读显示）
 //
 // 导入招标文件、上传原方案后自动入队文档解析（6.6，src/parse/）。多标段识别与招标解析是任务（6.11，src/technicalPlan/jobs.ts），结果由任务
 // 经 Store 函数写入，进度、取消、暂停、继续经 /api/jobs 与 SSE；与桌面版相同，招标文件变化（导入、移除）和清空时取消本项目进行中的技术方案
@@ -42,7 +45,7 @@
 // 全局事实生成在 agent 沙箱中执行（8.7c1，src/technicalPlan/jobs.ts），全局事实的写法与引用的知识库文档取已保存的生成配置，请求体不采用。
 // 全局事实调整（8.7c2）接着生成的会话与工作区；导入、移除招标文件，切换单 / 多标段，选择投标范围，目录被清空与清空时另丢弃这个会话
 // （工作区快照，桌面版 deleteGlobalFactsAgentTask）。
-// 目录生成 / 调整、正文生成、小节 Word 预览 previewContentWord 随第 8 步；openBidTemplate 随第 8 步（它打开的投标模板由模板提取生成，模板提取随第 8 步）。
+// openBidTemplate 随第 8 步（它打开的投标模板由模板提取生成，模板提取随第 8 步）。
 //
 // 整本导出 Word（7.4h，取代桌面版 export.word 的技术方案整本导出与 export.openFile）：POST 经 enqueueTechnicalPlanExport 取快照入队
 // （没有目录、没有有效模板、标题超过六级 400，快照过大 413，本项目已有未结束的整本导出 409 JOB_LOCKED，均不入队），按用户限流
@@ -50,6 +53,11 @@
 // 并下载。请求属于项目、本组织内成员可见（RLS），不属于这个项目的与不存在的一样 404；每个项目只保留最近一次：新的导出入队后
 // 旧的请求被删除（404），旧的产物被替换或 7 天后清理（410）。桌面版保存后“打开文件”在 Web 版就是浏览器下载这个附件。
 // 不计费、不检查余额（第 7 步决定事项第 7 项）。
+//
+// 小节 Word 预览（8.12d，取代桌面版 technicalPlan.previewContentWord）：POST 按用户限流（sectionPreviewPerUser，超出 429）后入队
+// （没有正文 404 SECTION_PREVIEW_EMPTY、没有有效模板 400，均不入队），取消本人排队中的旧预览；进度经任务的 SSE，成功后按任务 id
+// 取状态并下载。只有发起人能取状态与下载，同组织的其他成员（含所有者）与不存在的一样 404；每人每个项目只保留最近一次、24 小时后
+// 清理（410）。已有更新的预览（SECTION_PREVIEW_SUPERSEDED）与被取代而取消都在 failed 的 error 中说明，不是系统错误。不计费。
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Kysely } from 'kysely';
 import { tenantOf } from '../auth/hooks.ts';
@@ -76,6 +84,8 @@ import { DOCX_MIME } from '../db/migrations/0027_template_preview.ts';
 import type { Database, TechnicalPlanBidItemId, TechnicalPlanStep } from '../db/schema.ts';
 import { AppError } from '../errors.ts';
 import { enqueueTechnicalPlanExport } from '../export/documentJob.ts';
+import { enqueueSectionPreview, findSectionPreviewJob } from '../export/sectionPreviewJob.ts';
+import { findSectionPreview } from '../export/sectionPreviewStore.ts';
 import { SECTION_REWRITE_REQUIREMENT_MAX } from '../technicalPlan/contentSectionRewriteJob.ts';
 import { findTechnicalPlanExportRequest, type TechnicalPlanExportRequestRecord } from '../export/documentRequestStore.ts';
 import { attachmentDisposition, sanitizeDisplayName } from '../files/filename.ts';
@@ -83,6 +93,7 @@ import { fileTimestamp } from '../xlsx/displayTime.ts';
 import type { ObjectStore } from '../files/objectStore.ts';
 import { storageDisabled } from '../knowledgeBase/content.ts';
 import type { JobServiceDependencies } from '../jobs/service.ts';
+import { isFinalStatus, type JobRecord } from '../jobs/store.ts';
 import { jobBody } from '../jobs/view.ts';
 import { enqueueDocumentParses } from '../parse/enqueue.ts';
 import { PROJECT_ID_PARAMS, requireProject } from '../projects/access.ts';
@@ -143,6 +154,8 @@ export interface TechnicalPlanRouteDependencies {
   jobs: JobServiceDependencies;
   /** 整本导出的入队按用户限流（7.4h）。 */
   exportLimiter: { consume(key: string): Promise<RateLimitDecision> };
+  /** 小节 Word 预览的入队按用户限流（8.12d）。 */
+  sectionPreviewLimiter: { consume(key: string): Promise<RateLimitDecision> };
 }
 
 const UUID = { type: 'string', pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' } as const;
@@ -396,6 +409,25 @@ export function technicalPlanExportFileName(request: TechnicalPlanExportRequestR
   const name = request.projectName?.trim() ? request.projectName : '标书文档';
   return sanitizeDisplayName(`${name}_${fileTimestamp(request.completedAt ?? request.createdAt)}.docx`);
 }
+
+type SectionPreviewParams = { Params: { projectId: string; jobId: string } };
+
+const SECTION_PREVIEW_PARAMS = {
+  type: 'object',
+  properties: { ...PROJECT_ID_PARAMS.properties, jobId: UUID },
+  required: ['projectId', 'jobId'],
+  additionalProperties: false,
+} as const;
+
+function sectionPreviewExpired(): AppError {
+  return new AppError(410, 'SECTION_PREVIEW_EXPIRED', '预览已过期或已被新的预览替换，请重新生成');
+}
+
+/** 下载文件名不含小节标题（标题可能在生成预览之后改动）：小节预览_YYYYMMDD_HHMMSS.docx，时间为任务创建时间，按北京时间。 */
+export function sectionPreviewFileName(job: Pick<JobRecord, 'createdAt'>): string {
+  return `小节预览_${fileTimestamp(job.createdAt)}.docx`;
+}
+
 type FileParams = { Params: { projectId: string; fileId: string } };
 
 /** 与 /api/artifacts/:artifactId/content 相同：一律附件、nosniff、sandbox CSP，Markdown 原文不会在本站内被当作页面渲染。 */
@@ -414,6 +446,12 @@ export async function registerTechnicalPlanRoutes(app: FastifyInstance, deps: Te
     reply.header('cache-control', 'no-store');
     return payload;
   });
+
+  function enforce(reply: FastifyReply, decision: RateLimitDecision): void {
+    if (decision.allowed) return;
+    reply.header('retry-after', String(Math.max(1, Math.ceil(decision.retryAfterMs / 1000))));
+    throw new AppError(429, 'TOO_MANY_REQUESTS', '请求过于频繁，请稍后再试');
+  }
 
   /** 校验项目并返回小写的 projectId。 */
   async function project(request: FastifyRequest<ProjectParams>): Promise<string> {
@@ -713,11 +751,7 @@ export async function registerTechnicalPlanRoutes(app: FastifyInstance, deps: Te
   app.post<ProjectParams>('/:projectId/technical-plan/export', { schema: { params: PROJECT_ID_PARAMS } }, async (request, reply) => {
     const context = tenantOf(request);
     const projectId = await project(request);
-    const decision = await deps.exportLimiter.consume(context.userId);
-    if (!decision.allowed) {
-      reply.header('retry-after', String(Math.max(1, Math.ceil(decision.retryAfterMs / 1000))));
-      throw new AppError(429, 'TOO_MANY_REQUESTS', '请求过于频繁，请稍后再试');
-    }
+    enforce(reply, await deps.exportLimiter.consume(context.userId));
     const enqueued = await enqueueTechnicalPlanExport(deps.jobs, context, projectId);
     return reply.code(202).send({ requestId: enqueued.request.id, job: jobBody(enqueued.job) });
   });
@@ -767,6 +801,59 @@ export async function registerTechnicalPlanRoutes(app: FastifyInstance, deps: Te
       .header('x-content-type-options', 'nosniff')
       .header('content-security-policy', "default-src 'none'; sandbox");
     // cache-control 由本插件的 onSend 统一设为 no-store。
+    return reply.send(object.body);
+  });
+
+  app.post<ChapterParams>('/:projectId/technical-plan/chapters/:nodeId/preview', { schema: { params: CHAPTER_PARAMS } }, async (request, reply) => {
+    const context = tenantOf(request);
+    const projectId = await project(request);
+    enforce(reply, await deps.sectionPreviewLimiter.consume(context.userId));
+    const { job, superseded } = await enqueueSectionPreview(deps.jobs, context, { projectId, sectionId: request.params.nodeId.toLowerCase() });
+    return reply.code(202).send({ job: jobBody(job), supersededJobIds: superseded.map((item) => item.id) });
+  });
+
+  /** 本人的预览任务与结果产物（尚未生成、已被替换或过期时为 null）。 */
+  async function sectionPreviewOf(request: FastifyRequest<SectionPreviewParams>) {
+    const context = tenantOf(request);
+    const target = { projectId: await project(request), jobId: request.params.jobId.toLowerCase() };
+    const job = await findSectionPreviewJob(db, context, target);
+    if (!job) throw new AppError(404, 'SECTION_PREVIEW_NOT_FOUND', '预览不存在');
+    return { job, finished: isFinalStatus(job.status), artifact: await findSectionPreview(db, context, target) };
+  }
+
+  app.get<SectionPreviewParams>('/:projectId/technical-plan/section-preview/:jobId', { schema: { params: SECTION_PREVIEW_PARAMS } }, async (request) => {
+    const { job, finished, artifact } = await sectionPreviewOf(request);
+    // 产物先于任务状态写入：有产物即可下载，不等任务标为成功。
+    const status = artifact ? 'ready' : !finished ? 'pending' : job.status === 'succeeded' ? 'expired' : 'failed';
+    return {
+      id: job.id,
+      status,
+      fileName: artifact ? sectionPreviewFileName(job) : null,
+      size: artifact?.size ?? null,
+      error: status !== 'failed' ? null : job.errorCode ? { code: job.errorCode, message: job.errorMessage } : { code: 'JOB_CANCELLED', message: '预览已取消' },
+      createdAt: job.createdAt.toISOString(),
+      completedAt: job.finishedAt?.toISOString() ?? null,
+    };
+  });
+
+  app.get<SectionPreviewParams>('/:projectId/technical-plan/section-preview/:jobId/content', { schema: { params: SECTION_PREVIEW_PARAMS } }, async (request, reply) => {
+    if (!deps.objectStore) throw storageDisabled();
+    const { job, finished, artifact } = await sectionPreviewOf(request);
+    if (!artifact) {
+      if (finished && job.status === 'succeeded') throw sectionPreviewExpired();
+      throw new AppError(409, 'SECTION_PREVIEW_NOT_READY', '预览尚未生成');
+    }
+    const object = await deps.objectStore.get(artifact.storageKey);
+    if (!object) {
+      request.log.error({ artifactId: artifact.id }, 'section preview object is missing from object storage');
+      throw sectionPreviewExpired();
+    }
+    reply
+      .header('content-type', DOCX_MIME)
+      .header('content-length', String(artifact.size))
+      .header('content-disposition', attachmentDisposition(sectionPreviewFileName(job)))
+      .header('x-content-type-options', 'nosniff')
+      .header('content-security-policy', "default-src 'none'; sandbox");
     return reply.send(object.body);
   });
 }
