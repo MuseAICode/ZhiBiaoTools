@@ -1416,7 +1416,7 @@ Agent 在写作阶段写完全部正文与配图后调用 `check-word-count` 统
 
 ### 7.83 实现（路线图 8.12b）：小节 Word 预览的存储
 
-小节 Word 预览（桌面版 `previewContentWord`）的结果存为临时产物，迁移 `0053_section_word_preview` 与 `src/export/sectionPreviewStore.ts`；任务（8.12c）与接口（8.12d）还没有接上，目前没有写入方。
+小节 Word 预览（桌面版 `previewContentWord`）的结果存为临时产物，迁移 `0053_section_word_preview` 与 `src/export/sectionPreviewStore.ts`；任务见第 7.84 节，接口见第 7.85 节。
 
 - **产物种类** `technical-plan-section-preview`（docx）：CHECK 要求属于项目、记下创建它的任务（`job_id`，0049 的触发器保证任务属于同一项目）、没有来源文件与样张哈希。不另建请求表，`findSectionPreview` 按任务取结果；计入组织存储配额（配额函数不变）；
 - **只有创建者可以访问**：0008 的策略让产物在本组织内可见，所以新增一条 RESTRICTIVE 策略 `artifacts_section_preview_owner`（应用角色，全部命令），只对这个种类收紧到创建者本人；0008 的策略不改，其他种类不受影响。通用的 `GET /api/artifacts` 同样受它约束，同事列不出、下载不了；
@@ -1426,7 +1426,7 @@ Agent 在写作阶段写完全部正文与配图后调用 `check-word-count` 统
 
 ### 7.84 实现（路线图 8.12c）：小节 Word 预览任务
 
-任务类型 `technical-plan-section-preview`（`src/export/sectionPreviewJob.ts`），取代桌面版的 `previewContentSection`。接口（8.12d）还没有接上。
+任务类型 `technical-plan-section-preview`（`src/export/sectionPreviewJob.ts`），取代桌面版的 `previewContentSection`。接口见第 7.85 节。
 
 - **任务**：export 队列、项目级、可续跑，不调用模型、不计费；参数只有小节编号。新请求在同一事务中取消**本人**排队中的旧预览（7.3d 的 `supersedeQueued`），执行中的继续。
 - **数据来源**：读**执行时**已入库的正文（写入时经受限 HTML 白名单）与当前所选模板，都经 RLS 限定在本组织、本项目；配图只取本项目可见的图片产物（与整本导出同一个查询），正文引用了别的项目的编号时按缺图处理。不打开 agent 沙箱，不读工作区、快照与检查点。
@@ -1435,6 +1435,15 @@ Agent 在写作阶段写完全部正文与配图后调用 `check-word-count` 统
 - **结果**：存为 7.83 的临时产物，按任务取得，只有发起人可以访问。产物已写入后续跑时直接结束。
 - **失败**：没有正文（含小节不在本项目）为 `SECTION_PREVIEW_EMPTY`“该小节尚无可预览正文”，没有有效模板为 `TECHNICAL_PLAN_TEMPLATE_REQUIRED`，两者都不创建沙箱；本人已有较新的预览时为 `SECTION_PREVIEW_SUPERSEDED`，结果不保存；超出存储配额为 `STORAGE_QUOTA_EXCEEDED`。任务日志只有阶段与张数，不含标题、正文与图注。
 - 正文中若写有转换器的内部标记文字（`APPMARK…`），只影响发起人自己的这次预览，与桌面版相同；整本导出在组装前另有核对（7.82）。
+
+### 7.85 实现（路线图 8.12d）：小节 Word 预览的接口
+
+取代桌面版的 `technicalPlan.previewContentWord`，在 `src/routes/technicalPlan.ts`，都先经 `requireProject` 校验项目。
+
+- `POST /api/projects/:projectId/technical-plan/chapters/:nodeId/preview`：按用户限流（`sectionPreviewPerUser`，120 次 / 10 分钟，与样张相同、分开计数，超出 429），入队后返回 202 `{ job, supersededJobIds }`。没有正文（含小节不在本项目）404 `SECTION_PREVIEW_EMPTY`，没有有效模板 400 `TECHNICAL_PLAN_TEMPLATE_REQUIRED`，都不入队、不取消旧的预览；任务执行时按当时的正文与模板再核对一次。
+- `GET .../technical-plan/section-preview/:jobId`：状态 `pending` / `ready` / `failed` / `expired`、文件名、大小与失败原因。已有更新的预览（`SECTION_PREVIEW_SUPERSEDED`）与排队中被取代（`JOB_CANCELLED`）都是 `failed`，由前端当作正常情况处理。
+- `GET .../technical-plan/section-preview/:jobId/content`：附件下载（`nosniff`、sandbox CSP、`no-store`）。未生成 409，已替换或超过 24 小时 410，没有对象存储 503。文件名为 `小节预览_时间.docx`，不含小节标题。
+- **只有发起人**：任务的发起人与产物的创建者都必须是当前用户，同组织的成员（含所有者）与不存在的一样 404。预览任务本身与其他任务一样在组织内可见，但对外的形式不含参数，看不到预览的是哪一节。
 
 ## 8. 部署架构
 

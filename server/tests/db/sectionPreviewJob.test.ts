@@ -24,7 +24,7 @@ import { DOCUMENT_MAX_BYTES, ORG_STORAGE_QUOTA_BYTES } from '../../src/files/pol
 import { storageUsage } from '../../src/files/store.ts';
 import { JobInterruptedError, type JobContext } from '../../src/jobs/definitions.ts';
 import { jobTypeRegistry } from '../../src/jobs/registry.ts';
-import type { JobServiceDependencies } from '../../src/jobs/service.ts';
+import { enqueueJobSuperseding, type JobServiceDependencies } from '../../src/jobs/service.ts';
 import { createArchiveStream, readArchive, type SandboxFile, type SandboxInputFile } from '../../src/sandbox/archive.ts';
 import type { SandboxDriver } from '../../src/sandbox/driver.ts';
 import { SANDBOX_TEMPLATES } from '../../src/sandbox/templates.ts';
@@ -180,11 +180,17 @@ async function run(ctx: TenantContext, target: { projectId: string; sectionId: s
     objectStore: options.objectStore === undefined ? store : options.objectStore,
     sandbox: sandbox.driver, agentWorkspace: null, agent: null,
   };
+  // 只使用已入库的正文：访问检查点、工作区或 agent 沙箱即失败。
+  for (const key of ['checkpoint', 'agentWorkspace', 'agent'] as const) {
+    Object.defineProperty(jobContext, key, { get() { throw new Error(`section previews must not access ${key}`); } });
+  }
   const error = await job.run(jobContext).then(() => null, (caught: unknown) => caught);
   return { error, logs, sandbox };
 }
 
-const enqueue = async (ctx: TenantContext, target: { projectId: string; sectionId: string }) => (await enqueueSectionPreview(deps(), ctx, target)).job.id;
+/** 直接入队（不经 enqueueSectionPreview 的入队前核对），用来测试任务执行时的核对。 */
+const enqueue = async (ctx: TenantContext, target: { projectId: string; sectionId: string }) =>
+  (await enqueueJobSuperseding(deps(), ctx, { type: SECTION_PREVIEW_JOB_TYPE, projectId: target.projectId, lockKey: null, params: { sectionId: target.sectionId }, supersedeQueued: true })).job.id;
 const markRunning = (jobId: string) => superuser.updateTable('jobs')
   .set({ status: 'running', run_id: randomUUID(), lease_expires_at: sql`now() + interval '1 minute'`, attempt: 1, started_at: sql`now()` }).where('id', '=', jobId).execute();
 
@@ -230,6 +236,20 @@ describe('入队', () => {
     expect(Object.fromEntries(rows.map((row) => [row.id, row.status]))).toEqual({
       [running]: 'running', [older]: 'cancelled', [theirs]: 'queued', [template]: 'queued', [latest.id]: 'queued',
     });
+  });
+});
+
+describe('入队前的核对', () => {
+  it('没有正文、没有有效模板：不入队，也不取消排队中的旧预览', async () => {
+    const ctx = await newOrg();
+    const target = await setup(ctx);
+    const queued = (await enqueueSectionPreview(deps(), ctx, target)).job.id;
+    const empty = await setup(ctx, { body: null });
+    await expect(enqueueSectionPreview(deps(), ctx, empty)).rejects.toMatchObject({ statusCode: 404, code: 'SECTION_PREVIEW_EMPTY', message: SECTION_PREVIEW_EMPTY_MESSAGE });
+    await expect(enqueueSectionPreview(deps(), ctx, { projectId: empty.projectId, sectionId: target.sectionId })).rejects.toMatchObject({ code: 'SECTION_PREVIEW_EMPTY' });
+    await expect(enqueueSectionPreview(deps(), ctx, await setup(ctx, { template: false }))).rejects.toMatchObject({ statusCode: 400, code: 'TECHNICAL_PLAN_TEMPLATE_REQUIRED' });
+    const rows = await superuser.selectFrom('jobs').select(['id', 'status']).where('org_id', '=', ctx.orgId).execute();
+    expect(rows).toEqual([{ id: queued, status: 'queued' }]);
   });
 });
 

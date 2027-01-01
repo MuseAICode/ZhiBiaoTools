@@ -198,6 +198,7 @@ export async function buildApp(config: AppConfig, options: BuildAppOptions): Pro
     objectStore: options.objectStore ?? null,
     jobs,
     exportLimiter: limiters.technicalPlanExportPerUser,
+    sectionPreviewLimiter: limiters.sectionPreviewPerUser,
   });
 
   return app;
